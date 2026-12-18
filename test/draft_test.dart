@@ -1,15 +1,16 @@
-import 'support/session.dart';
+import 'support/review_round.dart';
 
 void main() {
   test(
     'creation generates distinct IDs and records the injected UTC time',
     () async {
       final s = Session();
-      final fixture = plan(status: 'draft');
+      final fixture = reviewPlan(status: 'draft');
       final id = await s.create(fixture);
       expect(id, matches(RegExp(r'^p-[0-9a-f]{32}$')));
       expect(await s.create(fixture), isNot(id));
       final item = s.item(id);
+      expect(item.fields['format'], 2);
       expect(item.fields['owner'], owner);
       expect(item.fields['status'], 'draft');
       expect(item.sections, fixture.sections);

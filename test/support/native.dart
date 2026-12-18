@@ -34,10 +34,13 @@ Future<Result> cli(
     Uri.parse('package:dandori/dandori.dart'),
   );
   final entry = lib!.resolve('../bin/dandori.dart').toFilePath();
-  final child = await Process.start(Platform.resolvedExecutable, [
-    entry,
-    ...args,
-  ], workingDirectory: cwd.absolute.path);
+  final child = await Process.start(
+    Platform.resolvedExecutable,
+    [entry, ...args],
+    workingDirectory: cwd.absolute.path,
+    environment: Platform.environment,
+    includeParentEnvironment: false,
+  );
   final output = child.stdout.transform(utf8.decoder).join();
   final errors = child.stderr.transform(utf8.decoder).join();
   try {

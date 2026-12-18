@@ -261,6 +261,10 @@ class Workflow {
   };
 }
 
+/// Return a workflow with only the supplied CLI name to read-step bindings.
+Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
+    throw UnimplementedError();
+
 const Workflow defaultWorkflow = Workflow(
   formatVersion: 1,
   summaryMaxScalarLength: 240,

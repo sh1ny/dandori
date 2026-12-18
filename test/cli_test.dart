@@ -1,13 +1,21 @@
 import 'support/native.dart';
+import 'support/review_round.dart' show reviewPlan, report;
 
 void main() {
   test(
     'one proposal reaches completion through the public command interface',
     () async {
       final s = Session();
-      final id = await s.create(plan(status: 'draft'));
+      final id = await s.create(reviewPlan(status: 'draft'));
+      expect(s.item(id).fields['format'], 2);
       await s.write('submit', id, agent: author);
-      await s.write('pass', id, agent: reviewer, args: ['--review', 'case/1']);
+      await s.write(
+        'pass',
+        id,
+        agent: reviewer,
+        args: ['--review', 'case/1'],
+        text: jsonEncode(report(s, id: id)),
+      );
       s.answer = 'accept $id';
       await s.write('accept', id);
       final task = await s.create(work(first), parent: id);
@@ -45,8 +53,9 @@ void main() {
       await seed(root, plan(id: otherPlan, title: 'Outer'));
       const literal = r'''Crème `tick` "quotes"
 $(never-run) $HOME''';
-      final text = body(change(plan(status: 'draft'), text: {'Why': literal}))
-          .replaceAll('\n', '\r\n');
+      final text = body(
+        change(reviewPlan(status: 'draft'), text: {'Why': literal}),
+      ).replaceAll('\n', '\r\n');
       final file = File.fromUri(root.uri.resolve('draft café.txt'));
       await file.writeAsBytes(utf8.encode(text));
       for (final path in [file.path, '-']) {
@@ -67,7 +76,9 @@ $(never-run) $HOME''';
         final id = data(result)['id'] as String;
         final raw = await record(inner, id).readAsString();
         expect(raw, isNot(contains('\r')));
-        expect(decodeMarkdown(raw).item.sections['Why'], literal);
+        final created = decodeMarkdown(raw).item;
+        expect(created.fields['format'], 2);
+        expect(created.sections['Why'], literal);
         final plain = await cli(cwd, ['show', id]);
         final json = await cli(cwd, ['show', id, '--json']);
         expect(plain.out.replaceAll('\r\n', '\n'), contains(literal));
