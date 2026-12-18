@@ -12,6 +12,16 @@ import 'workflow.dart';
 
 /// Storage-level failure mapped to exit code 3 by the engine.
 ///
+/// Engine-owned base history event keys that workflow prepare checks cannot overwrite.
+const Set<String> _engineEventBaseKeys = {
+  'action',
+  'to',
+  'person',
+  'agent',
+  'channel',
+  'at',
+};
+
 /// Single-value CLI options accepted by [DandoriEngine].
 const Set<String> engineSingleValueOptions = {
   'kind',
@@ -2308,6 +2318,13 @@ class DandoriEngine {
       rawInput = readRes.text!;
     }
 
+    final allowedStructuredFields = <String>{
+      for (final fieldName in transition.requiredFields)
+        if (workflow.evidenceFields[fieldName]?.kind ==
+            EvidenceKind.structuredJson)
+          fieldName,
+    };
+
     final eventFields = <String, Object?>{};
     final sectionEdits = <String, String>{};
     final extraResultData = <String, Object?>{};
@@ -2342,8 +2359,42 @@ class DandoriEngine {
         if (prepared.diagnostics.isNotEmpty) {
           return fail(1, prepared.diagnostics);
         }
-        eventFields.addAll(prepared.eventFields);
-        sectionEdits.addAll(prepared.sectionEdits);
+        for (final entry in prepared.eventFields.entries) {
+          final key = entry.key;
+          if (_engineEventBaseKeys.contains(key) ||
+              !allowedStructuredFields.contains(key) ||
+              eventFields.containsKey(key)) {
+            return fail(1, [
+              Diagnostic(
+                location: id,
+                field: key,
+                rule: 'workflow.prepare_event_field',
+                reason:
+                    'Check "$checkName" cannot write event field "$key" on "${transition.action}".',
+                repair: 'Allow prepare checks to populate only the transition\'s declared structuredJson evidence field.',
+              ),
+            ]);
+          }
+          eventFields[key] = entry.value;
+        }
+        for (final entry in prepared.sectionEdits.entries) {
+          final sectionName = entry.key;
+          if (!transition.writesSections.contains(sectionName) ||
+              kindSpec.lockedSections.contains(sectionName) ||
+              kindSpec.sectionByName(sectionName) == null) {
+            return fail(1, [
+              Diagnostic(
+                location: id,
+                field: sectionName,
+                rule: 'workflow.prepare_section_edit',
+                reason:
+                    'Check "$checkName" cannot edit section "$sectionName" on "${transition.action}".',
+                repair: 'Declare unlocked writable sections in transition.writesSections.',
+              ),
+            ]);
+          }
+          sectionEdits[sectionName] = entry.value;
+        }
         extraResultData.addAll(prepared.extraResultData);
       }
     }
@@ -2401,11 +2452,13 @@ class DandoriEngine {
           break;
         case EvidenceKind.orderedSectionList:
         case EvidenceKind.editSectionTarget:
-        case EvidenceKind.structuredJson:
           break;
+        case EvidenceKind.structuredJson:
+          if (extraEventFields.containsKey(fieldName)) {
+            event[fieldName] = extraEventFields[fieldName];
+          }
       }
     }
-    event.addAll(extraEventFields);
 
     switch (transition.lockEffect) {
       case LockEffect.computeAndSet:
@@ -2427,8 +2480,15 @@ class DandoriEngine {
     final events = (newFields['history'] as List).cast<Fields>();
     events.add(event);
 
-    final newSections = Map<String, String>.from(stored.item.sections)
-      ..addAll(sectionEdits);
+    final kindSpec = graph.kindOf(id);
+    final newSections = Map<String, String>.from(stored.item.sections);
+    for (final entry in sectionEdits.entries) {
+      if (transition.writesSections.contains(entry.key) &&
+          !kindSpec.lockedSections.contains(entry.key) &&
+          newSections.containsKey(entry.key)) {
+        newSections[entry.key] = entry.value;
+      }
+    }
     final Item candidate = (
       fields: newFields,
       title: stored.item.title,

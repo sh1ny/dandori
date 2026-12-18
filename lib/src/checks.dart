@@ -230,6 +230,7 @@ class CheckRegistry {
     }
     final allTransitions = <String>{};
     for (final kind in workflow.allKindSpecs) {
+      final seenVerdictRoles = <VerdictRole>{};
       for (final transition in kind.transitions.values) {
         if (reservedCommands.contains(transition.action)) {
           throw FormatException(
@@ -244,11 +245,55 @@ class CheckRegistry {
           );
         }
         allTransitions.add(transition.action);
+        if (transition.verdictRole != null &&
+            !seenVerdictRoles.add(transition.verdictRole!)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" declares duplicate verdictRole "${transition.verdictRole!.name}".',
+          );
+        }
+        var structuredFieldCount = 0;
+        for (final fieldName in transition.requiredFields) {
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.structuredJson) {
+            structuredFieldCount++;
+          }
+        }
+        if (structuredFieldCount > 1) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'declares multiple structuredJson evidence fields.',
+          );
+        }
+        var requiresTerminal = false;
         for (final checkName in transition.checks) {
-          if (!_checks.containsKey(checkName)) {
+          final check = _checks[checkName];
+          if (check == null) {
             throw FormatException(
               'Workflow kind "${kind.name}" transition "${transition.action}" '
               'references unknown check "$checkName".',
+            );
+          }
+          if (check.requiresInteractiveTerminal) {
+            requiresTerminal = true;
+          }
+        }
+        if (requiresTerminal && structuredFieldCount > 0) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'cannot combine interactive terminal confirmation with structured input.',
+          );
+        }
+        for (final sectionName in transition.writesSections) {
+          if (kind.sectionByName(sectionName) == null) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'writesSections references unknown section "$sectionName".',
+            );
+          }
+          if (kind.lockedSections.contains(sectionName)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'writesSections cannot include locked section "$sectionName".',
             );
           }
         }
