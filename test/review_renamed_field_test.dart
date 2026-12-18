@@ -71,6 +71,7 @@ const Workflow _renamedReviewWorkflow = Workflow(
       hasOwner: true,
       sections: [
         SectionSpec('Goal', SectionShape.prose),
+        SectionSpec('Scratch', SectionShape.prose),
         SectionSpec('Log', SectionShape.prose),
       ],
       lockedSections: {'Goal'},
@@ -100,7 +101,8 @@ const Workflow _renamedReviewWorkflow = Workflow(
           actor: ActorRole.reviewer,
           requiredFields: {'note', 'audit_payload'},
           verdictRole: VerdictRole.request,
-          writesSections: {'Log'},
+          writesSections: {'Scratch', 'Log'},
+          adviceSection: 'Log',
           checks: ['distinctReviewer', 'reviewVerdict'],
         ),
         'approve': TransitionSpec(
@@ -111,7 +113,8 @@ const Workflow _renamedReviewWorkflow = Workflow(
           requiredFields: {'verdict', 'digests', 'audit_payload'},
           lockEffect: LockEffect.computeAndSet,
           verdictRole: VerdictRole.pass,
-          writesSections: {'Log'},
+          writesSections: {'Scratch', 'Log'},
+          adviceSection: 'Log',
           checks: ['distinctReviewer', 'reviewVerdict'],
         ),
         'ratify': TransitionSpec(
@@ -207,7 +210,7 @@ void main() {
         '--agent',
         author,
       ],
-      text: '# Custom proposal\n\n## Goal\n\nDeliver packets.\n\n## Log\n\nNone.\n',
+      text: '# Custom proposal\n\n## Goal\n\nDeliver packets.\n\n## Scratch\n\nKeep scratch untouched.\n\n## Log\n\nNone.\n',
     );
     expect(created.code, 0, reason: created.out);
     final id = data(created)['id'] as String;
@@ -282,6 +285,7 @@ void main() {
     final returnEvent = history(afterReturn).last;
     expect(returnEvent.containsKey('audit_payload'), isTrue);
     expect(returnEvent.containsKey('report'), isFalse);
+    expect(afterReturn.sections['Scratch'], 'Keep scratch untouched.');
     expect(afterReturn.sections['Log'], contains('1.2'));
 
     // Re-decode from Markdown to prove replay reads "audit_payload", not "report".

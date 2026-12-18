@@ -93,6 +93,7 @@ class TransitionSpec {
     this.lockEffect = LockEffect.none,
     this.verdictRole,
     this.writesSections = const {},
+    this.adviceSection,
     this.checks = const [],
   });
 
@@ -111,6 +112,7 @@ class TransitionSpec {
   final LockEffect lockEffect;
   final VerdictRole? verdictRole;
   final Set<String> writesSections;
+  final String? adviceSection;
   final List<String> checks;
 }
 
@@ -434,6 +436,7 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
       requiredFields: {'reason', 'report'},
       verdictRole: VerdictRole.request,
       writesSections: {'Notes'},
+      adviceSection: 'Notes',
       checks: ['distinctReviewer', 'reviewVerdict'],
     ),
     'pass': TransitionSpec(
@@ -445,6 +448,7 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
       lockEffect: LockEffect.computeAndSet,
       verdictRole: VerdictRole.pass,
       writesSections: {'Notes'},
+      adviceSection: 'Notes',
       checks: ['distinctReviewer', 'reviewVerdict', 'noBlockingQuestions'],
     ),
     'revise': TransitionSpec(

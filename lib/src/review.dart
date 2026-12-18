@@ -729,9 +729,7 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
   };
 
   final sectionEdits = <String, String>{};
-  final adviceSection = ctx.transition.writesSections.isEmpty
-      ? null
-      : ctx.transition.writesSections.first;
+  final adviceSection = ctx.transition.adviceSection;
   if (adviceSection != null && newAdvice.isNotEmpty) {
     final currentNotes = stored.item.sections[adviceSection];
     if (currentNotes != null) {

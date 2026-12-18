@@ -297,6 +297,13 @@ class CheckRegistry {
             );
           }
         }
+        if (transition.adviceSection != null &&
+            !transition.writesSections.contains(transition.adviceSection!)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'adviceSection "${transition.adviceSection}" must be listed in writesSections.',
+          );
+        }
       }
       for (final entry in kind.readStepStatuses.entries) {
         if (!_readSteps.containsKey(entry.key)) {

@@ -7,6 +7,7 @@ import 'support/review_round.dart';
 Workflow _seamWorkflow({
   Set<String> requiredFields = const {'review', 'payload'},
   Set<String> writesSections = const {},
+  String? adviceSection,
   List<String> checks = const ['probe'],
   Map<String, EvidenceFieldSpec>? extraEvidence,
 }) => Workflow(
@@ -77,6 +78,7 @@ Workflow _seamWorkflow({
           actor: ActorRole.author,
           requiredFields: requiredFields,
           writesSections: writesSections,
+          adviceSection: adviceSection,
           checks: checks,
         ),
       },
@@ -404,4 +406,19 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test(
+    'validateWorkflow rejects adviceSection omitted from writesSections',
+    () {
+      final workflow = _seamWorkflow(
+        writesSections: const {},
+        adviceSection: 'Notes',
+        checks: const [],
+      );
+      expect(
+        () => defaultCheckRegistry.validateWorkflow(workflow),
+        throwsFormatException,
+      );
+    },
+  );
 }
