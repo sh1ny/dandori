@@ -1304,6 +1304,7 @@ _validateStoredSnapshot({
 
     if (name == workflow.titleLockKey) {
       if (text.trim().isEmpty ||
+          text.startsWith('\uFEFF') ||
           text.contains('\n') ||
           text.contains('\r') ||
           text.contains('\x00')) {
@@ -1317,6 +1318,7 @@ _validateStoredSnapshot({
       }
     } else if (name == workflow.summaryFieldName) {
       if (text.trim().isEmpty ||
+          text.startsWith('\uFEFF') ||
           text.contains('\n') ||
           text.contains('\r') ||
           text.contains('\x00') ||
