@@ -1,0 +1,748 @@
+import 'checks.dart';
+import 'codec.dart';
+import 'graph.dart';
+import 'integrity.dart';
+import 'types.dart';
+import 'workflow.dart';
+
+final RegExp _idPrefixPattern = RegExp(r'^(?:([a-z])-)?([0-9a-f]{8,32})$');
+final RegExp _wordSplitPattern = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+
+class ResolutionFailure {
+  const ResolutionFailure({required this.code, required this.diagnostic});
+
+  final int code;
+  final Diagnostic diagnostic;
+}
+
+class IdResolution {
+  const IdResolution.ok(this.id) : failure = null;
+  const IdResolution.fail(this.failure) : id = null;
+
+  final String? id;
+  final ResolutionFailure? failure;
+
+  bool get isOk => id != null;
+}
+
+class DesignAddressResolution {
+  const DesignAddressResolution.ok({
+    required this.planId,
+    required this.stored,
+    required this.key,
+    required this.address,
+    required this.block,
+  }) : failure = null;
+
+  const DesignAddressResolution.fail(this.failure)
+    : planId = null,
+      stored = null,
+      key = null,
+      address = null,
+      block = null;
+
+  final String? planId;
+  final Stored? stored;
+  final String? key;
+  final String? address;
+  final DesignBlock? block;
+  final ResolutionFailure? failure;
+
+  bool get isOk => block != null;
+}
+
+/// Splits text into lowercase Unicode letter/number words.
+List<String> extractMatchWords(String text) => [
+  for (final part in text.toLowerCase().split(_wordSplitPattern))
+    if (part.isNotEmpty) part,
+];
+
+/// Resolves a full ID or unique 8..32 lowercase hex prefix (optionally
+/// preceded by its kind prefix) globally across [graph].
+IdResolution resolveGlobalId(
+  GraphSnapshot graph,
+  String raw, {
+  String field = 'id',
+}) {
+  final match = _idPrefixPattern.firstMatch(raw);
+  if (match == null) {
+    return IdResolution.fail(
+      ResolutionFailure(
+        code: 2,
+        diagnostic: Diagnostic(
+          location: raw,
+          field: field,
+          rule: 'discovery.prefix_syntax',
+          reason:
+              'Invalid ID or prefix "$raw"; expected 8 to 32 lowercase hex digits optionally prefixed with a kind marker.',
+          repair: 'Provide a full ID or at least 8 lowercase hex digits.',
+        ),
+      ),
+    );
+  }
+
+  final marker = match.group(1);
+  final hex = match.group(2)!;
+  if (marker != null && graph.workflow.kindForPrefix(marker) == null) {
+    return IdResolution.fail(
+      ResolutionFailure(
+        code: 2,
+        diagnostic: Diagnostic(
+          location: raw,
+          field: field,
+          rule: 'discovery.prefix_kind',
+          reason: 'Unknown kind marker "$marker-" in "$raw".',
+          repair: 'Use one of the workflow kind prefixes or omit the marker.',
+        ),
+      ),
+    );
+  }
+
+  final allIds = graph.byId.keys.toList()..sort();
+  final matches = <String>[];
+  for (final id in allIds) {
+    if (marker != null) {
+      if (id.startsWith('$marker-$hex')) {
+        matches.add(id);
+      }
+    } else if (id.length > 2 && id.substring(2).startsWith(hex)) {
+      matches.add(id);
+    }
+  }
+
+  if (matches.isEmpty) {
+    return IdResolution.fail(
+      ResolutionFailure(
+        code: 1,
+        diagnostic: Diagnostic(
+          location: raw,
+          field: field,
+          rule: 'discovery.not_found',
+          reason: 'No item matches "$raw".',
+          repair: 'Run "dandori list" to inspect available item IDs.',
+        ),
+      ),
+    );
+  }
+
+  if (matches.length > 1) {
+    return IdResolution.fail(
+      ResolutionFailure(
+        code: 1,
+        diagnostic: Diagnostic(
+          location: raw,
+          field: field,
+          rule: 'discovery.ambiguous_id',
+          reason:
+              'Prefix "$raw" is ambiguous and matches: ${matches.join(', ')}.',
+          repair: 'Supply a longer prefix or one of the full IDs listed above.',
+        ),
+      ),
+    );
+  }
+
+  return IdResolution.ok(matches.single);
+}
+
+DesignAddressResolution resolveDesignAddress(
+  GraphSnapshot graph,
+  String raw, {
+  String field = 'design',
+}) {
+  final hash = raw.indexOf('#');
+  if (hash <= 0 || hash != raw.lastIndexOf('#')) {
+    return DesignAddressResolution.fail(
+      ResolutionFailure(
+        code: 2,
+        diagnostic: Diagnostic(
+          location: raw,
+          field: field,
+          rule: 'discovery.design_address',
+          reason: 'Invalid design block address "$raw"; expected PLAN_ID#key.',
+          repair:
+              'Specify a plan ID or prefix followed by "#" and a block key.',
+        ),
+      ),
+    );
+  }
+
+  final planRef = raw.substring(0, hash);
+  final key = raw.substring(hash + 1);
+  if (!designKeyPattern.hasMatch(key)) {
+    return DesignAddressResolution.fail(
+      ResolutionFailure(
+        code: 2,
+        diagnostic: Diagnostic(
+          location: raw,
+          field: field,
+          rule: 'discovery.design_key',
+          reason: 'Invalid design block key "$key" in "$raw".',
+          repair: 'Use a lowercase alphanumeric hyphenated design block key.',
+        ),
+      ),
+    );
+  }
+
+  final resolved = resolveGlobalId(graph, planRef, field: field);
+  if (!resolved.isOk) {
+    return DesignAddressResolution.fail(resolved.failure!);
+  }
+  final fullPlanId = resolved.id!;
+  final kindSpec = graph.kindOf(fullPlanId);
+  if (kindSpec.designSection == null) {
+    return DesignAddressResolution.fail(
+      ResolutionFailure(
+        code: 1,
+        diagnostic: Diagnostic(
+          location: fullPlanId,
+          field: field,
+          rule: 'discovery.not_a_plan',
+          reason:
+              'Item "$fullPlanId" (${kindSpec.name}) does not define design blocks.',
+          repair: 'Reference a root item ID that defines a Design section.',
+        ),
+      ),
+    );
+  }
+
+  final blocks = graph.designBlocksByPlan[fullPlanId];
+  final block = blocks?[key];
+  if (block == null) {
+    return DesignAddressResolution.fail(
+      ResolutionFailure(
+        code: 1,
+        diagnostic: Diagnostic(
+          location: '$fullPlanId#$key',
+          field: field,
+          rule: 'discovery.missing_design_block',
+          reason: 'Design block "$key" was not found in "$fullPlanId".',
+          repair:
+              'Inspect "$fullPlanId" to choose an existing design block key.',
+        ),
+      ),
+    );
+  }
+
+  return DesignAddressResolution.ok(
+    planId: fullPlanId,
+    stored: graph.byId[fullPlanId]!,
+    key: key,
+    address: '$fullPlanId#$key',
+    block: block,
+  );
+}
+
+List<Map<String, Object?>> filterTreeItems(
+  GraphSnapshot graph, {
+  String? planId,
+  String? kind,
+  String? status,
+  List<String>? matchWords,
+  bool includeDiagnostics = false,
+}) {
+  final summaryField = graph.workflow.summaryFieldName;
+  final rows = <Map<String, Object?>>[];
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    final item = graph.byId[id]!.item;
+    final itemKind = item.fields['kind'] as String?;
+    final itemStatus = item.fields['status'] as String?;
+    if (kind != null && itemKind != kind) continue;
+    if (status != null && itemStatus != status) continue;
+    if (matchWords != null && matchWords.isNotEmpty) {
+      final summary = item.fields[summaryField];
+      final words = <String>{
+        ...extractMatchWords(item.title),
+        if (summary is String) ...extractMatchWords(summary),
+      };
+      if (!matchWords.every(words.contains)) continue;
+    }
+    final itemErrors = includeDiagnostics
+        ? graph.diagnosticsFor(id)
+        : const <Diagnostic>[];
+    rows.add({
+      'id': id,
+      'kind': itemKind,
+      'status': itemStatus,
+      'title': item.title,
+      'parent': item.fields['parent'],
+      if (itemErrors.isNotEmpty)
+        'errors': [for (final d in itemErrors) d.toJson()],
+    });
+  }
+  return rows;
+}
+
+String renderListPlain(List<Map<String, Object?>> items) {
+  final buffer = StringBuffer();
+  for (final row in items) {
+    final errors = row['errors'] as List?;
+    final suffix = (errors != null && errors.isNotEmpty)
+        ? '  [INVALID: ${(errors.first as Map)['rule']}]'
+        : '';
+    buffer.writeln(
+      '${row['id']}  ${row['kind']}  ${row['status']}  ${row['title']}$suffix',
+    );
+  }
+  return buffer.toString();
+}
+
+/// Evaluates whether [id] can legally execute its workflow transition into
+/// [KindSpec.activeStatus] right now, using the workflow table and check
+/// registry rather than hard-coded status or dependency logic.
+bool isTaskReady(GraphSnapshot graph, String id) {
+  final kindSpec = graph.kindOf(id);
+  final transition = kindSpec.activationTransition;
+  if (transition == null) return false;
+  final status = graph.statusOf(id);
+  if (!transition.from.contains(status)) return false;
+
+  final rootId = graph.rootPlanById[id];
+  if (rootId == null) return false;
+  final rootKind = graph.kindOf(rootId);
+  if (!rootKind.canHaveChildrenIn.contains(graph.statusOf(rootId))) {
+    return false;
+  }
+
+  for (final ancestorId in graph.ancestorsOf(id)) {
+    final ancKind = graph.kindOf(ancestorId);
+    if (!ancKind.isLive(graph.statusOf(ancestorId))) return false;
+  }
+
+  for (final checkName in transition.checks) {
+    final reg = graph.registry.lookup(checkName);
+    if (reg.snapshot != null) {
+      final diag = reg.snapshot!(
+        SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+      );
+      if (diag != null) return false;
+    }
+  }
+  return true;
+}
+
+Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
+  final stored = graph.byId[id]!;
+  final item = stored.item;
+  final text = graph.codec.renderBody(item);
+  final assignee = graph.effectiveAssigneeOf(id);
+  final summaryField = graph.workflow.summaryFieldName;
+
+  final ancestors = [
+    for (final ancId in graph.ancestorsOf(id))
+      {
+        'id': ancId,
+        'kind': graph.byId[ancId]!.item.fields['kind'],
+        'status': graph.byId[ancId]!.item.fields['status'],
+        'title': graph.byId[ancId]!.item.title,
+        summaryField: graph.byId[ancId]!.item.fields[summaryField],
+      },
+  ];
+
+  final siblings = [
+    for (final sibId in graph.siblingsOf(id))
+      {
+        'id': sibId,
+        'kind': graph.byId[sibId]!.item.fields['kind'],
+        'status': graph.byId[sibId]!.item.fields['status'],
+        'title': graph.byId[sibId]!.item.title,
+      },
+  ];
+
+  final dependencies = [
+    for (final depId in (item.fields['depends'] as List).cast<String>())
+      {
+        'id': depId,
+        'kind': graph.byId[depId]!.item.fields['kind'],
+        'status': graph.byId[depId]!.item.fields['status'],
+        'title': graph.byId[depId]!.item.title,
+      },
+  ];
+
+  final design = [
+    for (final entry in graph.inheritedDesignBlocksOf(id))
+      {
+        'address': entry.address,
+        'key': entry.block.key,
+        'heading': entry.block.heading,
+        'body': entry.block.body,
+      },
+  ];
+
+  final context = <String, Object?>{
+    'assignee': assignee,
+    'ancestors': ancestors,
+    'siblings': siblings,
+    'dependencies': dependencies,
+    'children': graph.childCountsOf(id),
+    'design': design,
+  };
+
+  return {
+    'id': id,
+    'revision': stored.revision,
+    'text': text,
+    'context': context,
+    'next': computeNextGuidance(graph, id),
+  };
+}
+
+/// Computes the suggested next command or unmet prerequisite purely from the
+/// workflow's transition table, actor roles, evidence field options, and check
+/// registry.
+String computeNextGuidance(GraphSnapshot graph, String id) {
+  final stored = graph.byId[id]!;
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+
+  if (kindSpec.isClosed(status)) {
+    return 'Item is $status; no further action.';
+  }
+
+  final candidates = [
+    for (final t in kindSpec.transitions.values)
+      if (t.from.contains(status) && t.suggest) t,
+  ];
+  if (candidates.isEmpty) {
+    return 'No further transition from status "$status".';
+  }
+
+  String? firstBlockedExplanation;
+
+  for (final transition in candidates) {
+    final command = formatTransitionCommand(
+      graph: graph,
+      id: id,
+      transition: transition,
+      revision: stored.revision,
+    );
+
+    Diagnostic? unmet;
+    var needsTerminal = false;
+    for (final checkName in transition.checks) {
+      final reg = graph.registry.lookup(checkName);
+      if (reg.requiresInteractiveTerminal) {
+        needsTerminal = true;
+        continue;
+      }
+      if (reg.snapshot != null) {
+        final diag = reg.snapshot!(
+          SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+        );
+        if (diag != null) {
+          unmet = diag;
+          break;
+        }
+      }
+    }
+
+    if (unmet == null) {
+      if (needsTerminal) {
+        final person = suggestedPersonForRole(graph, id, transition.actor);
+        return 'Person $person must confirm at a terminal: $command';
+      }
+      return command;
+    }
+
+    firstBlockedExplanation ??= '${unmet.reason} ($command)';
+  }
+
+  return firstBlockedExplanation!;
+}
+
+String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
+    switch (role) {
+      ActorRole.owner => graph.effectiveOwnerOf(id),
+      ActorRole.assignee => graph.effectiveAssigneeOf(id),
+      ActorRole.author => '<author>',
+      ActorRole.reviewer => '<reviewer>',
+      ActorRole.directPerson => '<person>',
+      ActorRole.authorOrOwner => graph.effectiveOwnerOf(id),
+    };
+
+String formatTransitionCommand({
+  required GraphSnapshot graph,
+  required String id,
+  required TransitionSpec transition,
+  required String revision,
+}) {
+  final person = suggestedPersonForRole(graph, id, transition.actor);
+  final parts = <String>[
+    'dandori',
+    transition.action,
+    id,
+    '--person',
+    person,
+    '--revision',
+    revision,
+  ];
+  for (final fieldName in transition.requiredFields) {
+    final spec = graph.workflow.evidenceFields[fieldName];
+    if (spec != null && spec.cliOption != null) {
+      parts.add('--${spec.cliOption}');
+      parts.add(spec.placeholder ?? fieldName.toUpperCase());
+    }
+  }
+  return parts.join(' ');
+}
+
+String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
+  final id = payload['id'] as String;
+  final item = graph.byId[id]!.item;
+  final context = payload['context'] as Map<String, Object?>;
+  final summaryField = graph.workflow.summaryFieldName;
+  final buffer = StringBuffer();
+
+  buffer.writeln('ID: $id');
+  buffer.writeln('Kind: ${item.fields['kind']}');
+  buffer.writeln('Status: ${item.fields['status']}');
+  buffer.writeln('Assignee: ${context['assignee']}');
+  buffer.writeln('Revision: ${payload['revision']}');
+
+  final ancestors = (context['ancestors'] as List).cast<Map<String, Object?>>();
+  if (ancestors.isNotEmpty) {
+    buffer.writeln();
+    buffer.writeln('Ancestors:');
+    for (final anc in ancestors) {
+      buffer.writeln(
+        '- ${anc['id']} (${anc['kind']}, ${anc['status']}) ${anc['title']}: ${anc[summaryField]}',
+      );
+    }
+  }
+
+  buffer.writeln();
+  buffer.write(payload['text'] as String);
+
+  final siblings = (context['siblings'] as List).cast<Map<String, Object?>>();
+  if (siblings.isNotEmpty) {
+    buffer.writeln();
+    buffer.writeln('Siblings:');
+    for (final sib in siblings) {
+      buffer.writeln(
+        '- ${sib['id']} (${sib['kind']}, ${sib['status']}) ${sib['title']}',
+      );
+    }
+  }
+
+  final deps = (context['dependencies'] as List).cast<Map<String, Object?>>();
+  if (deps.isNotEmpty) {
+    buffer.writeln();
+    buffer.writeln('Dependencies:');
+    for (final dep in deps) {
+      buffer.writeln(
+        '- ${dep['id']} (${dep['kind']}, ${dep['status']}) ${dep['title']}',
+      );
+    }
+  }
+
+  final children = context['children'] as Map<String, Object?>;
+  if (children.isNotEmpty) {
+    buffer.writeln();
+    final parts = [
+      for (final entry in children.entries) '${entry.key}=${entry.value}',
+    ];
+    buffer.writeln('Children: ${parts.join(', ')}');
+  }
+
+  final design = (context['design'] as List).cast<Map<String, Object?>>();
+  if (design.isNotEmpty) {
+    buffer.writeln();
+    buffer.writeln('Design blocks:');
+    for (final block in design) {
+      buffer.writeln();
+      buffer.writeln(block['address']);
+      buffer.writeln(block['heading']);
+      buffer.writeln();
+      buffer.writeln(block['body']);
+    }
+  }
+
+  final next = payload['next'] as String?;
+  if (next != null) {
+    buffer.writeln();
+    buffer.writeln('Next: $next');
+  }
+  return buffer.toString();
+}
+
+/// Selects the first ready executable item in tree order matching optional
+/// [planId] and [person] filters, or returns null when none qualifies.
+String? selectNextReadyTask(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) {
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    if (!isTaskReady(graph, id)) continue;
+    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
+    return id;
+  }
+  return null;
+}
+
+/// Builds the no-ready-task payload with explanation reason and waiting
+/// parents evaluated through the workflow's completion transition and
+/// [CheckRegistry].
+Map<String, Object?> buildNoReadyPayload(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) {
+  final reason = _explainNoReadyTask(graph, planId: planId, person: person);
+  final parents = <Map<String, Object?>>[];
+
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    final kindSpec = graph.kindOf(id);
+    if (kindSpec.allowedChildren.isEmpty) continue;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) continue;
+    if (kindSpec.isRoot && !kindSpec.canHaveChildrenIn.contains(status)) {
+      continue;
+    }
+
+    final children = graph.childrenByParent[id] ?? const <String>[];
+    if (children.isEmpty) continue;
+    final hasLiveChild = children.any(
+      (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
+    );
+    if (hasLiveChild) continue;
+
+    final completion = _completionTransitionOf(kindSpec);
+    if (completion == null) continue;
+
+    final stored = graph.byId[id]!;
+    final responsible = suggestedPersonForRole(graph, id, completion.actor);
+    final command = formatTransitionCommand(
+      graph: graph,
+      id: id,
+      transition: completion,
+      revision: stored.revision,
+    );
+
+    String? prerequisite;
+    if (!completion.from.contains(status)) {
+      prerequisite =
+          '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
+    } else {
+      for (final checkName in completion.checks) {
+        final reg = graph.registry.lookup(checkName);
+        if (reg.snapshot != null) {
+          final diag = reg.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: completion.action,
+            ),
+          );
+          if (diag != null) {
+            prerequisite = diag.reason;
+            break;
+          }
+        }
+      }
+    }
+
+    parents.add({
+      'id': id,
+      'title': stored.item.title,
+      'kind': kindSpec.name,
+      'person': responsible,
+      'command': command,
+      'prerequisite': prerequisite,
+    });
+  }
+
+  return {'item': null, 'reason': reason, 'parents': parents};
+}
+
+String renderNoReadyPlain(Map<String, Object?> payload) {
+  final buffer = StringBuffer();
+  buffer.writeln('No ready task: ${payload['reason']}');
+  final parents = (payload['parents'] as List).cast<Map<String, Object?>>();
+  if (parents.isNotEmpty) {
+    buffer.writeln();
+    buffer.writeln('Parents awaiting completion:');
+    for (final parent in parents) {
+      buffer.writeln(
+        '- ${parent['title']} (${parent['id']}, ${parent['kind']}), person: ${parent['person']}',
+      );
+      final prereq = parent['prerequisite'] as String?;
+      if (prereq != null) {
+        buffer.writeln('  Prerequisite: $prereq');
+        buffer.writeln(
+          '  Command (unavailable until cleared): ${parent['command']}',
+        );
+      } else {
+        buffer.writeln(
+          '  Check the acceptance criteria and run: ${parent['command']}',
+        );
+      }
+    }
+  }
+  return buffer.toString();
+}
+
+TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
+  for (final transition in kindSpec.transitions.values) {
+    if (transition.to == kindSpec.doneStatus) return transition;
+  }
+  return null;
+}
+
+String _explainNoReadyTask(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) {
+  var readyForOther = false;
+  var hasActive = false;
+  var hasBlocked = false;
+  var hasWaitingOnDeps = false;
+  var hasAnyExecutable = false;
+
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    final kindSpec = graph.kindOf(id);
+    if (kindSpec.activationTransition == null) continue;
+    hasAnyExecutable = true;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) continue;
+
+    if (isTaskReady(graph, id)) {
+      if (person != null && graph.effectiveAssigneeOf(id) != person) {
+        readyForOther = true;
+      }
+      continue;
+    }
+
+    if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
+      hasActive = true;
+    } else if (kindSpec.blockedStatus != null &&
+        status == kindSpec.blockedStatus) {
+      hasBlocked = true;
+    } else if (graph.hasBlockedAncestor(id)) {
+      hasBlocked = true;
+    } else {
+      hasWaitingOnDeps = true;
+    }
+  }
+
+  if (readyForOther) {
+    return 'Ready work is assigned to another person (not "$person").';
+  }
+  if (hasActive) {
+    return 'Remaining live work is currently active.';
+  }
+  if (hasBlocked) {
+    return 'Remaining live work is blocked.';
+  }
+  if (hasWaitingOnDeps) {
+    return 'Remaining open work is waiting on unfinished dependencies.';
+  }
+  if (!hasAnyExecutable) {
+    return 'No tasks exist in the selected scope; create work first.';
+  }
+  return 'All tasks in the selected scope are closed.';
+}

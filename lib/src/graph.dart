@@ -1,0 +1,667 @@
+import 'checks.dart';
+import 'codec.dart';
+import 'integrity.dart';
+import 'types.dart';
+import 'workflow.dart';
+
+class GraphSnapshot {
+  GraphSnapshot({
+    required this.codec,
+    required this.registry,
+    required this.byId,
+    required this.replays,
+    required this.rootPlanById,
+    required this.childrenByParent,
+    required this.designBlocksByPlan,
+    required this.orderedIds,
+    required this.kindCounts,
+    required this.diagnostics,
+  });
+
+  final DocumentCodec codec;
+  final CheckRegistry registry;
+  final Map<String, Stored> byId;
+  final Map<String, ReplayResult> replays;
+  final Map<String, String> rootPlanById;
+  final Map<String, List<String>> childrenByParent;
+  final Map<String, Map<String, DesignBlock>> designBlocksByPlan;
+  final List<String> orderedIds;
+  final Map<String, int> kindCounts;
+  final List<Diagnostic> diagnostics;
+
+  Workflow get workflow => codec.workflow;
+
+  bool get isValid => diagnostics.isEmpty;
+
+  KindSpec kindOf(String id) {
+    final kindName = byId[id]!.item.fields['kind'] as String;
+    return workflow.kinds[kindName]!;
+  }
+
+  String statusOf(String id) => byId[id]!.item.fields['status'] as String;
+
+  String? parentOf(String id) => byId[id]!.item.fields['parent'] as String?;
+
+  String effectiveOwnerOf(String id) {
+    final rootId = rootPlanById[id] ?? id;
+    return byId[rootId]!.item.fields['owner'] as String;
+  }
+
+  String effectiveAssigneeOf(String id) {
+    final item = byId[id]!.item;
+    final kindSpec = kindOf(id);
+    if (kindSpec.hasOwner) {
+      return item.fields['owner'] as String;
+    }
+    final explicit = item.fields['assignee'] as String?;
+    return explicit ?? effectiveOwnerOf(id);
+  }
+
+  /// Ancestors from root down to immediate parent (excluding [id]).
+  List<String> ancestorsOf(String id) {
+    final chain = <String>[];
+    var current = parentOf(id);
+    final seen = <String>{id};
+    while (current != null && byId.containsKey(current) && seen.add(current)) {
+      chain.add(current);
+      current = parentOf(current);
+    }
+    return chain.reversed.toList();
+  }
+
+  /// Siblings sharing the same parent, sorted by full ID, excluding [id].
+  List<String> siblingsOf(String id) {
+    final parent = parentOf(id);
+    if (parent == null) {
+      return [
+        for (final other in byId.keys)
+          if (other != id && parentOf(other) == null) other,
+      ]..sort();
+    }
+    final siblings = childrenByParent[parent] ?? const <String>[];
+    return [
+      for (final s in siblings)
+        if (s != id) s,
+    ];
+  }
+
+  Map<String, int> childCountsOf(String id) {
+    final children = childrenByParent[id] ?? const <String>[];
+    final counts = <String, int>{};
+    for (final childId in children) {
+      final status = statusOf(childId);
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  bool hasBlockedAncestor(String id) {
+    for (final ancestorId in ancestorsOf(id)) {
+      final kindSpec = kindOf(ancestorId);
+      if (kindSpec.blockedStatus != null &&
+          statusOf(ancestorId) == kindSpec.blockedStatus) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool isInPlanSubtree(String id, String planId) =>
+      id == planId || rootPlanById[id] == planId;
+
+  /// Diagnostics attached directly to [id].
+  List<Diagnostic> diagnosticsFor(String id) => [
+    for (final d in diagnostics)
+      if (d.location == id) d,
+  ];
+
+  /// Diagnostics affecting [id]: those on [id], any ancestor, or its root plan.
+  List<Diagnostic> diagnosticsAffecting(String id) {
+    final relevant = <String>{
+      id,
+      ...ancestorsOf(id),
+      if (rootPlanById[id] != null) rootPlanById[id]!,
+    };
+    return [
+      for (final d in diagnostics)
+        if (relevant.contains(d.location)) d,
+    ];
+  }
+
+  List<({String address, DesignBlock block})> inheritedDesignBlocksOf(
+    String id,
+  ) {
+    final rootId = rootPlanById[id];
+    if (rootId == null) return const [];
+    final blocks = designBlocksByPlan[rootId];
+    if (blocks == null) return const [];
+
+    final seen = <String>{};
+    final result = <({String address, DesignBlock block})>[];
+    final order = [...ancestorsOf(id), id];
+    for (final itemId in order) {
+      final refs = (byId[itemId]!.item.fields['design'] as List).cast<String>();
+      for (final ref in refs) {
+        if (!seen.add(ref)) continue;
+        final hash = ref.indexOf('#');
+        if (hash <= 0) continue;
+        final key = ref.substring(hash + 1);
+        final block = blocks[key];
+        if (block != null) {
+          result.add((address: ref, block: block));
+        }
+      }
+    }
+    return result;
+  }
+}
+
+GraphSnapshot analyzeGraph(
+  Iterable<Stored> records,
+  DocumentCodec codec, {
+  CheckRegistry? registry,
+  List<Diagnostic> extraDiagnostics = const [],
+}) {
+  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final workflow = codec.workflow;
+  effectiveRegistry.validateWorkflow(workflow);
+
+  final byId = <String, Stored>{};
+  final replays = <String, ReplayResult>{};
+  final rootPlanById = <String, String>{};
+  final childrenByParent = <String, List<String>>{};
+  final designBlocksByPlan = <String, Map<String, DesignBlock>>{};
+  final kindCounts = <String, int>{
+    for (final kind in workflow.kinds.keys) kind: 0,
+  };
+  final diagnostics = <Diagnostic>[...extraDiagnostics];
+
+  // Pass 1: collect records, detect duplicates and unimported draft edits.
+  var index = 0;
+  for (final stored in records) {
+    index++;
+    final rawId = stored.item.fields['id'];
+    if (rawId is! String || rawId.isEmpty) {
+      diagnostics.add(
+        Diagnostic(
+          location: 'record#$index',
+          field: 'id',
+          rule: 'record.id',
+          reason: 'Record is missing a valid string ID.',
+          repair: 'Restore the record with a valid dandori ID.',
+        ),
+      );
+      continue;
+    }
+    if (byId.containsKey(rawId)) {
+      diagnostics.add(
+        Diagnostic(
+          location: rawId,
+          field: 'id',
+          rule: 'graph.duplicate_id',
+          reason: 'Duplicate record ID "$rawId" found in store.',
+          repair: 'Remove the duplicate file so "$rawId" exists only once.',
+        ),
+      );
+      continue;
+    }
+    byId[rawId] = stored;
+
+    if (stored.changed.isNotEmpty) {
+      diagnostics.add(
+        Diagnostic(
+          location: rawId,
+          field: 'seal',
+          rule: 'seal.unimported_edits',
+          reason:
+              'Record "$rawId" has unimported edits in sections: ${stored.changed.join(', ')}.',
+          repair:
+              'Run "dandori ${workflow.importAction} $rawId --person <person> --reason <reason>" or restore the sealed revision.',
+        ),
+      );
+    }
+  }
+
+  final sortedIds = byId.keys.toList()..sort();
+
+  // Pass 2: validate individual record schema, shapes, history, locks,
+  // and parse design blocks for kinds with a Design section.
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final replay = inspectRecordIntegrity(
+      stored.item,
+      codec,
+      registry: effectiveRegistry,
+    );
+    replays[id] = replay;
+    diagnostics.addAll(replay.diagnostics);
+
+    final kindName = stored.item.fields['kind'];
+    if (kindName is String && workflow.kinds.containsKey(kindName)) {
+      kindCounts[kindName] = (kindCounts[kindName] ?? 0) + 1;
+      final kindSpec = workflow.kinds[kindName]!;
+      final designSpec = kindSpec.designSection;
+      if (designSpec != null) {
+        final designBody = stored.item.sections[designSpec.name];
+        if (designBody != null) {
+          try {
+            final blocks = codec.parseDesignBlocks(designBody);
+            designBlocksByPlan[id] = {for (final b in blocks) b.key: b};
+          } on FormatException {
+            // Already reported by inspectRecordIntegrity.
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 3: parent links, allowed child kinds, root ownership, child grant,
+  // and owner-aware history validation for child items.
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final kindName = stored.item.fields['kind'];
+    if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
+    final kindSpec = workflow.kinds[kindName]!;
+
+    if (kindSpec.isRoot) {
+      rootPlanById[id] = id;
+      continue;
+    }
+
+    final immediateParent = stored.item.fields['parent'];
+    if (immediateParent is! String) continue;
+
+    final parentStored = byId[immediateParent];
+    if (parentStored == null) {
+      diagnostics.add(
+        Diagnostic(
+          location: id,
+          field: 'parent',
+          rule: 'graph.missing_parent',
+          reason: 'Parent "$immediateParent" of "$id" does not exist.',
+          repair: 'Restore parent "$immediateParent" or remove orphaned "$id".',
+        ),
+      );
+      continue;
+    }
+
+    final parentKindName = parentStored.item.fields['kind'];
+    if (parentKindName is String &&
+        workflow.kinds.containsKey(parentKindName)) {
+      final parentKind = workflow.kinds[parentKindName]!;
+      if (!parentKind.allowedChildren.contains(kindSpec.name)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'parent',
+            rule: 'graph.parent_kind',
+            reason:
+                'A "${kindSpec.name}" ("$id") cannot belong to "$immediateParent" of kind "$parentKindName".',
+            repair:
+                'Place "$id" under a parent kind that allows "${kindSpec.name}" children.',
+          ),
+        );
+      }
+    }
+
+    childrenByParent.putIfAbsent(immediateParent, () => <String>[]).add(id);
+
+    // Walk up to root item.
+    var cursor = immediateParent;
+    final visited = <String>{id};
+    String? foundRoot;
+    while (true) {
+      if (!visited.add(cursor)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'parent',
+            rule: 'graph.parent_cycle',
+            reason: 'Parent chain for "$id" contains a cycle at "$cursor".',
+            repair: 'Fix the parent links so every chain ends at a root item.',
+          ),
+        );
+        break;
+      }
+      final node = byId[cursor];
+      if (node == null) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'parent',
+            rule: 'graph.missing_parent',
+            reason: 'Ancestor "$cursor" of "$id" does not exist.',
+            repair: 'Restore missing ancestor "$cursor".',
+          ),
+        );
+        break;
+      }
+      final nodeKindName = node.item.fields['kind'];
+      if (nodeKindName is! String ||
+          !workflow.kinds.containsKey(nodeKindName)) {
+        break;
+      }
+      final nodeKind = workflow.kinds[nodeKindName]!;
+      if (nodeKind.isRoot) {
+        foundRoot = cursor;
+        break;
+      }
+      final nextParent = node.item.fields['parent'];
+      if (nextParent is! String) break;
+      cursor = nextParent;
+    }
+
+    if (foundRoot != null) {
+      rootPlanById[id] = foundRoot;
+      final rootReplay = replays[foundRoot];
+      if (rootReplay != null && !rootReplay.hasGrantedChildren) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'parent',
+            rule: 'graph.before_acceptance',
+            reason:
+                'Child "$id" exists under "$foundRoot" before child creation was authorized.',
+            repair:
+                'Authorize "$foundRoot" before creating children, or remove premature item "$id".',
+          ),
+        );
+      }
+
+      final rootOwner = byId[foundRoot]!.item.fields['owner'];
+      if (rootOwner is String && (replays[id]?.diagnostics.isEmpty ?? false)) {
+        final withOwner = inspectRecordIntegrity(
+          stored.item,
+          codec,
+          planOwner: rootOwner,
+          registry: effectiveRegistry,
+        );
+        replays[id] = withOwner;
+        diagnostics.addAll(withOwner.diagnostics);
+      }
+    }
+  }
+
+  for (final children in childrenByParent.values) {
+    children.sort();
+  }
+
+  // Pass 4: structural dependency link checks and cycle detection.
+  final depAdjacency = <String, List<String>>{};
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final kindName = stored.item.fields['kind'];
+    if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
+    final rawDeps = stored.item.fields['depends'];
+    if (rawDeps is! List) continue;
+
+    final seenDeps = <String>{};
+    final validDeps = <String>[];
+
+    for (final dep in rawDeps) {
+      if (dep is! String) continue;
+      if (!seenDeps.add(dep)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'depends',
+            rule: 'graph.duplicate_dependency',
+            reason: 'Item "$id" lists duplicate dependency "$dep".',
+            repair: 'Remove duplicate dependency "$dep" from "$id".',
+          ),
+        );
+        continue;
+      }
+      if (dep == id) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'depends',
+            rule: 'graph.self_dependency',
+            reason: 'Item "$id" cannot depend on itself.',
+            repair: 'Remove "$id" from its own depends list.',
+          ),
+        );
+        continue;
+      }
+      final target = byId[dep];
+      if (target == null) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'depends',
+            rule: 'graph.missing_dependency',
+            reason: 'Item "$id" depends on missing item "$dep".',
+            repair:
+                'Restore "$dep" or remove the broken dependency from "$id".',
+          ),
+        );
+        continue;
+      }
+      final targetKindName = target.item.fields['kind'];
+      final targetKind = targetKindName is String
+          ? workflow.kinds[targetKindName]
+          : null;
+      if (targetKind == null || !targetKind.allowsDependencyTarget) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'depends',
+            rule: 'graph.dependency_kind',
+            reason:
+                'Item "$id" depends on "$dep" of kind "$targetKindName", which cannot be a dependency target.',
+            repair: 'Depend only on allowed dependency target kinds in the same root.',
+          ),
+        );
+        continue;
+      }
+
+      final myRoot = rootPlanById[id];
+      final targetRoot = rootPlanById[dep];
+      if (myRoot != null && targetRoot != null && myRoot != targetRoot) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'depends',
+            rule: 'graph.foreign_dependency',
+            reason:
+                'Item "$id" in "$myRoot" depends on "$dep" in different root "$targetRoot".',
+            repair: 'Depend only on items belonging to "$myRoot".',
+          ),
+        );
+        continue;
+      }
+
+      validDeps.add(dep);
+    }
+
+    if (validDeps.isNotEmpty) {
+      depAdjacency[id] = validDeps;
+    }
+  }
+
+  _detectDependencyCycles(sortedIds, depAdjacency, diagnostics);
+
+  // Pass 5: design references.
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final rawRefs = stored.item.fields['design'];
+    if (rawRefs is! List) continue;
+    final myRoot = rootPlanById[id];
+    final seenRefs = <String>{};
+
+    for (final ref in rawRefs) {
+      if (ref is! String) continue;
+      if (!seenRefs.add(ref)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'design',
+            rule: 'graph.duplicate_design_ref',
+            reason: 'Item "$id" lists duplicate design reference "$ref".',
+            repair: 'Remove duplicate reference "$ref" from "$id".',
+          ),
+        );
+        continue;
+      }
+      final hash = ref.indexOf('#');
+      if (hash <= 0) continue;
+      final refPlanId = ref.substring(0, hash);
+      final key = ref.substring(hash + 1);
+      if (myRoot != null && refPlanId != myRoot) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'design',
+            rule: 'graph.foreign_design_ref',
+            reason: 'Item "$id" in "$myRoot" references foreign block "$ref".',
+            repair: 'Reference only design blocks belonging to "$myRoot".',
+          ),
+        );
+        continue;
+      }
+      final planBlocks = designBlocksByPlan[refPlanId];
+      if (planBlocks == null || !planBlocks.containsKey(key)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'design',
+            rule: 'graph.missing_design_block',
+            reason:
+                'Design reference "$ref" on "$id" points to missing block "$key".',
+            repair:
+                'Update "$id" to reference an existing block key in "$refPlanId".',
+          ),
+        );
+      }
+    }
+  }
+
+  // Canonical tree order: roots sorted by ID, then DFS preorder sorted by full ID.
+  final orderedIds = <String>[];
+  final visitedTree = <String>{};
+
+  void visit(String id) {
+    if (!visitedTree.add(id)) return;
+    orderedIds.add(id);
+    for (final childId in childrenByParent[id] ?? const <String>[]) {
+      visit(childId);
+    }
+  }
+
+  final rootIds = <String>[
+    for (final id in sortedIds)
+      if (byId[id]!.item.fields['parent'] == null) id,
+  ];
+  for (final rootId in rootIds) {
+    visit(rootId);
+  }
+  for (final id in sortedIds) {
+    if (!visitedTree.contains(id)) {
+      visit(id);
+    }
+  }
+
+  // Construct provisional snapshot so Pass 6 runs the exact registered
+  // stateInvariant checks of the workflow transitions that produce each item's
+  // current status.
+  final provisional = GraphSnapshot(
+    codec: codec,
+    registry: effectiveRegistry,
+    byId: byId,
+    replays: replays,
+    rootPlanById: rootPlanById,
+    childrenByParent: childrenByParent,
+    designBlocksByPlan: designBlocksByPlan,
+    orderedIds: List<String>.unmodifiable(orderedIds),
+    kindCounts: kindCounts,
+    diagnostics: const [],
+  );
+
+  // Pass 6: run registered state-invariant checks for every transition whose
+  // target status matches the item's current status.
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final kindName = stored.item.fields['kind'];
+    final status = stored.item.fields['status'];
+    if (kindName is! String ||
+        !workflow.kinds.containsKey(kindName) ||
+        status is! String) {
+      continue;
+    }
+    final kindSpec = workflow.kinds[kindName]!;
+    final ranChecks = <String>{};
+    for (final transition in kindSpec.transitions.values) {
+      if (transition.to != status) continue;
+      for (final checkName in transition.checks) {
+        if (!ranChecks.add(checkName)) continue;
+        final reg = effectiveRegistry.lookup(checkName);
+        if (reg.stateInvariant && reg.snapshot != null) {
+          final diag = reg.snapshot!(
+            SnapshotCheckContext(
+              graph: provisional,
+              id: id,
+              action: transition.action,
+            ),
+          );
+          if (diag != null) {
+            diagnostics.add(diag);
+          }
+        }
+      }
+    }
+  }
+
+  return GraphSnapshot(
+    codec: codec,
+    registry: effectiveRegistry,
+    byId: byId,
+    replays: replays,
+    rootPlanById: rootPlanById,
+    childrenByParent: childrenByParent,
+    designBlocksByPlan: designBlocksByPlan,
+    orderedIds: List<String>.unmodifiable(orderedIds),
+    kindCounts: kindCounts,
+    diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
+  );
+}
+
+void _detectDependencyCycles(
+  List<String> sortedIds,
+  Map<String, List<String>> adjacency,
+  List<Diagnostic> diagnostics,
+) {
+  // 0 = unvisited, 1 = visiting, 2 = done
+  final color = <String, int>{};
+  final reported = <String>{};
+
+  void dfs(String node) {
+    color[node] = 1;
+    for (final dep in adjacency[node] ?? const <String>[]) {
+      final state = color[dep] ?? 0;
+      if (state == 1) {
+        if (reported.add('$node->$dep')) {
+          diagnostics.add(
+            Diagnostic(
+              location: node,
+              field: 'depends',
+              rule: 'graph.dependency_cycle',
+              reason: 'Dependency cycle detected from "$node" to "$dep".',
+              repair:
+                  'Remove one dependency in the cycle involving "$node" and "$dep".',
+            ),
+          );
+        }
+      } else if (state == 0) {
+        dfs(dep);
+      }
+    }
+    color[node] = 2;
+  }
+
+  for (final id in sortedIds) {
+    if ((color[id] ?? 0) == 0 && adjacency.containsKey(id)) {
+      dfs(id);
+    }
+  }
+}
