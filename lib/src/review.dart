@@ -244,6 +244,163 @@ int _compareFindings(ReviewFindingRecord a, ReviewFindingRecord b) {
   return a.position.compareTo(b.position);
 }
 
+class ReviewDiffResult {
+  const ReviewDiffResult({
+    required this.diff,
+    required this.deletedOldLines,
+    required this.changedNewLines,
+  });
+
+  final List<Map<String, Object?>> diff;
+  final Set<(String, int)> deletedOldLines;
+  final Set<(String, int)> changedNewLines;
+}
+
+/// Compares ordered comparison units line-by-line using LCS alignment.
+///
+/// On a tie: take equal heads first, then prefer deleting the old head over
+/// inserting the new one. Visits current units in document order (with
+/// `Design@order` before blocks), then removed units in old order.
+ReviewDiffResult diffReviewUnits(
+  List<ReviewUnit> oldUnits,
+  List<ReviewUnit> newUnits,
+) {
+  final oldByName = <String, List<String>>{
+    for (final u in oldUnits) u.name: u.lines,
+  };
+  final newNames = <String>{for (final u in newUnits) u.name};
+
+  final diff = <Map<String, Object?>>[];
+  final deletedOld = <(String, int)>{};
+  final changedNew = <(String, int)>{};
+
+  for (final newUnit in newUnits) {
+    final oldLines = oldByName[newUnit.name];
+    if (oldLines == null) {
+      for (var j = 0; j < newUnit.lines.length; j++) {
+        final lineNum = j + 1;
+        diff.add({
+          'side': 'new',
+          'unit': newUnit.name,
+          'line': lineNum,
+          'text': newUnit.lines[j],
+        });
+        changedNew.add((newUnit.name, lineNum));
+      }
+    } else {
+      _diffSingleUnit(
+        unitName: newUnit.name,
+        oldLines: oldLines,
+        newLines: newUnit.lines,
+        diff: diff,
+        deletedOld: deletedOld,
+        changedNew: changedNew,
+      );
+    }
+  }
+
+  for (final oldUnit in oldUnits) {
+    if (newNames.contains(oldUnit.name)) continue;
+    for (var i = 0; i < oldUnit.lines.length; i++) {
+      final lineNum = i + 1;
+      diff.add({
+        'side': 'old',
+        'unit': oldUnit.name,
+        'line': lineNum,
+        'text': oldUnit.lines[i],
+      });
+      deletedOld.add((oldUnit.name, lineNum));
+    }
+  }
+
+  return ReviewDiffResult(
+    diff: diff,
+    deletedOldLines: deletedOld,
+    changedNewLines: changedNew,
+  );
+}
+
+void _diffSingleUnit({
+  required String unitName,
+  required List<String> oldLines,
+  required List<String> newLines,
+  required List<Map<String, Object?>> diff,
+  required Set<(String, int)> deletedOld,
+  required Set<(String, int)> changedNew,
+}) {
+  final m = oldLines.length;
+  final n = newLines.length;
+
+  // dp[i][j] = length of LCS of oldLines[i..m) and newLines[j..n).
+  final dp = List<List<int>>.generate(
+    m + 1,
+    (_) => List<int>.filled(n + 1, 0),
+    growable: false,
+  );
+  for (var i = m - 1; i >= 0; i--) {
+    for (var j = n - 1; j >= 0; j--) {
+      if (oldLines[i] == newLines[j]) {
+        dp[i][j] = 1 + dp[i + 1][j + 1];
+      } else {
+        final del = dp[i + 1][j];
+        final ins = dp[i][j + 1];
+        dp[i][j] = del >= ins ? del : ins;
+      }
+    }
+  }
+
+  var i = 0;
+  var j = 0;
+  while (i < m && j < n) {
+    if (oldLines[i] == newLines[j]) {
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      final lineNum = i + 1;
+      diff.add({
+        'side': 'old',
+        'unit': unitName,
+        'line': lineNum,
+        'text': oldLines[i],
+      });
+      deletedOld.add((unitName, lineNum));
+      i++;
+    } else {
+      final lineNum = j + 1;
+      diff.add({
+        'side': 'new',
+        'unit': unitName,
+        'line': lineNum,
+        'text': newLines[j],
+      });
+      changedNew.add((unitName, lineNum));
+      j++;
+    }
+  }
+  while (i < m) {
+    final lineNum = i + 1;
+    diff.add({
+      'side': 'old',
+      'unit': unitName,
+      'line': lineNum,
+      'text': oldLines[i],
+    });
+    deletedOld.add((unitName, lineNum));
+    i++;
+  }
+  while (j < n) {
+    final lineNum = j + 1;
+    diff.add({
+      'side': 'new',
+      'unit': unitName,
+      'line': lineNum,
+      'text': newLines[j],
+    });
+    changedNew.add((unitName, lineNum));
+    j++;
+  }
+}
+
 /// Registered read step `reviewPacket` for the default workflow.
 ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
   final stored = ctx.graph.byId[ctx.id]!;
@@ -315,21 +472,61 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
       ReviewHistoryState();
   final round = prior.completedRounds + 1;
   final snapshot = buildReviewSnapshot(stored.item, ctx.graph.codec);
-  final units = expandSnapshotUnits(snapshot, kindSpec, ctx.graph.codec);
+  final newUnits = expandSnapshotUnits(snapshot, kindSpec, ctx.graph.codec);
 
-  final linesPayload = <Map<String, Object?>>[
-    for (final unit in units)
-      for (var i = 0; i < unit.lines.length; i++)
-        {'unit': unit.name, 'line': i + 1, 'text': unit.lines[i]},
-  ];
+  if (round == 1) {
+    final linesPayload = <Map<String, Object?>>[
+      for (final unit in newUnits)
+        for (var i = 0; i < unit.lines.length; i++)
+          {'unit': unit.name, 'line': i + 1, 'text': unit.lines[i]},
+    ];
+
+    final payload = <String, Object?>{
+      'id': ctx.id,
+      'revision': stored.revision,
+      'submit': submitPosition,
+      'round': 1,
+      'lines': linesPayload,
+      'findings': const <Map<String, Object?>>[],
+    };
+
+    final buffer = StringBuffer()
+      ..writeln('ID: ${ctx.id}')
+      ..writeln('Revision: ${stored.revision}')
+      ..writeln('Submit: $submitPosition')
+      ..writeln('Round: 1')
+      ..writeln()
+      ..writeln('Lines:');
+    for (final row in linesPayload) {
+      final unit = row['unit'] as String;
+      final line = row['line'] as int;
+      final text = escapeControlChars(row['text'] as String);
+      buffer.writeln('$unit:$line: $text');
+    }
+
+    return (
+      data: payload,
+      plain: buffer.toString(),
+      diagnostics: const <Diagnostic>[],
+    );
+  }
+
+  final oldUnits = expandSnapshotUnits(
+    prior.lastSnapshot!,
+    kindSpec,
+    ctx.graph.codec,
+  );
+  final diffResult = diffReviewUnits(oldUnits, newUnits);
+  final sortedFindings = prior.sortedFindings();
+  final findingsPayload = [for (final f in sortedFindings) f.toPacketJson()];
 
   final payload = <String, Object?>{
     'id': ctx.id,
     'revision': stored.revision,
     'submit': submitPosition,
     'round': round,
-    'lines': linesPayload,
-    'findings': [for (final f in prior.sortedFindings()) f.toPacketJson()],
+    'diff': diffResult.diff,
+    'findings': findingsPayload,
   };
 
   final buffer = StringBuffer()
@@ -338,12 +535,41 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
     ..writeln('Submit: $submitPosition')
     ..writeln('Round: $round')
     ..writeln()
-    ..writeln('Lines:');
-  for (final row in linesPayload) {
-    final unit = row['unit'] as String;
-    final line = row['line'] as int;
-    final text = escapeControlChars(row['text'] as String);
-    buffer.writeln('$unit:$line: $text');
+    ..writeln('Diff:');
+  if (diffResult.diff.isEmpty) {
+    buffer.writeln('(none)');
+  } else {
+    for (final row in diffResult.diff) {
+      final side = row['side'] as String;
+      final unit = row['unit'] as String;
+      final line = row['line'] as int;
+      final text = escapeControlChars(row['text'] as String);
+      buffer.writeln('$side $unit:$line: $text');
+    }
+  }
+
+  buffer
+    ..writeln()
+    ..writeln('Findings:');
+  if (sortedFindings.isEmpty) {
+    buffer.writeln('(none)');
+  } else {
+    for (final f in sortedFindings) {
+      final at = f.at;
+      buffer.writeln(
+        '- ${f.id} [${f.disposition}] (${f.severity} ${f.findingClass}, '
+        'round ${f.round}, ${at['side']} ${at['unit']}:${at['line']})',
+      );
+      buffer.writeln('  likelihood: ${escapeControlChars(f.likelihood)}');
+      buffer.writeln('  trigger: ${escapeControlChars(f.trigger)}');
+      buffer.writeln('  effect: ${escapeControlChars(f.effect)}');
+      for (final d in f.decisions) {
+        buffer.writeln(
+          '  decision (round ${d['round']}, ${d['result']}): '
+          '${escapeControlChars(d['reason'] as String)}',
+        );
+      }
+    }
   }
 
   return (
