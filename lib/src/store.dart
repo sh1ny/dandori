@@ -786,8 +786,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     MarkdownStore._ensureStoreGitignore(_dandoriDir!);
 
     final id = item.fields['id'] as String;
-    final kindName = item.fields['kind'] as String;
-    final kindSpec = workflow.kinds[kindName]!;
+    final kindSpec = workflow.resolveKindForItem(item.fields)!;
     if (pathsById.containsKey(id)) {
       throw StorageException('Record "$id" already exists.', location: id);
     }

@@ -141,6 +141,10 @@ class DandoriEngine {
       if (cmd == workflow.importAction) {
         return await _runImport(parsed, store, now);
       }
+      final readStepName = workflow.readCommands[cmd];
+      if (readStepName != null) {
+        return await _runReadStep(cmd, readStepName, parsed, store);
+      }
       if (workflow.transitionActions.contains(cmd)) {
         return await _runTransition(cmd, parsed, store, now, terminal);
       }
@@ -638,8 +642,8 @@ class DandoriEngine {
       );
     }
 
-    final kindSpec = workflow.kinds[kindName];
-    if (kindSpec == null) {
+    final baseKindSpec = workflow.kinds[kindName];
+    if (baseKindSpec == null) {
       return _errorResult(
         code: 2,
         json: args.json,
@@ -654,6 +658,8 @@ class DandoriEngine {
         ],
       );
     }
+    final creationFormat = workflow.creationFormatFor(kindName);
+    final kindSpec = workflow.resolveKind(kindName, creationFormat)!;
 
     final decodedText = await _readUtf8Text(
       textFile,
@@ -685,7 +691,11 @@ class DandoriEngine {
       );
     }
 
-    final parsedBodyResult = _tryParseBody(kindSpec.name, bodyText);
+    final parsedBodyResult = _tryParseBody(
+      kindSpec.name,
+      bodyText,
+      format: creationFormat,
+    );
     if (parsedBodyResult.error != null) {
       return _errorResult(
         code: 1,
@@ -989,7 +999,7 @@ class DandoriEngine {
       final timestamp = formatUtcTimestamp(now());
       final initialStatus = kindSpec.initialStatus;
       final fields = <String, Object?>{
-        'format': workflow.formatVersion,
+        'format': creationFormat,
         'id': id,
         'kind': kindSpec.name,
         'status': initialStatus,
@@ -1383,7 +1393,7 @@ class DandoriEngine {
     DateTime Function() now,
   ) async {
     final importableKinds = [
-      for (final kind in workflow.kinds.values)
+      for (final kind in workflow.allKindSpecs)
         if (kind.importableStatuses.isNotEmpty) kind,
     ];
     final cliImportOptions = <String>{
@@ -1623,6 +1633,7 @@ class DandoriEngine {
           case EvidenceKind.passPosition:
           case EvidenceKind.locksMap:
           case EvidenceKind.editSectionTarget:
+          case EvidenceKind.structuredJson:
             break;
         }
       }
@@ -1747,7 +1758,7 @@ class DandoriEngine {
     // Check workflow-level required CLI options shared by every kind that
     // defines this action.
     final matchingTransitions = [
-      for (final kind in workflow.kinds.values)
+      for (final kind in workflow.allKindSpecs)
         if (kind.transitions.containsKey(action)) kind.transitions[action]!,
     ];
     for (final entry in workflow.evidenceFields.entries) {
@@ -2272,6 +2283,7 @@ class DandoriEngine {
           break;
         case EvidenceKind.orderedSectionList:
         case EvidenceKind.editSectionTarget:
+        case EvidenceKind.structuredJson:
           break;
       }
     }
@@ -2416,12 +2428,91 @@ class DandoriEngine {
     return (text: normalized, error: null);
   }
 
+  Future<Result> _runReadStep(
+    String command,
+    String stepName,
+    _ParsedArgs args,
+    Store store,
+  ) async {
+    if (args.positionals.length != 1 ||
+        args.options.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json')) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: command,
+            rule: 'cli.usage',
+            reason: '$command requires exactly one ID argument.',
+            repair: 'Run "dandori $command <ID>" optionally with "--json".',
+          ),
+        ],
+      );
+    }
+
+    final graph = await store.locked((snapshot) async {
+      return _analyzeSnapshot(snapshot);
+    });
+    final missingStore = _missingStoreDiagnostics(graph);
+    if (missingStore.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: missingStore);
+    }
+
+    final target = args.positionals.single;
+    final resolved = resolveGlobalId(graph, target, field: 'id');
+    if (!resolved.isOk) {
+      final directErrors = graph.diagnosticsFor(target);
+      if (directErrors.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: directErrors,
+        );
+      }
+      return _errorResult(
+        code: resolved.failure!.code,
+        json: args.json,
+        diagnostics: [resolved.failure!.diagnostic],
+      );
+    }
+
+    final id = resolved.id!;
+    final affecting = graph.diagnosticsAffecting(id);
+    if (affecting.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: affecting);
+    }
+
+    final step = registry.lookupReadStep(stepName);
+    final result = step.run(
+      ReadStepContext(
+        graph: graph,
+        id: id,
+        command: command,
+        stepName: stepName,
+      ),
+    );
+    if (result.diagnostics.isNotEmpty) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: result.diagnostics,
+      );
+    }
+    if (args.json) {
+      return _okJson(result.data!);
+    }
+    return (code: 0, out: result.plain!, err: '');
+  }
+
   ({ParsedBody? body, Diagnostic? error}) _tryParseBody(
     String kind,
-    String text,
-  ) {
+    String text, {
+    int? format,
+  }) {
     try {
-      return (body: codec.parseBody(kind, text), error: null);
+      return (body: codec.parseBody(kind, text, format: format), error: null);
     } on FormatException catch (error) {
       return (
         body: null,

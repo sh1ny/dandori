@@ -1,6 +1,7 @@
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'review.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -68,10 +69,43 @@ class RegisteredCheck {
   final bool requiresInteractiveTerminal;
 }
 
+class ReadStepContext {
+  const ReadStepContext({
+    required this.graph,
+    required this.id,
+    required this.command,
+    required this.stepName,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final String command;
+  final String stepName;
+}
+
+typedef ReadStepResult = ({
+  Map<String, Object?>? data,
+  String? plain,
+  List<Diagnostic> diagnostics,
+});
+
+typedef ReadStepFn = ReadStepResult Function(ReadStepContext ctx);
+
+class RegisteredReadStep {
+  const RegisteredReadStep({required this.run, this.description});
+
+  final ReadStepFn run;
+  final String? description;
+}
+
 class CheckRegistry {
-  const CheckRegistry(this._checks);
+  const CheckRegistry(
+    this._checks, {
+    Map<String, RegisteredReadStep> readSteps = const {},
+  }) : _readSteps = readSteps;
 
   final Map<String, RegisteredCheck> _checks;
+  final Map<String, RegisteredReadStep> _readSteps;
 
   RegisteredCheck? operator [](String name) => _checks[name];
 
@@ -85,6 +119,16 @@ class CheckRegistry {
     return check;
   }
 
+  RegisteredReadStep? readStep(String name) => _readSteps[name];
+
+  RegisteredReadStep lookupReadStep(String name) {
+    final step = _readSteps[name];
+    if (step == null) {
+      throw FormatException('Workflow references unknown read step "$name".');
+    }
+    return step;
+  }
+
   /// Built-in CLI command names that workflow actions must not shadow.
   static const Set<String> reservedCommands = {
     'check',
@@ -94,9 +138,9 @@ class CheckRegistry {
     'replace',
   };
 
-  /// Verifies that every check name referenced by [workflow] is registered and
-  /// no workflow action name collides with a built-in CLI command or with
-  /// create/edit/import actions.
+  /// Verifies that every check and read step referenced by [workflow] is
+  /// registered and no workflow action or read command collides with a built-in
+  /// CLI command or with create/edit/import/transition actions.
   /// Throws a [FormatException] on the first violation.
   void validateWorkflow(Workflow workflow) {
     final specialActions = [
@@ -117,7 +161,8 @@ class CheckRegistry {
         );
       }
     }
-    for (final kind in workflow.kinds.values) {
+    final allTransitions = <String>{};
+    for (final kind in workflow.allKindSpecs) {
       for (final transition in kind.transitions.values) {
         if (reservedCommands.contains(transition.action)) {
           throw FormatException(
@@ -131,6 +176,7 @@ class CheckRegistry {
             'collides with workflow create/edit/import action.',
           );
         }
+        allTransitions.add(transition.action);
         for (final checkName in transition.checks) {
           if (!_checks.containsKey(checkName)) {
             throw FormatException(
@@ -140,310 +186,348 @@ class CheckRegistry {
           }
         }
       }
+      for (final entry in kind.readStepStatuses.entries) {
+        if (!_readSteps.containsKey(entry.key)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" references unknown read step "${entry.key}".',
+          );
+        }
+        for (final status in entry.value) {
+          if (!kind.allStatuses.contains(status)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" read step "${entry.key}" references unknown status "$status".',
+            );
+          }
+        }
+      }
+    }
+    for (final entry in workflow.readCommands.entries) {
+      final command = entry.key;
+      final stepName = entry.value;
+      if (reservedCommands.contains(command) ||
+          seenSpecial.contains(command) ||
+          allTransitions.contains(command)) {
+        throw FormatException(
+          'Workflow read command "$command" collides with an existing command.',
+        );
+      }
+      if (!_readSteps.containsKey(stepName)) {
+        throw FormatException(
+          'Workflow read command "$command" references unknown read step "$stepName".',
+        );
+      }
     }
   }
 }
 
-final CheckRegistry defaultCheckRegistry = CheckRegistry({
-  'structuralValid': RegisteredCheck(
-    snapshot: (ctx) {
-      final stored = ctx.graph.byId[ctx.id]!;
-      final replay = inspectRecordIntegrity(
-        stored.item,
-        ctx.graph.codec,
-        planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
-      );
-      return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
-    },
-  ),
-  'distinctReviewer': RegisteredCheck(
-    replay: (ctx) {
-      if (ctx.lastAuthor != null && ctx.actor == ctx.lastAuthor) {
-        return Diagnostic(
-          location: ctx.id,
-          field: ctx.fieldLabel,
-          rule: 'evidence.self_review',
-          reason:
-              'Reviewer (${ctx.actor.person}, ${ctx.actor.agent}) matches latest author at event ${ctx.position}.',
-          repair:
-              'Have a distinct person or agent review and pass the proposal.',
+final CheckRegistry defaultCheckRegistry = CheckRegistry(
+  {
+    'structuralValid': RegisteredCheck(
+      snapshot: (ctx) {
+        final stored = ctx.graph.byId[ctx.id]!;
+        final replay = inspectRecordIntegrity(
+          stored.item,
+          ctx.graph.codec,
+          planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
         );
-      }
-      return null;
-    },
-    snapshot: (ctx) {
-      final replay = ctx.graph.replays[ctx.id];
-      if (ctx.actor != null &&
-          replay?.lastAuthor != null &&
-          ctx.actor == replay!.lastAuthor) {
-        return Diagnostic(
-          location: ctx.id,
-          field: 'person',
-          rule: 'evidence.self_review',
-          reason:
-              'Self-review refused: actor (${ctx.actor!.person}, ${ctx.actor!.agent}) authored or submitted the latest revision.',
-          repair: 'Have another person or agent review and pass the proposal.',
-        );
-      }
-      return null;
-    },
-  ),
-  'noBlockingQuestions': RegisteredCheck(
-    stateInvariant: true,
-    snapshot: (ctx) {
-      final kindSpec = ctx.graph.kindOf(ctx.id);
-      final qSpec = kindSpec.openQuestionsSection;
-      if (qSpec == null) return null;
-      final body = ctx.graph.byId[ctx.id]!.item.sections[qSpec.name];
-      if (body == null) return null;
-      if (validateOpenQuestions(body)) {
-        return Diagnostic(
-          location: ctx.id,
-          field: qSpec.name,
-          rule: 'states.blocking_questions',
-          reason:
-              'Cannot run "${ctx.action}" on "${ctx.id}" while blocking open questions remain.',
-          repair:
-              'Resolve and remove all [blocking] questions before continuing.',
-        );
-      }
-      return null;
-    },
-  ),
-  'locksMatchLatestPass': RegisteredCheck(
-    replay: (ctx) {
-      final passFieldName = _findFieldByKind(
-        ctx.workflow,
-        EvidenceKind.passPosition,
-      );
-      final passRef = passFieldName == null ? null : ctx.event[passFieldName];
-      if (passRef is! int ||
-          ctx.latestPassPosition == null ||
-          passRef != ctx.latestPassPosition) {
-        return Diagnostic(
-          location: ctx.id,
-          field: ctx.fieldLabel,
-          rule: 'evidence.pass_ref',
-          reason:
-              'Action "${ctx.action}" at event ${ctx.position} references pass "$passRef", expected ${ctx.latestPassPosition}.',
-          repair: 'Reference the exact one-based position of the immediately preceding pass.',
-        );
-      }
-      return null;
-    },
-    snapshot: (ctx) {
-      final stored = ctx.graph.byId[ctx.id]!;
-      final kindSpec = ctx.graph.kindOf(ctx.id);
-      final replay = ctx.graph.replays[ctx.id];
-      final currentLocks = parseLocksMap(
-        stored.item.fields['locks'],
-        kindSpec,
-        ctx.graph.workflow,
-      );
-      final computed = ctx.graph.codec.computeLocks(stored.item);
-      if (currentLocks == null ||
-          replay?.latestPassLocks == null ||
-          !lockMapsEqual(currentLocks, replay!.latestPassLocks!) ||
-          !lockMapsEqual(currentLocks, computed)) {
-        return Diagnostic(
-          location: ctx.id,
-          field: 'locks',
-          rule: 'digests.pass_mismatch',
-          reason: 'Plan locks do not match the latest passing review.',
-          repair: 'Revise the plan and obtain a fresh pass.',
-        );
-      }
-      return null;
-    },
-  ),
-  'immediatelyAfterPass': RegisteredCheck(
-    replay: (ctx) {
-      if (ctx.latestPassPosition == null ||
-          ctx.position != ctx.latestPassPosition! + 1) {
-        return Diagnostic(
-          location: ctx.id,
-          field: ctx.fieldLabel,
-          rule: 'evidence.pass_order',
-          reason:
-              'Action "${ctx.action}" at event ${ctx.position} must immediately follow the latest pass event.',
-          repair: 'Re-submit and obtain a fresh pass before accepting.',
-        );
-      }
-      return null;
-    },
-    snapshot: (ctx) {
-      final stored = ctx.graph.byId[ctx.id]!;
-      final replay = ctx.graph.replays[ctx.id];
-      final historyLen = (stored.item.fields['history'] as List).length;
-      if (replay?.latestPassPosition == null ||
-          replay!.latestPassPosition != historyLen) {
-        return Diagnostic(
-          location: ctx.id,
-          field: 'history',
-          rule: 'evidence.pass_order',
-          reason:
-              'Cannot run "${ctx.action}" on "${ctx.id}" because events occurred after the latest pass.',
-          repair: 'Obtain a fresh pass before continuing.',
-        );
-      }
-      return null;
-    },
-  ),
-  'terminalConfirm': RegisteredCheck(
-    requiresInteractiveTerminal: true,
-    snapshot: (ctx) {
-      if (ctx.terminal != null && !ctx.terminal!.interactive) {
-        return Diagnostic(
-          location: ctx.id,
-          rule: 'commands.terminal_required',
-          reason:
-              'Action "${ctx.action}" requires an interactive terminal; non-terminal stdin is refused.',
-          repair:
-              'Run "dandori ${ctx.action} ${ctx.id}" interactively at a terminal.',
-        );
-      }
-      return null;
-    },
-  ),
-  'noBlockedAncestor': RegisteredCheck(
-    snapshot: (ctx) {
-      if (ctx.graph.hasBlockedAncestor(ctx.id)) {
-        return Diagnostic(
-          location: ctx.id,
-          rule: 'states.blocked_ancestor',
-          reason:
-              'Cannot run "${ctx.action}" on "${ctx.id}" while an ancestor is blocked.',
-          repair: 'Resume the blocked ancestor before continuing.',
-        );
-      }
-      return null;
-    },
-  ),
-  'allDependenciesDone': RegisteredCheck(
-    stateInvariant: true,
-    snapshot: (ctx) {
-      final deps = (ctx.graph.byId[ctx.id]!.item.fields['depends'] as List)
-          .cast<String>();
-      for (final depId in deps) {
-        if (!ctx.graph.byId.containsKey(depId)) continue;
-        final depKind = ctx.graph.kindOf(depId);
-        final depStatus = ctx.graph.statusOf(depId);
-        if (depStatus != depKind.doneStatus) {
+        return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
+      },
+    ),
+    'distinctReviewer': RegisteredCheck(
+      replay: (ctx) {
+        if (ctx.lastAuthor != null && ctx.actor == ctx.lastAuthor) {
           return Diagnostic(
             location: ctx.id,
-            field: 'depends',
-            rule: 'graph.unfinished_dependency',
+            field: ctx.fieldLabel,
+            rule: 'evidence.self_review',
             reason:
-                'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not "${depKind.doneStatus}".',
+                'Reviewer (${ctx.actor.person}, ${ctx.actor.agent}) matches latest author at event ${ctx.position}.',
             repair:
-                'Finish "$depId" before running "${ctx.action}" on "${ctx.id}".',
+                'Have a distinct person or agent review and pass the proposal.',
           );
         }
-      }
-      return null;
-    },
-  ),
-  'parentChildrenComplete': RegisteredCheck(
-    stateInvariant: true,
-    snapshot: (ctx) {
-      final kindSpec = ctx.graph.kindOf(ctx.id);
-      if (kindSpec.allowedChildren.isEmpty) return null;
-      final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
-      if (children.isEmpty) {
-        return Diagnostic(
-          location: ctx.id,
-          field: 'status',
-          rule: 'graph.no_done_child',
-          reason:
-              '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one "${kindSpec.doneStatus}" child.',
-          repair:
-              'Create and finish at least one child under "${ctx.id}", or drop it.',
-        );
-      }
-      var doneCount = 0;
-      for (final childId in children) {
-        if (!ctx.graph.byId.containsKey(childId)) continue;
-        final childKind = ctx.graph.kindOf(childId);
-        final childStatus = ctx.graph.statusOf(childId);
-        if (childKind.isLive(childStatus)) {
+        return null;
+      },
+      snapshot: (ctx) {
+        final replay = ctx.graph.replays[ctx.id];
+        if (ctx.actor != null &&
+            replay?.lastAuthor != null &&
+            ctx.actor == replay!.lastAuthor) {
           return Diagnostic(
             location: ctx.id,
-            field: 'status',
-            rule: 'graph.live_child',
+            field: 'person',
+            rule: 'evidence.self_review',
             reason:
-                '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+                'Self-review refused: actor (${ctx.actor!.person}, ${ctx.actor!.agent}) authored or submitted the latest revision.',
             repair:
-                'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+                'Have another person or agent review and pass the proposal.',
           );
         }
-        if (childStatus == childKind.doneStatus) {
-          doneCount++;
-        }
-      }
-      if (doneCount == 0) {
-        return Diagnostic(
-          location: ctx.id,
-          field: 'status',
-          rule: 'graph.no_done_child',
-          reason:
-              'Every child of "${kindSpec.name}" "${ctx.id}" was dropped; "${ctx.action}" requires at least one completed child.',
-          repair:
-              'Add and finish a child under "${ctx.id}", or drop "${ctx.id}".',
-        );
-      }
-      return null;
-    },
-  ),
-  'noLiveChildren': RegisteredCheck(
-    stateInvariant: true,
-    snapshot: (ctx) {
-      final kindSpec = ctx.graph.kindOf(ctx.id);
-      if (kindSpec.allowedChildren.isEmpty) return null;
-      for (final childId
-          in ctx.graph.childrenByParent[ctx.id] ?? const <String>[]) {
-        if (!ctx.graph.byId.containsKey(childId)) continue;
-        final childKind = ctx.graph.kindOf(childId);
-        final childStatus = ctx.graph.statusOf(childId);
-        if (childKind.isLive(childStatus)) {
+        return null;
+      },
+    ),
+    'noBlockingQuestions': RegisteredCheck(
+      stateInvariant: true,
+      snapshot: (ctx) {
+        final kindSpec = ctx.graph.kindOf(ctx.id);
+        final qSpec = kindSpec.openQuestionsSection;
+        if (qSpec == null) return null;
+        final body = ctx.graph.byId[ctx.id]!.item.sections[qSpec.name];
+        if (body == null) return null;
+        if (validateOpenQuestions(body)) {
           return Diagnostic(
             location: ctx.id,
-            field: 'status',
-            rule: 'graph.live_child',
+            field: qSpec.name,
+            rule: 'states.blocking_questions',
             reason:
-                '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
-            repair:
-                'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+                'Cannot run "${ctx.action}" on "${ctx.id}" while blocking open questions remain.',
+            repair: 'Resolve and remove all [blocking] questions before continuing.',
           );
         }
-      }
-      return null;
-    },
-  ),
-  'noLiveDependants': RegisteredCheck(
-    stateInvariant: true,
-    snapshot: (ctx) {
-      final sortedIds = ctx.graph.byId.keys.toList()..sort();
-      for (final otherId in sortedIds) {
-        if (otherId == ctx.id) continue;
-        final otherKind = ctx.graph.kindOf(otherId);
-        if (!otherKind.isLive(ctx.graph.statusOf(otherId))) continue;
-        final deps = (ctx.graph.byId[otherId]!.item.fields['depends'] as List)
+        return null;
+      },
+    ),
+    'locksMatchLatestPass': RegisteredCheck(
+      replay: (ctx) {
+        final passFieldName = _findFieldByKind(
+          ctx.workflow,
+          EvidenceKind.passPosition,
+        );
+        final passRef = passFieldName == null ? null : ctx.event[passFieldName];
+        if (passRef is! int ||
+            ctx.latestPassPosition == null ||
+            passRef != ctx.latestPassPosition) {
+          return Diagnostic(
+            location: ctx.id,
+            field: ctx.fieldLabel,
+            rule: 'evidence.pass_ref',
+            reason:
+                'Action "${ctx.action}" at event ${ctx.position} references pass "$passRef", expected ${ctx.latestPassPosition}.',
+            repair: 'Reference the exact one-based position of the immediately preceding pass.',
+          );
+        }
+        return null;
+      },
+      snapshot: (ctx) {
+        final stored = ctx.graph.byId[ctx.id]!;
+        final kindSpec = ctx.graph.kindOf(ctx.id);
+        final replay = ctx.graph.replays[ctx.id];
+        final currentLocks = parseLocksMap(
+          stored.item.fields['locks'],
+          kindSpec,
+          ctx.graph.workflow,
+        );
+        final computed = ctx.graph.codec.computeLocks(stored.item);
+        if (currentLocks == null ||
+            replay?.latestPassLocks == null ||
+            !lockMapsEqual(currentLocks, replay!.latestPassLocks!) ||
+            !lockMapsEqual(currentLocks, computed)) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'locks',
+            rule: 'digests.pass_mismatch',
+            reason: 'Plan locks do not match the latest passing review.',
+            repair: 'Revise the plan and obtain a fresh pass.',
+          );
+        }
+        return null;
+      },
+    ),
+    'immediatelyAfterPass': RegisteredCheck(
+      replay: (ctx) {
+        if (ctx.latestPassPosition == null ||
+            ctx.position != ctx.latestPassPosition! + 1) {
+          return Diagnostic(
+            location: ctx.id,
+            field: ctx.fieldLabel,
+            rule: 'evidence.pass_order',
+            reason:
+                'Action "${ctx.action}" at event ${ctx.position} must immediately follow the latest pass event.',
+            repair: 'Re-submit and obtain a fresh pass before accepting.',
+          );
+        }
+        return null;
+      },
+      snapshot: (ctx) {
+        final stored = ctx.graph.byId[ctx.id]!;
+        final replay = ctx.graph.replays[ctx.id];
+        final historyLen = (stored.item.fields['history'] as List).length;
+        if (replay?.latestPassPosition == null ||
+            replay!.latestPassPosition != historyLen) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'history',
+            rule: 'evidence.pass_order',
+            reason:
+                'Cannot run "${ctx.action}" on "${ctx.id}" because events occurred after the latest pass.',
+            repair: 'Obtain a fresh pass before continuing.',
+          );
+        }
+        return null;
+      },
+    ),
+    'terminalConfirm': RegisteredCheck(
+      requiresInteractiveTerminal: true,
+      snapshot: (ctx) {
+        if (ctx.terminal != null && !ctx.terminal!.interactive) {
+          return Diagnostic(
+            location: ctx.id,
+            rule: 'commands.terminal_required',
+            reason:
+                'Action "${ctx.action}" requires an interactive terminal; non-terminal stdin is refused.',
+            repair:
+                'Run "dandori ${ctx.action} ${ctx.id}" interactively at a terminal.',
+          );
+        }
+        return null;
+      },
+    ),
+    'noBlockedAncestor': RegisteredCheck(
+      snapshot: (ctx) {
+        if (ctx.graph.hasBlockedAncestor(ctx.id)) {
+          return Diagnostic(
+            location: ctx.id,
+            rule: 'states.blocked_ancestor',
+            reason:
+                'Cannot run "${ctx.action}" on "${ctx.id}" while an ancestor is blocked.',
+            repair: 'Resume the blocked ancestor before continuing.',
+          );
+        }
+        return null;
+      },
+    ),
+    'allDependenciesDone': RegisteredCheck(
+      stateInvariant: true,
+      snapshot: (ctx) {
+        final deps = (ctx.graph.byId[ctx.id]!.item.fields['depends'] as List)
             .cast<String>();
-        if (deps.contains(ctx.id)) {
+        for (final depId in deps) {
+          if (!ctx.graph.byId.containsKey(depId)) continue;
+          final depKind = ctx.graph.kindOf(depId);
+          final depStatus = ctx.graph.statusOf(depId);
+          if (depStatus != depKind.doneStatus) {
+            return Diagnostic(
+              location: ctx.id,
+              field: 'depends',
+              rule: 'graph.unfinished_dependency',
+              reason:
+                  'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not "${depKind.doneStatus}".',
+              repair:
+                  'Finish "$depId" before running "${ctx.action}" on "${ctx.id}".',
+            );
+          }
+        }
+        return null;
+      },
+    ),
+    'parentChildrenComplete': RegisteredCheck(
+      stateInvariant: true,
+      snapshot: (ctx) {
+        final kindSpec = ctx.graph.kindOf(ctx.id);
+        if (kindSpec.allowedChildren.isEmpty) return null;
+        final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
+        if (children.isEmpty) {
           return Diagnostic(
             location: ctx.id,
-            field: 'depends',
-            rule: 'graph.live_dependant',
-            reason: 'Live item "$otherId" still depends on "${ctx.id}".',
+            field: 'status',
+            rule: 'graph.no_done_child',
+            reason:
+                '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one "${kindSpec.doneStatus}" child.',
             repair:
-                'Drop or finish "$otherId" before running "${ctx.action}" on "${ctx.id}".',
+                'Create and finish at least one child under "${ctx.id}", or drop it.',
           );
         }
-      }
-      return null;
-    },
-  ),
-});
+        var doneCount = 0;
+        for (final childId in children) {
+          if (!ctx.graph.byId.containsKey(childId)) continue;
+          final childKind = ctx.graph.kindOf(childId);
+          final childStatus = ctx.graph.statusOf(childId);
+          if (childKind.isLive(childStatus)) {
+            return Diagnostic(
+              location: ctx.id,
+              field: 'status',
+              rule: 'graph.live_child',
+              reason:
+                  '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+              repair:
+                  'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+            );
+          }
+          if (childStatus == childKind.doneStatus) {
+            doneCount++;
+          }
+        }
+        if (doneCount == 0) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'status',
+            rule: 'graph.no_done_child',
+            reason:
+                'Every child of "${kindSpec.name}" "${ctx.id}" was dropped; "${ctx.action}" requires at least one completed child.',
+            repair:
+                'Add and finish a child under "${ctx.id}", or drop "${ctx.id}".',
+          );
+        }
+        return null;
+      },
+    ),
+    'noLiveChildren': RegisteredCheck(
+      stateInvariant: true,
+      snapshot: (ctx) {
+        final kindSpec = ctx.graph.kindOf(ctx.id);
+        if (kindSpec.allowedChildren.isEmpty) return null;
+        for (final childId
+            in ctx.graph.childrenByParent[ctx.id] ?? const <String>[]) {
+          if (!ctx.graph.byId.containsKey(childId)) continue;
+          final childKind = ctx.graph.kindOf(childId);
+          final childStatus = ctx.graph.statusOf(childId);
+          if (childKind.isLive(childStatus)) {
+            return Diagnostic(
+              location: ctx.id,
+              field: 'status',
+              rule: 'graph.live_child',
+              reason:
+                  '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+              repair:
+                  'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+            );
+          }
+        }
+        return null;
+      },
+    ),
+    'noLiveDependants': RegisteredCheck(
+      stateInvariant: true,
+      snapshot: (ctx) {
+        final sortedIds = ctx.graph.byId.keys.toList()..sort();
+        for (final otherId in sortedIds) {
+          if (otherId == ctx.id) continue;
+          final otherKind = ctx.graph.kindOf(otherId);
+          if (!otherKind.isLive(ctx.graph.statusOf(otherId))) continue;
+          final deps = (ctx.graph.byId[otherId]!.item.fields['depends'] as List)
+              .cast<String>();
+          if (deps.contains(ctx.id)) {
+            return Diagnostic(
+              location: ctx.id,
+              field: 'depends',
+              rule: 'graph.live_dependant',
+              reason: 'Live item "$otherId" still depends on "${ctx.id}".',
+              repair:
+                  'Drop or finish "$otherId" before running "${ctx.action}" on "${ctx.id}".',
+            );
+          }
+        }
+        return null;
+      },
+    ),
+  },
+  readSteps: {
+    'reviewPacket': RegisteredReadStep(
+      run: runReviewPacketReadStep,
+      description: 'Generate the review packet for a submitted item.',
+    ),
+  },
+);
 
 String? _findFieldByKind(Workflow workflow, EvidenceKind kind) {
   for (final entry in workflow.evidenceFields.entries) {

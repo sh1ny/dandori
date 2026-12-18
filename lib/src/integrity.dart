@@ -161,7 +161,7 @@ ReplayResult replayRecordHistory(
   effectiveRegistry.validateWorkflow(workflow);
 
   final kindName = item.fields['kind'] as String;
-  final kindSpec = workflow.kinds[kindName]!;
+  final kindSpec = workflow.resolveKindForItem(item.fields)!;
   final id = item.fields['id'] as String;
   final effectiveOwner = kindSpec.hasOwner
       ? item.fields['owner'] as String
@@ -820,6 +820,17 @@ Diagnostic? _validateEvidenceField({
           rule: 'evidence.$fieldName',
           reason: 'Event $position has an invalid "$fieldName" value.',
           repair: 'Provide a valid section name, block address, or summary.',
+        );
+      }
+      return null;
+    case EvidenceKind.structuredJson:
+      if (value is! Map<String, Object?>) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'evidence.$fieldName',
+          reason: 'Event $position requires a JSON object for "$fieldName".',
+          repair: 'Restore valid structured evidence for "$fieldName".',
         );
       }
       return null;

@@ -5,7 +5,13 @@
 /// or transition logic.
 library;
 
-enum SectionShape { prose, designBlocks, bulletList, openQuestions }
+enum SectionShape {
+  prose,
+  designBlocks,
+  bulletList,
+  openQuestions,
+  labeledFields,
+}
 
 enum ActorRole {
   author,
@@ -25,6 +31,7 @@ enum EvidenceKind {
   constantString,
   orderedSectionList,
   editSectionTarget,
+  structuredJson,
 }
 
 class EvidenceFieldSpec {
@@ -42,10 +49,11 @@ class EvidenceFieldSpec {
 }
 
 class SectionSpec {
-  const SectionSpec(this.name, this.shape);
+  const SectionSpec(this.name, this.shape, {this.requiredLabels = const []});
 
   final String name;
   final SectionShape shape;
+  final List<String> requiredLabels;
 }
 
 class EditRule {
@@ -129,6 +137,9 @@ class KindSpec {
     this.importRequiredFields = const {},
     required this.editRules,
     required this.transitions,
+    this.readStepStatuses = const {},
+    this.versions = const {},
+    this.createFormat,
   });
 
   final String name;
@@ -158,6 +169,9 @@ class KindSpec {
   final Set<String> importRequiredFields;
   final List<EditRule> editRules;
   final Map<String, TransitionSpec> transitions;
+  final Map<String, Set<String>> readStepStatuses;
+  final Map<int, KindSpec> versions;
+  final int? createFormat;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 
@@ -216,6 +230,7 @@ class Workflow {
     required this.identityLockFields,
     required this.evidenceFields,
     required this.kinds,
+    this.readCommands = const {},
   });
 
   final int formatVersion;
@@ -234,8 +249,51 @@ class Workflow {
   final List<String> identityLockFields;
   final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;
+  final Map<String, String> readCommands;
 
   Set<String> get allowedChannels => {cliChannel, bootstrapChannel};
+
+  /// Returns the format version to use when creating a new record of [kindName].
+  int creationFormatFor(String kindName) =>
+      kinds[kindName]?.createFormat ?? formatVersion;
+
+  /// Resolves the [KindSpec] for [kindName] at [format], returning null when
+  /// the kind or format version is unsupported.
+  KindSpec? resolveKind(String kindName, int format) {
+    final base = kinds[kindName];
+    if (base == null) return null;
+    final versioned = base.versions[format];
+    if (versioned != null) return versioned;
+    if (format == formatVersion) return base;
+    return null;
+  }
+
+  /// Resolves the [KindSpec] for [item] from its `kind` and `format` fields.
+  KindSpec? resolveKindForItem(Map<String, Object?> fields) {
+    final kindName = fields['kind'];
+    final format = fields['format'];
+    if (kindName is! String || format is! int) return null;
+    return resolveKind(kindName, format);
+  }
+
+  /// Returns every [KindSpec] (base plus versioned overrides) for [kindName].
+  Iterable<KindSpec> allKindVersions(String kindName) sync* {
+    final base = kinds[kindName];
+    if (base == null) return;
+    yield base;
+    for (final entry in base.versions.entries) {
+      if (entry.key != formatVersion) {
+        yield entry.value;
+      }
+    }
+  }
+
+  /// Returns every [KindSpec] across all kinds and format versions.
+  Iterable<KindSpec> get allKindSpecs sync* {
+    for (final kindName in kinds.keys) {
+      yield* allKindVersions(kindName);
+    }
+  }
 
   KindSpec? kindForPrefix(String prefix) {
     for (final spec in kinds.values) {
@@ -245,7 +303,7 @@ class Workflow {
   }
 
   Set<String> get allStatuses => {
-    for (final spec in kinds.values) ...spec.allStatuses,
+    for (final spec in allKindSpecs) ...spec.allStatuses,
   };
 
   KindSpec get rootKind => kinds.values.firstWhere((spec) => spec.isRoot);
@@ -255,18 +313,173 @@ class Workflow {
     ...lockExtraFields,
   };
 
-  /// Returns all distinct transition action names defined across all kinds.
+  /// Returns all distinct transition action names defined across all kinds and
+  /// format versions.
   Set<String> get transitionActions => {
-    for (final spec in kinds.values) ...spec.transitions.keys,
+    for (final spec in allKindSpecs) ...spec.transitions.keys,
   };
 }
 
 /// Return a workflow with only the supplied CLI name to read-step bindings.
 Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
-    throw UnimplementedError();
+    Workflow(
+      formatVersion: workflow.formatVersion,
+      summaryMaxScalarLength: workflow.summaryMaxScalarLength,
+      summaryFieldName: workflow.summaryFieldName,
+      fieldOrder: workflow.fieldOrder,
+      cliChannel: workflow.cliChannel,
+      bootstrapChannel: workflow.bootstrapChannel,
+      createAction: workflow.createAction,
+      editAction: workflow.editAction,
+      editSectionField: workflow.editSectionField,
+      importAction: workflow.importAction,
+      lockExtraFields: workflow.lockExtraFields,
+      titleLockKey: workflow.titleLockKey,
+      identityLockKey: workflow.identityLockKey,
+      identityLockFields: workflow.identityLockFields,
+      evidenceFields: workflow.evidenceFields,
+      kinds: workflow.kinds,
+      readCommands: Map<String, String>.unmodifiable(commands),
+    );
+
+const KindSpec _defaultPlanFormat2 = KindSpec(
+  name: 'plan',
+  prefix: 'p',
+  isRoot: true,
+  allowedChildren: {'epic', 'story', 'task'},
+  directoryName: null,
+  initialStatus: 'draft',
+  bootstrapInitialStatuses: {'draft', 'review'},
+  liveStatuses: {'draft', 'review', 'passed', 'accepted'},
+  closedStatuses: {'done', 'dropped'},
+  doneStatus: 'done',
+  droppedStatus: 'dropped',
+  canHaveChildrenIn: {'accepted'},
+  sections: [
+    SectionSpec('Why', SectionShape.prose),
+    SectionSpec('What', SectionShape.prose),
+    SectionSpec('Risk', SectionShape.prose),
+    SectionSpec('Plan', SectionShape.prose),
+    SectionSpec('Design', SectionShape.designBlocks),
+    SectionSpec('Acceptance', SectionShape.bulletList),
+    SectionSpec('Open questions', SectionShape.openQuestions),
+    SectionSpec('Notes', SectionShape.prose),
+  ],
+  lockedSections: {
+    'Why',
+    'What',
+    'Risk',
+    'Plan',
+    'Design',
+    'Acceptance',
+    'Open questions',
+  },
+  hasOwner: true,
+  allowsAssignee: false,
+  allowsDepends: false,
+  allowsDependencyTarget: false,
+  allowsDesignRefs: false,
+  importableStatuses: {'draft'},
+  importActor: ActorRole.directPerson,
+  importRequiredFields: {'reason', 'sections'},
+  readStepStatuses: {
+    'reviewPacket': {'review'},
+  },
+  editRules: [
+    EditRule(
+      statuses: {'draft'},
+      actor: ActorRole.author,
+      allowAnySection: true,
+      allowDesignBlock: true,
+      allowSummary: true,
+    ),
+    EditRule(
+      statuses: {'accepted'},
+      actor: ActorRole.author,
+      sections: {'Notes'},
+    ),
+  ],
+  transitions: {
+    'submit': TransitionSpec(
+      action: 'submit',
+      from: {'draft'},
+      to: 'review',
+      recordsAuthorship: true,
+      actor: ActorRole.author,
+      checks: ['structuralValid'],
+    ),
+    'withdraw': TransitionSpec(
+      action: 'withdraw',
+      from: {'review'},
+      to: 'draft',
+      suggest: false,
+      actor: ActorRole.author,
+    ),
+    'request': TransitionSpec(
+      action: 'request',
+      from: {'review'},
+      to: 'draft',
+      suggest: false,
+      actor: ActorRole.reviewer,
+      requiredFields: {'reason'},
+      checks: ['distinctReviewer'],
+    ),
+    'pass': TransitionSpec(
+      action: 'pass',
+      from: {'review'},
+      to: 'passed',
+      actor: ActorRole.reviewer,
+      requiredFields: {'review', 'locks'},
+      lockEffect: LockEffect.computeAndSet,
+      checks: ['noBlockingQuestions', 'distinctReviewer'],
+    ),
+    'revise': TransitionSpec(
+      action: 'revise',
+      from: {'passed'},
+      to: 'draft',
+      suggest: false,
+      actor: ActorRole.author,
+      lockEffect: LockEffect.clear,
+    ),
+    'accept': TransitionSpec(
+      action: 'accept',
+      from: {'passed'},
+      to: 'accepted',
+      grantsChildren: true,
+      successNote: 'Local acceptance is attested, not verified.',
+      actor: ActorRole.owner,
+      requiredFields: {'pass', 'assurance'},
+      bootstrapExtraFields: {'decision'},
+      checks: [
+        'locksMatchLatestPass',
+        'immediatelyAfterPass',
+        'terminalConfirm',
+      ],
+    ),
+    'finish': TransitionSpec(
+      action: 'finish',
+      from: {'accepted'},
+      to: 'done',
+      actor: ActorRole.owner,
+      requiredFields: {'reason'},
+      checks: ['parentChildrenComplete'],
+    ),
+    'drop': TransitionSpec(
+      action: 'drop',
+      from: {'draft', 'review', 'passed', 'accepted'},
+      to: 'dropped',
+      suggest: false,
+      actor: ActorRole.owner,
+      requiredFields: {'reason'},
+      lockEffect: LockEffect.retain,
+      checks: ['noLiveChildren'],
+    ),
+  },
+);
 
 const Workflow defaultWorkflow = Workflow(
   formatVersion: 1,
+  readCommands: {'review': 'reviewPacket'},
   summaryMaxScalarLength: 240,
   summaryFieldName: 'summary',
   fieldOrder: [
@@ -441,6 +654,7 @@ const Workflow defaultWorkflow = Workflow(
           checks: ['noLiveChildren'],
         ),
       },
+      versions: {2: _defaultPlanFormat2},
     ),
     'epic': KindSpec(
       name: 'epic',

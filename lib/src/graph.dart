@@ -34,8 +34,9 @@ class GraphSnapshot {
   bool get isValid => diagnostics.isEmpty;
 
   KindSpec kindOf(String id) {
-    final kindName = byId[id]!.item.fields['kind'] as String;
-    return workflow.kinds[kindName]!;
+    final fields = byId[id]!.item.fields;
+    return workflow.resolveKindForItem(fields) ??
+        workflow.kinds[fields['kind'] as String]!;
   }
 
   String statusOf(String id) => byId[id]!.item.fields['status'] as String;
@@ -239,7 +240,9 @@ GraphSnapshot analyzeGraph(
     final kindName = stored.item.fields['kind'];
     if (kindName is String && workflow.kinds.containsKey(kindName)) {
       kindCounts[kindName] = (kindCounts[kindName] ?? 0) + 1;
-      final kindSpec = workflow.kinds[kindName]!;
+      final kindSpec =
+          workflow.resolveKindForItem(stored.item.fields) ??
+          workflow.kinds[kindName]!;
       final designSpec = kindSpec.designSection;
       if (designSpec != null) {
         final designBody = stored.item.sections[designSpec.name];
@@ -261,7 +264,9 @@ GraphSnapshot analyzeGraph(
     final stored = byId[id]!;
     final kindName = stored.item.fields['kind'];
     if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
-    final kindSpec = workflow.kinds[kindName]!;
+    final kindSpec =
+        workflow.resolveKindForItem(stored.item.fields) ??
+        workflow.kinds[kindName]!;
 
     if (kindSpec.isRoot) {
       rootPlanById[id] = id;
@@ -589,7 +594,9 @@ GraphSnapshot analyzeGraph(
         status is! String) {
       continue;
     }
-    final kindSpec = workflow.kinds[kindName]!;
+    final kindSpec =
+        workflow.resolveKindForItem(stored.item.fields) ??
+        workflow.kinds[kindName]!;
     final ranChecks = <String>{};
     for (final transition in kindSpec.transitions.values) {
       if (transition.to != status) continue;
