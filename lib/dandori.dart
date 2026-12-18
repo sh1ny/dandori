@@ -5,6 +5,9 @@ import 'src/codec.dart';
 import 'src/integrity.dart';
 import 'src/workflow.dart';
 
+export 'src/codec.dart' show DocumentCodec;
+export 'src/workflow.dart' show Workflow, defaultWorkflow;
+
 typedef Fields = Map<String, Object?>;
 typedef Item = ({Fields fields, String title, Map<String, String> sections});
 typedef Stored = ({Item item, String revision, List<String> changed});
