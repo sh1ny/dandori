@@ -1,0 +1,35 @@
+[tools]
+dart = "3.14.3"
+
+[tasks.setup]
+description = "Resolve Dart dependencies and install pinned development skills."
+run = "dart pub get"
+depends_post = ["skills"]
+
+[tasks.skills]
+description = "Install the pinned development skills into local agent directories."
+run = "dart run tool/install_dev_skills.dart"
+
+[tasks.cli]
+description = "Run the local dandori CLI entry point."
+raw_args = true
+run = "dart run bin/dandori.dart"
+
+[tasks.analyze]
+description = "Run Dart static analysis."
+run = "dart analyze"
+
+[tasks.format]
+description = "Format Dart source files or forward format flags."
+raw_args = true
+run = "dart format ."
+
+[tasks.test]
+description = "Run a single targeted Dart test file, --name filter, or --tags selector."
+raw_args = true
+run = "dart run tool/test_target.dart local"
+
+[tasks.test-all]
+description = "Run the full Dart test suite (CI=true only)."
+raw_args = true
+run = "dart run tool/test_target.dart all"
