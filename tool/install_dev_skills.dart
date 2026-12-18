@@ -260,15 +260,6 @@ _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
       markerFile.path,
     );
   }
-  if (markerFile.existsSync()) {
-    // A previous install was interrupted before finishing; allow clean recovery.
-    return _DestinationState(
-      stamp: null,
-      upToDate: false,
-      modifiedFiles: const [],
-    );
-  }
-
   final stampFile = dest.childFile(_stampFileName);
   final stampType = fs.typeSync(stampFile.path, followLinks: false);
   if (stampType == FileSystemEntityType.link) {
@@ -277,6 +268,26 @@ _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
       stampFile.path,
     );
   }
+
+  if (markerFile.existsSync()) {
+    // A previous install was interrupted before finishing; allow clean
+    // recovery while still reading the prior stamp so skills dropped by a
+    // newer manifest get cleaned up.
+    _Stamp? previousStamp;
+    if (stampType == FileSystemEntityType.file) {
+      try {
+        previousStamp = _readStamp(stampFile);
+      } on FormatException {
+        previousStamp = null;
+      }
+    }
+    return _DestinationState(
+      stamp: previousStamp,
+      upToDate: false,
+      modifiedFiles: const [],
+    );
+  }
+
   if (stampType == FileSystemEntityType.notFound) {
     final existingConflicts = <String>[];
     if (dest.existsSync()) {
@@ -334,6 +345,18 @@ _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
       continue;
     }
     _findUnexpectedFiles(skillDir, skill, stamp.files, modified);
+  }
+
+  // Treat any manifest skill not recorded in the old stamp as untracked:
+  // refuse if a user-owned file or directory already exists at that path.
+  final stampedSkillSet = stamp.skills.toSet();
+  for (final skill in manifest.skills) {
+    if (stampedSkillSet.contains(skill)) continue;
+    final skillPath = dest.childDirectory(skill).path;
+    if (fs.typeSync(skillPath, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      modified.add(skillPath);
+    }
   }
 
   final matchesManifest =

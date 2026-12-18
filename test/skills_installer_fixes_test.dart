@@ -96,4 +96,78 @@ void main() {
     root.childDirectory('.claude').childLink('skills').createSync(outside.path);
     await expectLater(install(), throwsA(isA<FileSystemException>()));
   });
+
+  test(
+    'refuses to overwrite a user-owned skill added in a newer manifest',
+    () async {
+      await install();
+      const secondSkill = 'dart-run-static-analysis';
+      final userSkill = copies.first.childDirectory(secondSkill)
+        ..createSync(recursive: true);
+      userSkill.childFile('SKILL.md').writeAsStringSync('user custom skill');
+
+      root
+          .childDirectory('tool')
+          .childFile('dev-skills.json')
+          .writeAsStringSync(
+            jsonEncode({
+              'source': source,
+              'commit': pin,
+              'skills': [name, secondSkill],
+            }),
+          );
+
+      await expectLater(install(), throwsA(isA<StateError>()));
+      expect(
+        userSkill.childFile('SKILL.md').readAsStringSync(),
+        'user custom skill',
+      );
+    },
+  );
+
+  test(
+    'interrupted install recovery removes skills dropped from prior stamp',
+    () async {
+      await install();
+      const replacementSkill = 'dart-run-static-analysis';
+      final dest = copies.first;
+      dest
+          .childFile('.dev-skills-installing')
+          .writeAsStringSync('installing\n');
+
+      root
+          .childDirectory('tool')
+          .childFile('dev-skills.json')
+          .writeAsStringSync(
+            jsonEncode({
+              'source': source,
+              'commit': pin,
+              'skills': [replacementSkill],
+            }),
+          );
+
+      await installSkills(
+        root: root,
+        checkout: (url, commit, dir) async {
+          dir.createSync(recursive: true);
+          dir.childFile('LICENSE').writeAsStringSync('fixture license');
+          final skill =
+              dir.childDirectory('skills').childDirectory(replacementSkill)
+                ..createSync(recursive: true);
+          skill.childFile('SKILL.md').writeAsStringSync('replacement');
+          return pin;
+        },
+      );
+
+      expect(dest.childDirectory(name).existsSync(), isFalse);
+      expect(
+        dest
+            .childDirectory(replacementSkill)
+            .childFile('SKILL.md')
+            .readAsStringSync(),
+        'replacement',
+      );
+      expect(dest.childFile('.dev-skills-installing').existsSync(), isFalse);
+    },
+  );
 }
