@@ -2,6 +2,7 @@
 library;
 
 import 'src/codec.dart';
+import 'src/integrity.dart';
 import 'src/workflow.dart';
 
 typedef Fields = Map<String, Object?>;
@@ -25,7 +26,10 @@ abstract interface class Snapshot {
   Future<Stored> replace(String id, String expectedRevision, Item item);
 }
 
-const DocumentCodec _defaultCodec = MarkdownCodec(workflow: defaultWorkflow);
+const DocumentCodec _defaultCodec = MarkdownCodec(
+  workflow: defaultWorkflow,
+  validateRecord: assertRecordIntegrity,
+);
 
 /// Bodies exclude their heading and separator lines. Invalid input throws
 /// FormatException. Only otherwise valid draft body edits may be recovered.
