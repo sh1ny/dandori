@@ -6,7 +6,7 @@ import 'src/engine.dart';
 import 'src/integrity.dart';
 import 'src/workflow.dart';
 
-export 'src/codec.dart' show DocumentCodec;
+export 'src/codec.dart' show DocumentCodec, MarkdownCodec;
 export 'src/workflow.dart' show Workflow, defaultWorkflow;
 
 typedef Fields = Map<String, Object?>;
