@@ -564,3 +564,183 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
   }
   return buffer.toString();
 }
+
+/// Selects the first ready executable item in tree order matching optional
+/// [planId] and [person] filters, or returns null when none qualifies.
+String? selectNextReadyTask(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) {
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    if (!isTaskReady(graph, id)) continue;
+    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
+    return id;
+  }
+  return null;
+}
+
+/// Builds the no-ready-task payload with explanation reason and waiting
+/// parents evaluated through the workflow's completion transition and
+/// [CheckRegistry].
+Map<String, Object?> buildNoReadyPayload(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) {
+  final reason = _explainNoReadyTask(graph, planId: planId, person: person);
+  final parents = <Map<String, Object?>>[];
+
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    final kindSpec = graph.kindOf(id);
+    if (kindSpec.allowedChildren.isEmpty) continue;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) continue;
+    if (kindSpec.isRoot && !kindSpec.canHaveChildrenIn.contains(status)) {
+      continue;
+    }
+
+    final children = graph.childrenByParent[id] ?? const <String>[];
+    if (children.isEmpty) continue;
+    final hasLiveChild = children.any(
+      (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
+    );
+    if (hasLiveChild) continue;
+
+    final completion = _completionTransitionOf(kindSpec);
+    if (completion == null) continue;
+
+    final stored = graph.byId[id]!;
+    final responsible = suggestedPersonForRole(graph, id, completion.actor);
+    final command = formatTransitionCommand(
+      graph: graph,
+      id: id,
+      transition: completion,
+      revision: stored.revision,
+    );
+
+    String? prerequisite;
+    if (!completion.from.contains(status)) {
+      prerequisite =
+          '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
+    } else {
+      for (final checkName in completion.checks) {
+        final reg = graph.registry.lookup(checkName);
+        if (reg.snapshot != null) {
+          final diag = reg.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: completion.action,
+            ),
+          );
+          if (diag != null) {
+            prerequisite = diag.reason;
+            break;
+          }
+        }
+      }
+    }
+
+    parents.add({
+      'id': id,
+      'title': stored.item.title,
+      'kind': kindSpec.name,
+      'person': responsible,
+      'command': command,
+      'prerequisite': prerequisite,
+    });
+  }
+
+  return {'item': null, 'reason': reason, 'parents': parents};
+}
+
+String renderNoReadyPlain(Map<String, Object?> payload) {
+  final buffer = StringBuffer();
+  buffer.writeln('No ready task: ${payload['reason']}');
+  final parents = (payload['parents'] as List).cast<Map<String, Object?>>();
+  if (parents.isNotEmpty) {
+    buffer.writeln();
+    buffer.writeln('Parents awaiting completion:');
+    for (final parent in parents) {
+      buffer.writeln(
+        '- ${parent['title']} (${parent['id']}, ${parent['kind']}), person: ${parent['person']}',
+      );
+      final prereq = parent['prerequisite'] as String?;
+      if (prereq != null) {
+        buffer.writeln('  Prerequisite: $prereq');
+        buffer.writeln(
+          '  Command (unavailable until cleared): ${parent['command']}',
+        );
+      } else {
+        buffer.writeln('  Check Acceptance and run: ${parent['command']}');
+      }
+    }
+  }
+  return buffer.toString();
+}
+
+TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
+  for (final transition in kindSpec.transitions.values) {
+    if (transition.to == kindSpec.doneStatus) return transition;
+  }
+  return null;
+}
+
+String _explainNoReadyTask(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) {
+  var readyForOther = false;
+  var hasActive = false;
+  var hasBlocked = false;
+  var hasWaitingOnDeps = false;
+  var hasAnyExecutable = false;
+
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    final kindSpec = graph.kindOf(id);
+    if (kindSpec.activationTransition == null) continue;
+    hasAnyExecutable = true;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) continue;
+
+    if (isTaskReady(graph, id)) {
+      if (person != null && graph.effectiveAssigneeOf(id) != person) {
+        readyForOther = true;
+      }
+      continue;
+    }
+
+    if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
+      hasActive = true;
+    } else if (kindSpec.blockedStatus != null &&
+        status == kindSpec.blockedStatus) {
+      hasBlocked = true;
+    } else if (graph.hasBlockedAncestor(id)) {
+      hasBlocked = true;
+    } else {
+      hasWaitingOnDeps = true;
+    }
+  }
+
+  if (readyForOther) {
+    return 'Ready work is assigned to another person (not "$person").';
+  }
+  if (hasActive) {
+    return 'Remaining live work is currently active.';
+  }
+  if (hasBlocked) {
+    return 'Remaining live work is blocked.';
+  }
+  if (hasWaitingOnDeps) {
+    return 'Remaining open work is waiting on unfinished dependencies.';
+  }
+  if (!hasAnyExecutable) {
+    return 'No tasks exist in the selected scope; create work first.';
+  }
+  return 'All tasks in the selected scope are closed.';
+}

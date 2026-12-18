@@ -110,6 +110,9 @@ class DandoriEngine {
       if (cmd == 'show') {
         return await _runShow(parsed, store);
       }
+      if (cmd == 'next') {
+        return await _runNext(parsed, store);
+      }
       if (cmd == workflow.createAction) {
         return await _runCreate(parsed, store, now, readText);
       }
@@ -410,6 +413,108 @@ class DandoriEngine {
       return _okJson(payload);
     }
     return (code: 0, out: renderItemPlain(payload, graph), err: '');
+  }
+
+  Future<Result> _runNext(_ParsedArgs args, Store store) async {
+    const allowedOptions = {'plan', 'person'};
+    if (args.positionals.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json') ||
+        args.options.keys.any((k) => !allowedOptions.contains(k))) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'next',
+            rule: 'cli.usage',
+            reason: 'next accepts only --plan, --person, and --json.',
+            repair: 'Remove unsupported arguments from next.',
+          ),
+        ],
+      );
+    }
+
+    final person = args.options['person'];
+    if (person != null && person.trim().isEmpty) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'next',
+            field: 'person',
+            rule: 'cli.usage',
+            reason: '--person must be a nonblank string.',
+            repair: 'Pass a nonblank person ID to --person.',
+          ),
+        ],
+      );
+    }
+
+    final graph = await store.locked((snapshot) async {
+      return analyzeGraph(snapshot.list(), codec, registry: registry);
+    });
+    if (!graph.isValid) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: graph.diagnostics,
+      );
+    }
+
+    String? resolvedPlanId;
+    final rawPlan = args.options['plan'];
+    if (rawPlan != null) {
+      final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
+      if (!resolved.isOk) {
+        return _errorResult(
+          code: resolved.failure!.code,
+          json: args.json,
+          diagnostics: [resolved.failure!.diagnostic],
+        );
+      }
+      final candidate = resolved.id!;
+      if (!graph.kindOf(candidate).isRoot) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: candidate,
+              field: 'plan',
+              rule: 'discovery.not_a_plan',
+              reason: 'Item "$candidate" is not a root item.',
+              repair: 'Pass a root ID or unique prefix to --plan.',
+            ),
+          ],
+        );
+      }
+      resolvedPlanId = candidate;
+    }
+
+    final selected = selectNextReadyTask(
+      graph,
+      planId: resolvedPlanId,
+      person: person,
+    );
+    if (selected != null) {
+      final payload = buildItemPayload(graph, selected);
+      if (args.json) {
+        return _okJson(payload);
+      }
+      return (code: 0, out: renderItemPlain(payload, graph), err: '');
+    }
+
+    final noReady = buildNoReadyPayload(
+      graph,
+      planId: resolvedPlanId,
+      person: person,
+    );
+    if (args.json) {
+      return _okJson(noReady);
+    }
+    return (code: 0, out: renderNoReadyPlain(noReady), err: '');
   }
 
   Future<Result> _runCreate(

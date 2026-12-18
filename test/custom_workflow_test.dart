@@ -402,6 +402,10 @@ None.
     expect(graph.isValid, isTrue);
     expect(isTaskReady(graph, unitId), isTrue);
 
+    final nextUnit = await run(['next']);
+    expect(nextUnit.code, 0, reason: nextUnit.out);
+    expect((jsonDecode(nextUnit.out)['data'] as Map)['id'], unitId);
+
     expect(
       (await run([
         'begin',
@@ -426,6 +430,17 @@ None.
       ])).code,
       0,
     );
+
+    final nextAfterUnit = await run(['next']);
+    expect(nextAfterUnit.code, 0, reason: nextAfterUnit.out);
+    final noReadyData = jsonDecode(nextAfterUnit.out)['data'] as Map;
+    expect(noReadyData['item'], isNull);
+    final waitingParent = (noReadyData['parents'] as List).single as Map;
+    expect(waitingParent['id'], proposalId);
+    expect(waitingParent['prerequisite'], isNull);
+    expect(waitingParent['command'], contains('complete'));
+    expect(waitingParent['command'], contains('--note'));
+
     expect(
       (await run([
         'complete',
