@@ -7,6 +7,7 @@ import 'package:file/local.dart';
 
 const _manifestRelativePath = 'tool/dev-skills.json';
 const _stampFileName = '.dev-skills-stamp.json';
+const _installingMarkerName = '.dev-skills-installing';
 const _licenseFileName = 'LICENSE';
 const _destinationAgents = ['.agents', '.claude'];
 
@@ -24,10 +25,13 @@ Future<void> installSkills({
   checkout,
 }) async {
   final manifest = _readManifest(root);
-  final destinations = [
-    for (final agentDir in _destinationAgents)
-      root.childDirectory(agentDir).childDirectory('skills'),
-  ];
+  final destinations = <Directory>[];
+  for (final agentDir in _destinationAgents) {
+    final parentDir = root.childDirectory(agentDir);
+    final destDir = parentDir.childDirectory('skills');
+    _assertSafeDestination(root, parentDir, destDir);
+    destinations.add(destDir);
+  }
 
   final states = <_DestinationState>[];
   for (final dest in destinations) {
@@ -39,8 +43,9 @@ Future<void> installSkills({
   ];
   if (modifiedFiles.isNotEmpty) {
     throw StateError(
-      'Local modifications detected in installed skills; refusing to overwrite: '
-      '${modifiedFiles.join(', ')}',
+      'Local modifications or untracked files detected in installed skills; '
+      'refusing to overwrite: ${modifiedFiles.join(', ')}. '
+      'Delete the listed paths (or remove the affected skills directory) to allow a clean reinstall.',
     );
   }
 
@@ -51,6 +56,7 @@ Future<void> installSkills({
   final tempDir = root.fileSystem.systemTempDirectory.createTempSync(
     'dandori-dev-skills-',
   );
+  Object? primaryError;
   try {
     final actualCommit = (await checkout(
       manifest.source,
@@ -79,8 +85,21 @@ Future<void> installSkills({
         states[i].stamp,
       );
     }
+  } catch (error) {
+    primaryError = error;
+    rethrow;
   } finally {
-    _deleteTempDirectory(tempDir);
+    try {
+      _deleteTempDirectory(tempDir);
+    } catch (cleanupError) {
+      if (primaryError != null) {
+        io.stderr.writeln(
+          'Warning: failed to remove temporary checkout "${tempDir.path}": $cleanupError',
+        );
+      } else {
+        rethrow;
+      }
+    }
   }
 }
 
@@ -123,6 +142,39 @@ class _DestinationState {
   final _Stamp? stamp;
   final bool upToDate;
   final List<String> modifiedFiles;
+}
+
+void _assertSafeDestination(
+  Directory root,
+  Directory agentDir,
+  Directory skillsDir,
+) {
+  final fs = root.fileSystem;
+  final rootResolved = root.resolveSymbolicLinksSync();
+  for (final dir in [agentDir, skillsDir]) {
+    final rawType = fs.typeSync(dir.path, followLinks: false);
+    if (rawType == FileSystemEntityType.link) {
+      throw FileSystemException(
+        'Destination path must not be a symbolic link or junction.',
+        dir.path,
+      );
+    }
+    if (rawType != FileSystemEntityType.notFound) {
+      if (rawType != FileSystemEntityType.directory) {
+        throw FileSystemException(
+          'Destination path exists and is not a directory.',
+          dir.path,
+        );
+      }
+      final resolved = dir.resolveSymbolicLinksSync();
+      if (!fs.path.isWithin(rootResolved, resolved)) {
+        throw FileSystemException(
+          'Destination path resolves outside repository root.',
+          dir.path,
+        );
+      }
+    }
+  }
 }
 
 _Manifest _readManifest(Directory root) {
@@ -187,7 +239,9 @@ bool _isSafeSkillName(String name) {
   if (name.isEmpty || name == '.' || name == '..') {
     return false;
   }
-  if (name == _licenseFileName || name == _stampFileName) {
+  if (name == _licenseFileName ||
+      name == _stampFileName ||
+      name == _installingMarkerName) {
     return false;
   }
   if (name.contains('/') || name.contains(r'\') || name.contains('..')) {
@@ -197,13 +251,43 @@ bool _isSafeSkillName(String name) {
 }
 
 _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
+  final fs = dest.fileSystem;
+  final markerFile = dest.childFile(_installingMarkerName);
+  if (fs.typeSync(markerFile.path, followLinks: false) ==
+      FileSystemEntityType.link) {
+    throw FileSystemException(
+      'Install marker must not be a symbolic link.',
+      markerFile.path,
+    );
+  }
+  if (markerFile.existsSync()) {
+    // A previous install was interrupted before finishing; allow clean recovery.
+    return _DestinationState(
+      stamp: null,
+      upToDate: false,
+      modifiedFiles: const [],
+    );
+  }
+
   final stampFile = dest.childFile(_stampFileName);
-  if (!stampFile.existsSync()) {
+  final stampType = fs.typeSync(stampFile.path, followLinks: false);
+  if (stampType == FileSystemEntityType.link) {
+    throw FileSystemException(
+      'Stamp file must not be a symbolic link.',
+      stampFile.path,
+    );
+  }
+  if (stampType == FileSystemEntityType.notFound) {
     final existingConflicts = <String>[];
     if (dest.existsSync()) {
+      final licensePath = dest.childFile(_licenseFileName).path;
+      if (fs.typeSync(licensePath, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        existingConflicts.add(licensePath);
+      }
       for (final skill in manifest.skills) {
         final skillPath = dest.childDirectory(skill).path;
-        if (dest.fileSystem.typeSync(skillPath, followLinks: false) !=
+        if (fs.typeSync(skillPath, followLinks: false) !=
             FileSystemEntityType.notFound) {
           existingConflicts.add(skillPath);
         }
@@ -218,11 +302,16 @@ _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
 
   final stamp = _readStamp(stampFile);
   final modified = <String>[];
-  final fs = dest.fileSystem;
+  var hasMissingFiles = false;
 
   for (final entry in stamp.files.entries) {
     final file = _resolveRelativeFile(dest, entry.key);
     final type = fs.typeSync(file.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      // Missing stamped files are safe to restore on re-install.
+      hasMissingFiles = true;
+      continue;
+    }
     if (type != FileSystemEntityType.file) {
       modified.add(file.path);
       continue;
@@ -236,10 +325,12 @@ _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
   for (final skill in stamp.skills) {
     final skillDir = dest.childDirectory(skill);
     final type = fs.typeSync(skillDir.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      hasMissingFiles = true;
+      continue;
+    }
     if (type != FileSystemEntityType.directory) {
-      if (type != FileSystemEntityType.notFound) {
-        modified.add(skillDir.path);
-      }
+      modified.add(skillDir.path);
       continue;
     }
     _findUnexpectedFiles(skillDir, skill, stamp.files, modified);
@@ -252,7 +343,7 @@ _DestinationState _inspectDestination(Directory dest, _Manifest manifest) {
 
   return _DestinationState(
     stamp: stamp,
-    upToDate: matchesManifest && modified.isEmpty,
+    upToDate: matchesManifest && modified.isEmpty && !hasMissingFiles,
     modifiedFiles: modified,
   );
 }
@@ -529,12 +620,17 @@ void _publishDestination(
 ) {
   dest.createSync(recursive: true);
 
-  if (previousStamp != null) {
-    for (final oldSkill in previousStamp.skills) {
-      final oldDir = dest.childDirectory(oldSkill);
-      if (oldDir.existsSync()) {
-        oldDir.deleteSync(recursive: true);
-      }
+  final marker = dest.childFile(_installingMarkerName);
+  marker.writeAsStringSync('installing\n', flush: true);
+
+  final skillsToClear = <String>{
+    if (previousStamp != null) ...previousStamp.skills,
+    ...manifest.skills,
+  };
+  for (final skill in skillsToClear) {
+    final skillDir = dest.childDirectory(skill);
+    if (skillDir.existsSync()) {
+      skillDir.deleteSync(recursive: true);
     }
   }
 
@@ -554,6 +650,10 @@ void _publishDestination(
   dest
       .childFile(_stampFileName)
       .writeAsStringSync('${encoder.convert(stamp.toJson())}\n', flush: true);
+
+  if (marker.existsSync()) {
+    marker.deleteSync();
+  }
 }
 
 File _resolveRelativeFile(Directory base, String relativePosixPath) {
@@ -644,8 +744,8 @@ Future<void> _fetchWithRetry(
   String commit, {
   required String workingDirectory,
 }) async {
-  const maxAttempts = 3;
-  for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+  const retryDelays = [Duration(seconds: 1), Duration(seconds: 4)];
+  for (var attempt = 0; attempt <= retryDelays.length; attempt++) {
     try {
       await _runGit([
         'fetch',
@@ -657,10 +757,11 @@ Future<void> _fetchWithRetry(
       ], workingDirectory: workingDirectory);
       return;
     } on io.ProcessException {
-      if (attempt == maxAttempts) rethrow;
+      if (attempt == retryDelays.length) rethrow;
     } on StateError {
-      if (attempt == maxAttempts) rethrow;
+      if (attempt == retryDelays.length) rethrow;
     }
+    await Future<void>.delayed(retryDelays[attempt]);
   }
 }
 
