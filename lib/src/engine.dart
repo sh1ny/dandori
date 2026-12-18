@@ -22,6 +22,15 @@ const Set<String> _engineEventBaseKeys = {
   'at',
 };
 
+/// Engine-owned result payload keys that workflow check hooks cannot overwrite.
+const Set<String> _engineResultBaseKeys = {
+  'id',
+  'status',
+  'revision',
+  'preview',
+  'note',
+};
+
 /// Single-value CLI options accepted by [DandoriEngine].
 const Set<String> engineSingleValueOptions = {
   'kind',
@@ -2093,7 +2102,24 @@ class DandoriEngine {
           if (aug.promptSection != null && aug.promptSection!.isNotEmpty) {
             promptSections.add(aug.promptSection!);
           }
-          extraResultData.addAll(aug.extraResultData);
+          final mergeError = _mergeExtraResultData(
+            target: extraResultData,
+            incoming: aug.extraResultData,
+            id: id,
+            checkName: checkName,
+            action: transition.action,
+          );
+          if (mergeError != null) {
+            return (
+              error: _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [mergeError],
+              ),
+              prompt: null,
+              applied: null,
+            );
+          }
         }
       }
 
@@ -2336,7 +2362,20 @@ class DandoriEngine {
           final aug = registered.augmentPrompt!(
             PromptAugmentContext(graph: graph, id: id, transition: transition),
           );
-          extraResultData.addAll(aug.extraResultData);
+          final mergeError = _mergeExtraResultData(
+            target: extraResultData,
+            incoming: aug.extraResultData,
+            id: id,
+            checkName: checkName,
+            action: transition.action,
+          );
+          if (mergeError != null) {
+            return _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [mergeError],
+            );
+          }
         }
       }
 
@@ -2588,7 +2627,16 @@ class DandoriEngine {
           }
           sectionEdits[sectionName] = entry.value;
         }
-        extraResultData.addAll(prepared.extraResultData);
+        final mergeError = _mergeExtraResultData(
+          target: extraResultData,
+          incoming: prepared.extraResultData,
+          id: id,
+          checkName: checkName,
+          action: transition.action,
+        );
+        if (mergeError != null) {
+          return fail(1, [mergeError]);
+        }
       }
     }
 
@@ -2971,6 +3019,30 @@ class DandoriEngine {
     );
   }
 
+  Diagnostic? _mergeExtraResultData({
+    required Map<String, Object?> target,
+    required Map<String, Object?> incoming,
+    required String id,
+    required String checkName,
+    required String action,
+  }) {
+    for (final entry in incoming.entries) {
+      final key = entry.key;
+      if (_engineResultBaseKeys.contains(key) || target.containsKey(key)) {
+        return Diagnostic(
+          location: id,
+          field: key,
+          rule: 'workflow.result_field',
+          reason:
+              'Check "$checkName" cannot write reserved or duplicate result field "$key" on "$action".',
+          repair: 'Use a distinct result key outside the engine result fields (id, status, revision, preview, note).',
+        );
+      }
+      target[key] = entry.value;
+    }
+    return null;
+  }
+
   Result _writeSuccessResult({
     required bool json,
     required String id,
@@ -2988,7 +3060,9 @@ class DandoriEngine {
         'revision': revision,
         if (preview) 'preview': true,
         if (note != null) 'note': note,
-        ...extraData,
+        for (final entry in extraData.entries)
+          if (!_engineResultBaseKeys.contains(entry.key))
+            entry.key: entry.value,
       });
     }
     final buffer = StringBuffer();

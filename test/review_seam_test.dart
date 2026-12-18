@@ -266,6 +266,90 @@ void main() {
     expect((errors.first as Fields)['rule'], 'workflow.prepare_section_edit');
   });
 
+  for (final key in ['id', 'status', 'revision', 'preview', 'note']) {
+    test('prepare check cannot overwrite engine result key "$key"', () async {
+      final run = await _runProbe(
+        (_) => (
+          eventFields: {'payload': <String, Object?>{}},
+          sectionEdits: const {},
+          extraResultData: {key: 'forged'},
+          diagnostics: const [],
+        ),
+      );
+      expect(run.result.code, 1);
+      final errors = (jsonDecode(run.result.out) as Fields)['errors'] as List;
+      expect((errors.first as Fields)['rule'], 'workflow.result_field');
+    });
+
+    test(
+      'augmentPrompt hook cannot overwrite engine result key "$key"',
+      () async {
+        final workflow = _seamWorkflow(
+          requiredFields: const {'review'},
+          checks: const ['augment'],
+        );
+        final codec = MarkdownCodec(workflow: workflow);
+        final registry = CheckRegistry({
+          'augment': RegisteredCheck(
+            augmentPrompt: (_) =>
+                (promptSection: null, extraResultData: {key: 'forged'}),
+          ),
+        });
+        final engine = DandoriEngine(codec: codec, registry: registry);
+        final store = _SimpleStore(codec);
+        final terminal = Session();
+        DateTime clock() => DateTime.utc(2028, 3, 1, 12, 0, 0);
+
+        final created = await engine.run(
+          [
+            'create',
+            '--kind',
+            'plan',
+            '--summary',
+            'Augment seam test',
+            '--text-file',
+            '-',
+            '--person',
+            owner,
+            '--json',
+          ],
+          store: store,
+          now: clock,
+          terminal: terminal,
+          readText: (_) async => utf8.encode(
+            '# Seam\n\n## Goal\n\nKeep seam narrow.\n\n## Notes\n\nNone.\n',
+          ),
+        );
+        expect(created.code, 0, reason: created.out);
+        final id = data(created)['id'] as String;
+        final rev = store.get(id)!.revision;
+        final writesBefore = store.writes;
+
+        final result = await engine.run(
+          [
+            'complete',
+            id,
+            '--person',
+            owner,
+            '--revision',
+            rev,
+            '--review',
+            'ok/1',
+            '--json',
+          ],
+          store: store,
+          now: clock,
+          terminal: terminal,
+          readText: (_) async => const [],
+        );
+        expect(result.code, 1);
+        expect(store.writes, writesBefore);
+        final errors = (jsonDecode(result.out) as Fields)['errors'] as List;
+        expect((errors.first as Fields)['rule'], 'workflow.result_field');
+      },
+    );
+  }
+
   test(
     'validateWorkflow rejects multiple structuredJson fields on one transition',
     () {
