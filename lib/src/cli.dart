@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../dandori.dart';
-import 'engine.dart' show engineValueOptions;
+import 'checks.dart' show defaultCheckRegistry;
+import 'engine.dart'
+    show engineValueOptions, isHelpRequested, renderWorkflowHelp;
 import 'integrity.dart';
 import 'store.dart' show StorageException;
 
@@ -54,6 +56,13 @@ Future<int> runCli(
     }
 
     final forwarded = extracted.forwarded!;
+    if (isHelpRequested(forwarded, defaultWorkflow)) {
+      return await emit((
+        code: 0,
+        out: renderWorkflowHelp(defaultWorkflow, defaultCheckRegistry),
+        err: '',
+      ));
+    }
     if (forwarded.isEmpty) {
       return await emit(
         _cliError(

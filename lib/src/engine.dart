@@ -49,6 +49,195 @@ Set<String> engineValueOptions(Workflow workflow) => {
     if (spec.cliOption != null) spec.cliOption!,
 };
 
+/// Returns true when `--help` or `-h` appears in flag position (not as the
+/// value of a value-taking option).
+bool isHelpRequested(List<String> args, Workflow workflow) {
+  final valueOptions = engineValueOptions(workflow);
+  var i = 0;
+  while (i < args.length) {
+    final token = args[i];
+    if (token == '--help' || token == '-h') {
+      return true;
+    }
+    if (token.startsWith('--') &&
+        token.length > 2 &&
+        valueOptions.contains(token.substring(2)) &&
+        i + 1 < args.length) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+/// Renders command help strictly from [workflow] and [registry] without
+/// hard-coding default kind, action, or option names.
+String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
+  final buffer = StringBuffer()
+    ..writeln('Usage: dandori [--root <DIR>] <command> [options]')
+    ..writeln()
+    ..writeln('Global options:')
+    ..writeln('  --root <DIR>   Store directory')
+    ..writeln('  --json         Emit JSON output')
+    ..writeln('  --dry-run      Validate without writing')
+    ..writeln('  --help         Show this help')
+    ..writeln()
+    ..writeln('Kinds:');
+
+  for (final kindName in workflow.kinds.keys) {
+    final base = workflow.kinds[kindName]!;
+    final statuses = <String>{
+      for (final spec in workflow.allKindVersions(kindName))
+        ...spec.allStatuses,
+    }.toList();
+    final role = base.isRoot ? 'root' : 'child';
+    buffer.writeln(
+      '  ${base.name} (prefix: ${base.prefix}, $role, statuses: ${statuses.join(', ')})',
+    );
+  }
+
+  final anyChildKind = workflow.kinds.values.any((k) => !k.isRoot);
+  final anyAssignee = workflow.allKindSpecs.any((k) => k.allowsAssignee);
+  final anyDesign = workflow.allKindSpecs.any((k) => k.allowsDesignRefs);
+  final anyDepends = workflow.allKindSpecs.any((k) => k.allowsDepends);
+  final createExtras = <String>[
+    if (anyChildKind) '[--parent <ID>]',
+    if (anyAssignee) '[--assignee <PERSON>]',
+    if (anyDesign) '[--design <REF>]',
+    if (anyDepends) '[--depends <ID>]',
+  ];
+  final createExtraText = createExtras.isEmpty
+      ? ''
+      : ' ${createExtras.join(' ')}';
+
+  buffer
+    ..writeln()
+    ..writeln('Commands:')
+    ..writeln('  check          Validate all records in the store [--json]')
+    ..writeln(
+      '  list           List records [--kind <KIND>] [--status <STATUS>] '
+      '[--plan <ID>] [--match <QUERY>] [--json]',
+    )
+    ..writeln('  show <ID>      Show a record or design block [--json]')
+    ..writeln(
+      '  next           Show the next ready item [--plan <ID>] '
+      '[--person <PERSON>] [--json]',
+    )
+    ..writeln(
+      '  ${workflow.createAction}  Create a record --kind <KIND> '
+      '--summary <TEXT> --text-file <FILE> --person <PERSON> '
+      '[--agent <AGENT>]$createExtraText',
+    )
+    ..writeln(
+      '  replace <ID>   Replace a section --section <SECTION> '
+      '--text-file <FILE> --person <PERSON> [--agent <AGENT>] --revision <REV>',
+    );
+
+  final importableKinds = [
+    for (final kind in workflow.allKindSpecs)
+      if (kind.importableStatuses.isNotEmpty) kind,
+  ];
+  if (importableKinds.isNotEmpty) {
+    final importRoles = <String>{
+      for (final kind in importableKinds)
+        if (kind.importActor != null) _actorRoleLabel(kind.importActor!),
+    };
+    final importOptions = <String>[];
+    final seenOpt = <String>{};
+    for (final kind in importableKinds) {
+      for (final fieldName in kind.importRequiredFields) {
+        final spec = workflow.evidenceFields[fieldName];
+        if (spec != null &&
+            spec.cliOption != null &&
+            seenOpt.add(spec.cliOption!)) {
+          importOptions.add(
+            '--${spec.cliOption} <${spec.placeholder ?? fieldName.toUpperCase()}>',
+          );
+        }
+      }
+    }
+    final roleText = importRoles.isEmpty
+        ? ''
+        : ' (actor: ${importRoles.join(', ')})';
+    final optText = importOptions.isEmpty ? '' : ' ${importOptions.join(' ')}';
+    buffer.writeln(
+      '  ${workflow.importAction} <ID>  Import edited sections$roleText '
+      '--person <PERSON> [--agent <AGENT>]$optText',
+    );
+  }
+
+  if (workflow.readCommands.isNotEmpty) {
+    buffer
+      ..writeln()
+      ..writeln('Read commands:');
+    for (final entry in workflow.readCommands.entries) {
+      final step = registry.readStep(entry.value);
+      final desc = step?.description ?? entry.value;
+      buffer.writeln('  ${entry.key} <ID>  $desc [--json]');
+    }
+  }
+
+  buffer
+    ..writeln()
+    ..writeln('Actions:');
+  for (final kindName in workflow.kinds.keys) {
+    final versions = workflow.allKindVersions(kindName).toList();
+    final actionOrder = <String>[];
+    final transitionsByAction = <String, List<TransitionSpec>>{};
+    for (final spec in versions) {
+      for (final transition in spec.transitions.values) {
+        if (!transitionsByAction.containsKey(transition.action)) {
+          actionOrder.add(transition.action);
+          transitionsByAction[transition.action] = <TransitionSpec>[];
+        }
+        transitionsByAction[transition.action]!.add(transition);
+      }
+    }
+
+    for (final actionName in actionOrder) {
+      final group = transitionsByAction[actionName]!;
+      final first = group.first;
+      final fromStatuses = <String>{for (final t in group) ...t.from}.join('|');
+      final target = first.restoreBeforeBlock
+          ? 'previous status'
+          : (first.to ?? '');
+      final roles = <String>{for (final t in group) _actorRoleLabel(t.actor)}
+          .join(', ');
+      final optionFlags = <String>[];
+      final seenOpt = <String>{};
+      for (final t in group) {
+        for (final fieldName in t.requiredFields) {
+          final spec = workflow.evidenceFields[fieldName];
+          if (spec != null &&
+              spec.cliOption != null &&
+              seenOpt.add(spec.cliOption!)) {
+            optionFlags.add(
+              '--${spec.cliOption} <${spec.placeholder ?? fieldName.toUpperCase()}>',
+            );
+          }
+        }
+      }
+      final optText = optionFlags.isEmpty ? '' : ' ${optionFlags.join(' ')}';
+      buffer.writeln(
+        '  $actionName <ID>  ($kindName: $fromStatuses -> $target, '
+        'actor: $roles)  --person <PERSON> [--agent <AGENT>] --revision <REV>$optText',
+      );
+    }
+  }
+
+  return buffer.toString();
+}
+
+String _actorRoleLabel(ActorRole role) => switch (role) {
+  ActorRole.author => 'author',
+  ActorRole.reviewer => 'reviewer',
+  ActorRole.owner => 'owner',
+  ActorRole.assignee => 'assignee',
+  ActorRole.authorOrOwner => 'author or owner',
+  ActorRole.directPerson => 'person',
+};
+
 class _ParsedArgs {
   const _ParsedArgs({
     required this.command,
@@ -107,6 +296,10 @@ class DandoriEngine {
           ),
         ],
       );
+    }
+
+    if (isHelpRequested(arguments, workflow)) {
+      return (code: 0, out: renderWorkflowHelp(workflow, registry), err: '');
     }
 
     final _ParsedArgs parsed;
