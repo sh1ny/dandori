@@ -1,5 +1,4 @@
 import 'package:dandori/dandori.dart';
-import 'package:dandori/src/codec.dart' show MarkdownCodec;
 import 'package:test/test.dart';
 
 import 'support/records.dart';

@@ -43,6 +43,18 @@ class ParsedBody {
   final List<String> structuralHeadings;
 }
 
+class DesignSectionLines {
+  const DesignSectionLines({
+    required this.preambleLines,
+    required this.blockOrder,
+    required this.blockLines,
+  });
+
+  final List<String> preambleLines;
+  final List<String> blockOrder;
+  final Map<String, List<String>> blockLines;
+}
+
 /// Format codec abstraction so alternative document formats can be swapped in
 /// without changing the engine or store contracts.
 abstract interface class DocumentCodec {
@@ -54,9 +66,13 @@ abstract interface class DocumentCodec {
 
   Map<String, String> computeLocks(Item item);
 
-  ParsedBody parseBody(String kind, String text);
+  Map<String, String> rawSections(Item item);
+
+  ParsedBody parseBody(String kind, String text, {int? format});
 
   List<DesignBlock> parseDesignBlocks(String designBody);
+
+  DesignSectionLines splitDesignSectionLines(String rawSectionText);
 
   String renderDesignBlocks(List<DesignBlock> blocks);
 
@@ -107,7 +123,18 @@ class MarkdownCodec implements DocumentCodec {
     if (kindName is! String || !workflow.kinds.containsKey(kindName)) {
       throw FormatException('Unknown or invalid kind "$kindName".');
     }
-    final kindSpec = workflow.kinds[kindName]!;
+    final format = fields['format'];
+    if (format is! int) {
+      throw FormatException(
+        'Unsupported or invalid format version "$format"; expected an integer.',
+      );
+    }
+    final kindSpec = workflow.resolveKind(kindName, format);
+    if (kindSpec == null) {
+      throw FormatException(
+        'Unsupported format version "$format" for kind "$kindName".',
+      );
+    }
 
     final bodyLines = lines.sublist(fmEnd + 1);
     final parsedBody = _parseBodyLines(kindSpec, bodyLines);
@@ -149,7 +176,11 @@ class MarkdownCodec implements DocumentCodec {
   @override
   String encode(Item item) {
     validateRecordFieldsAndShapes(item, this);
-    final kindSpec = workflow.kinds[item.fields['kind'] as String]!;
+    final format = item.fields['format'] as int;
+    final kindSpec = workflow.resolveKind(
+      item.fields['kind'] as String,
+      format,
+    )!;
 
     final front = StringBuffer('---\n');
     for (final key in workflow.fieldOrder) {
@@ -166,7 +197,7 @@ class MarkdownCodec implements DocumentCodec {
     }
 
     final renderedBody = renderBody(item);
-    final parsedBody = parseBody(kindSpec.name, renderedBody);
+    final parsedBody = parseBody(kindSpec.name, renderedBody, format: format);
     final structureText = '${parsedBody.structuralHeadings.join('\n')}\n';
 
     final seal = <String, String>{
@@ -181,12 +212,13 @@ class MarkdownCodec implements DocumentCodec {
 
   @override
   Map<String, String> computeLocks(Item item) {
-    final kindName = item.fields['kind'];
-    if (kindName is! String || !workflow.kinds.containsKey(kindName)) {
-      throw FormatException('Invalid kind "$kindName" for lock calculation.');
+    final kindSpec = workflow.resolveKindForItem(item.fields);
+    if (kindSpec == null) {
+      throw FormatException(
+        'Invalid kind "${item.fields['kind']}" or format "${item.fields['format']}" for lock calculation.',
+      );
     }
-    final kindSpec = workflow.kinds[kindName]!;
-    final rawSections = _renderRawSections(kindSpec, item.sections);
+    final raw = _renderRawSections(kindSpec, item.sections);
     final identityValues = [
       for (final key in workflow.identityLockFields) '${item.fields[key]}',
     ].join('\n');
@@ -194,7 +226,7 @@ class MarkdownCodec implements DocumentCodec {
     final result = <String, String>{
       for (final section in kindSpec.sections)
         if (kindSpec.lockedSections.contains(section.name))
-          section.name: sha256Hex(rawSections[section.name]!),
+          section.name: sha256Hex(raw[section.name]!),
     };
     for (final extra in workflow.lockExtraFields) {
       if (extra == workflow.titleLockKey) {
@@ -209,10 +241,24 @@ class MarkdownCodec implements DocumentCodec {
   }
 
   @override
-  ParsedBody parseBody(String kind, String text) {
-    final kindSpec = workflow.kinds[kind];
+  Map<String, String> rawSections(Item item) {
+    final kindSpec = workflow.resolveKindForItem(item.fields);
     if (kindSpec == null) {
-      throw FormatException('Unknown kind "$kind".');
+      throw FormatException(
+        'Invalid kind "${item.fields['kind']}" or format "${item.fields['format']}".',
+      );
+    }
+    return _renderRawSections(kindSpec, item.sections);
+  }
+
+  @override
+  ParsedBody parseBody(String kind, String text, {int? format}) {
+    final targetFormat = format ?? workflow.creationFormatFor(kind);
+    final kindSpec = workflow.resolveKind(kind, targetFormat);
+    if (kindSpec == null) {
+      throw FormatException(
+        'Unknown kind "$kind" or unsupported format "$targetFormat".',
+      );
     }
     final normalized = _normalizeText(text, requireTrailingNewline: false);
     final lines = normalized.split('\n');
@@ -224,13 +270,77 @@ class MarkdownCodec implements DocumentCodec {
 
   @override
   String renderBody(Item item) {
-    final kindSpec = workflow.kinds[item.fields['kind'] as String]!;
-    final rawSections = _renderRawSections(kindSpec, item.sections);
+    final kindSpec = workflow.resolveKindForItem(item.fields)!;
+    final raw = _renderRawSections(kindSpec, item.sections);
     final buffer = StringBuffer('# ${item.title}\n\n');
     for (final section in kindSpec.sections) {
-      buffer.write(rawSections[section.name]!);
+      buffer.write(raw[section.name]!);
     }
     return buffer.toString();
+  }
+
+  @override
+  DesignSectionLines splitDesignSectionLines(String rawSectionText) {
+    final normalized = _normalizeText(
+      rawSectionText,
+      requireTrailingNewline: false,
+    );
+    final trimmed = normalized.endsWith('\n')
+        ? normalized.substring(0, normalized.length - 1)
+        : normalized;
+    final lines = trimmed.isEmpty ? const <String>[] : trimmed.split('\n');
+
+    final preambleLines = <String>[];
+    final blockOrder = <String>[];
+    final blockLines = <String, List<String>>{};
+    String? currentKey;
+    List<String>? currentLines;
+    String? fenceChar;
+    var fenceLength = 0;
+
+    for (final line in lines) {
+      if (fenceChar != null) {
+        if (_closesFence(line, fenceChar, fenceLength)) {
+          fenceChar = null;
+          fenceLength = 0;
+        }
+        (currentLines ?? preambleLines).add(line);
+        continue;
+      }
+
+      final opened = _matchFenceOpen(line);
+      if (opened != null) {
+        fenceChar = opened.$1;
+        fenceLength = opened.$2;
+        (currentLines ?? preambleLines).add(line);
+        continue;
+      }
+
+      final designMatch = _designHeadingPattern.firstMatch(line);
+      if (designMatch != null) {
+        final key = designMatch.group(1)!;
+        if (blockLines.containsKey(key)) {
+          throw FormatException('Duplicate Design block key "$key".');
+        }
+        currentKey = key;
+        blockOrder.add(key);
+        currentLines = <String>[line];
+        blockLines[currentKey] = currentLines;
+        continue;
+      }
+
+      (currentLines ?? preambleLines).add(line);
+    }
+
+    if (fenceChar != null) {
+      throw const FormatException('Unclosed code fence inside Design section.');
+    }
+
+    return DesignSectionLines(
+      preambleLines: preambleLines,
+      blockOrder: blockOrder,
+      blockLines: blockLines,
+    );
   }
 
   @override
@@ -804,18 +914,23 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
   final workflow = codec.workflow;
   final fields = item.fields;
 
-  final format = fields['format'];
-  if (format is! int || format != workflow.formatVersion) {
-    throw FormatException(
-      'Unsupported or invalid format version "$format"; expected integer ${workflow.formatVersion}.',
-    );
-  }
-
   final kindName = fields['kind'];
   if (kindName is! String || !workflow.kinds.containsKey(kindName)) {
     throw FormatException('Invalid kind "$kindName".');
   }
-  final kindSpec = workflow.kinds[kindName]!;
+
+  final format = fields['format'];
+  if (format is! int) {
+    throw FormatException(
+      'Unsupported or invalid format version "$format"; expected an integer.',
+    );
+  }
+  final kindSpec = workflow.resolveKind(kindName, format);
+  if (kindSpec == null) {
+    throw FormatException(
+      'Unsupported or invalid format version "$format" for kind "$kindName".',
+    );
+  }
 
   final id = fields['id'];
   if (id is! String) {
@@ -987,6 +1102,42 @@ void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
     case SectionShape.openQuestions:
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       validateOpenQuestions(body);
+    case SectionShape.labeledFields:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
+      _validateLabeledFields(body, spec.name, spec.requiredLabels);
+  }
+}
+
+void _validateLabeledFields(
+  String body,
+  String sectionName,
+  List<String> requiredLabels,
+) {
+  final nonEmptyLines = <String>[];
+  for (final line in body.split('\n')) {
+    if (line.isEmpty) continue;
+    nonEmptyLines.add(line);
+  }
+  if (nonEmptyLines.length != requiredLabels.length) {
+    throw FormatException(
+      'Section "$sectionName" must contain exactly ${requiredLabels.length} labeled fields in order: ${requiredLabels.join(', ')}.',
+    );
+  }
+  for (var i = 0; i < requiredLabels.length; i++) {
+    final label = requiredLabels[i];
+    final prefix = '$label:';
+    final line = nonEmptyLines[i];
+    if (!line.startsWith(prefix)) {
+      throw FormatException(
+        'Section "$sectionName" line ${i + 1} must start with "$prefix", found "$line".',
+      );
+    }
+    final value = line.substring(prefix.length);
+    if (value.trim().isEmpty) {
+      throw FormatException(
+        'Section "$sectionName" field "$label" must have a nonblank single-line value.',
+      );
+    }
   }
 }
 

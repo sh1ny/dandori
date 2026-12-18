@@ -12,6 +12,25 @@ import 'workflow.dart';
 
 /// Storage-level failure mapped to exit code 3 by the engine.
 ///
+/// Engine-owned base history event keys that workflow prepare checks cannot overwrite.
+const Set<String> _engineEventBaseKeys = {
+  'action',
+  'to',
+  'person',
+  'agent',
+  'channel',
+  'at',
+};
+
+/// Engine-owned result payload keys that workflow check hooks cannot overwrite.
+const Set<String> _engineResultBaseKeys = {
+  'id',
+  'status',
+  'revision',
+  'preview',
+  'note',
+};
+
 /// Single-value CLI options accepted by [DandoriEngine].
 const Set<String> engineSingleValueOptions = {
   'kind',
@@ -37,6 +56,195 @@ Set<String> engineValueOptions(Workflow workflow) => {
   ...engineMultiValueOptions,
   for (final spec in workflow.evidenceFields.values)
     if (spec.cliOption != null) spec.cliOption!,
+};
+
+/// Returns true when `--help` or `-h` appears in flag position (not as the
+/// value of a value-taking option).
+bool isHelpRequested(List<String> args, Workflow workflow) {
+  final valueOptions = engineValueOptions(workflow);
+  var i = 0;
+  while (i < args.length) {
+    final token = args[i];
+    if (token == '--help' || token == '-h') {
+      return true;
+    }
+    if (token.startsWith('--') &&
+        token.length > 2 &&
+        valueOptions.contains(token.substring(2)) &&
+        i + 1 < args.length) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+/// Renders command help strictly from [workflow] and [registry] without
+/// hard-coding default kind, action, or option names.
+String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
+  final buffer = StringBuffer()
+    ..writeln('Usage: dandori [--root <DIR>] <command> [options]')
+    ..writeln()
+    ..writeln('Global options:')
+    ..writeln('  --root <DIR>   Store directory')
+    ..writeln('  --json         Emit JSON output')
+    ..writeln('  --dry-run      Validate without writing')
+    ..writeln('  --help         Show this help')
+    ..writeln()
+    ..writeln('Kinds:');
+
+  for (final kindName in workflow.kinds.keys) {
+    final base = workflow.kinds[kindName]!;
+    final statuses = <String>{
+      for (final spec in workflow.allKindVersions(kindName))
+        ...spec.allStatuses,
+    }.toList();
+    final role = base.isRoot ? 'root' : 'child';
+    buffer.writeln(
+      '  ${base.name} (prefix: ${base.prefix}, $role, statuses: ${statuses.join(', ')})',
+    );
+  }
+
+  final anyChildKind = workflow.kinds.values.any((k) => !k.isRoot);
+  final anyAssignee = workflow.allKindSpecs.any((k) => k.allowsAssignee);
+  final anyDesign = workflow.allKindSpecs.any((k) => k.allowsDesignRefs);
+  final anyDepends = workflow.allKindSpecs.any((k) => k.allowsDepends);
+  final createExtras = <String>[
+    if (anyChildKind) '[--parent <ID>]',
+    if (anyAssignee) '[--assignee <PERSON>]',
+    if (anyDesign) '[--design <REF>]',
+    if (anyDepends) '[--depends <ID>]',
+  ];
+  final createExtraText = createExtras.isEmpty
+      ? ''
+      : ' ${createExtras.join(' ')}';
+
+  buffer
+    ..writeln()
+    ..writeln('Commands:')
+    ..writeln('  check          Validate all records in the store [--json]')
+    ..writeln(
+      '  list           List records [--kind <KIND>] [--status <STATUS>] '
+      '[--plan <ID>] [--match <QUERY>] [--json]',
+    )
+    ..writeln('  show <ID>      Show a record or design block [--json]')
+    ..writeln(
+      '  next           Show the next ready item [--plan <ID>] '
+      '[--person <PERSON>] [--json]',
+    )
+    ..writeln(
+      '  ${workflow.createAction}  Create a record --kind <KIND> '
+      '--summary <TEXT> --text-file <FILE> --person <PERSON> '
+      '[--agent <AGENT>]$createExtraText',
+    )
+    ..writeln(
+      '  replace <ID>   Replace a section --section <SECTION> '
+      '--text-file <FILE> --person <PERSON> [--agent <AGENT>] --revision <REV>',
+    );
+
+  final importableKinds = [
+    for (final kind in workflow.allKindSpecs)
+      if (kind.importableStatuses.isNotEmpty) kind,
+  ];
+  if (importableKinds.isNotEmpty) {
+    final importRoles = <String>{
+      for (final kind in importableKinds)
+        if (kind.importActor != null) _actorRoleLabel(kind.importActor!),
+    };
+    final importOptions = <String>[];
+    final seenOpt = <String>{};
+    for (final kind in importableKinds) {
+      for (final fieldName in kind.importRequiredFields) {
+        final spec = workflow.evidenceFields[fieldName];
+        if (spec != null &&
+            spec.cliOption != null &&
+            seenOpt.add(spec.cliOption!)) {
+          importOptions.add(
+            '--${spec.cliOption} <${spec.placeholder ?? fieldName.toUpperCase()}>',
+          );
+        }
+      }
+    }
+    final roleText = importRoles.isEmpty
+        ? ''
+        : ' (actor: ${importRoles.join(', ')})';
+    final optText = importOptions.isEmpty ? '' : ' ${importOptions.join(' ')}';
+    buffer.writeln(
+      '  ${workflow.importAction} <ID>  Import edited sections$roleText '
+      '--person <PERSON> [--agent <AGENT>]$optText',
+    );
+  }
+
+  if (workflow.readCommands.isNotEmpty) {
+    buffer
+      ..writeln()
+      ..writeln('Read commands:');
+    for (final entry in workflow.readCommands.entries) {
+      final step = registry.readStep(entry.value);
+      final desc = step?.description ?? entry.value;
+      buffer.writeln('  ${entry.key} <ID>  $desc [--json]');
+    }
+  }
+
+  buffer
+    ..writeln()
+    ..writeln('Actions:');
+  for (final kindName in workflow.kinds.keys) {
+    final versions = workflow.allKindVersions(kindName).toList();
+    final actionOrder = <String>[];
+    final transitionsByAction = <String, List<TransitionSpec>>{};
+    for (final spec in versions) {
+      for (final transition in spec.transitions.values) {
+        if (!transitionsByAction.containsKey(transition.action)) {
+          actionOrder.add(transition.action);
+          transitionsByAction[transition.action] = <TransitionSpec>[];
+        }
+        transitionsByAction[transition.action]!.add(transition);
+      }
+    }
+
+    for (final actionName in actionOrder) {
+      final group = transitionsByAction[actionName]!;
+      final first = group.first;
+      final fromStatuses = <String>{for (final t in group) ...t.from}.join('|');
+      final target = first.restoreBeforeBlock
+          ? 'previous status'
+          : (first.to ?? '');
+      final roles = <String>{for (final t in group) _actorRoleLabel(t.actor)}
+          .join(', ');
+      final optionFlags = <String>[];
+      final seenOpt = <String>{};
+      for (final t in group) {
+        for (final fieldName in t.requiredFields) {
+          final spec = workflow.evidenceFields[fieldName];
+          if (spec != null &&
+              spec.cliOption != null &&
+              seenOpt.add(spec.cliOption!)) {
+            optionFlags.add(
+              '--${spec.cliOption} <${spec.placeholder ?? fieldName.toUpperCase()}>',
+            );
+          }
+        }
+      }
+      final optText = optionFlags.isEmpty ? '' : ' ${optionFlags.join(' ')}';
+      buffer.writeln(
+        '  $actionName <ID>  ($kindName: $fromStatuses -> $target, '
+        'actor: $roles)  --person <PERSON> [--agent <AGENT>] --revision <REV>$optText',
+      );
+    }
+  }
+
+  return buffer.toString();
+}
+
+String _actorRoleLabel(ActorRole role) => switch (role) {
+  ActorRole.author => 'author',
+  ActorRole.reviewer => 'reviewer',
+  ActorRole.owner => 'owner',
+  ActorRole.assignee => 'assignee',
+  ActorRole.authorOrOwner => 'author or owner',
+  ActorRole.directPerson => 'person',
 };
 
 class _ParsedArgs {
@@ -99,6 +307,10 @@ class DandoriEngine {
       );
     }
 
+    if (isHelpRequested(arguments, workflow)) {
+      return (code: 0, out: renderWorkflowHelp(workflow, registry), err: '');
+    }
+
     final _ParsedArgs parsed;
     try {
       parsed = _parseArguments(arguments);
@@ -141,8 +353,19 @@ class DandoriEngine {
       if (cmd == workflow.importAction) {
         return await _runImport(parsed, store, now);
       }
+      final readStepName = workflow.readCommands[cmd];
+      if (readStepName != null) {
+        return await _runReadStep(cmd, readStepName, parsed, store);
+      }
       if (workflow.transitionActions.contains(cmd)) {
-        return await _runTransition(cmd, parsed, store, now, terminal);
+        return await _runTransition(
+          cmd,
+          parsed,
+          store,
+          now,
+          terminal,
+          readText,
+        );
       }
       return _errorResult(
         code: 2,
@@ -638,8 +861,8 @@ class DandoriEngine {
       );
     }
 
-    final kindSpec = workflow.kinds[kindName];
-    if (kindSpec == null) {
+    final baseKindSpec = workflow.kinds[kindName];
+    if (baseKindSpec == null) {
       return _errorResult(
         code: 2,
         json: args.json,
@@ -654,6 +877,8 @@ class DandoriEngine {
         ],
       );
     }
+    final creationFormat = workflow.creationFormatFor(kindName);
+    final kindSpec = workflow.resolveKind(kindName, creationFormat)!;
 
     final decodedText = await _readUtf8Text(
       textFile,
@@ -685,7 +910,11 @@ class DandoriEngine {
       );
     }
 
-    final parsedBodyResult = _tryParseBody(kindSpec.name, bodyText);
+    final parsedBodyResult = _tryParseBody(
+      kindSpec.name,
+      bodyText,
+      format: creationFormat,
+    );
     if (parsedBodyResult.error != null) {
       return _errorResult(
         code: 1,
@@ -989,7 +1218,7 @@ class DandoriEngine {
       final timestamp = formatUtcTimestamp(now());
       final initialStatus = kindSpec.initialStatus;
       final fields = <String, Object?>{
-        'format': workflow.formatVersion,
+        'format': creationFormat,
         'id': id,
         'kind': kindSpec.name,
         'status': initialStatus,
@@ -1383,7 +1612,7 @@ class DandoriEngine {
     DateTime Function() now,
   ) async {
     final importableKinds = [
-      for (final kind in workflow.kinds.values)
+      for (final kind in workflow.allKindSpecs)
         if (kind.importableStatuses.isNotEmpty) kind,
     ];
     final cliImportOptions = <String>{
@@ -1623,6 +1852,7 @@ class DandoriEngine {
           case EvidenceKind.passPosition:
           case EvidenceKind.locksMap:
           case EvidenceKind.editSectionTarget:
+          case EvidenceKind.structuredJson:
             break;
         }
       }
@@ -1679,6 +1909,7 @@ class DandoriEngine {
     Store store,
     DateTime Function() now,
     Terminal terminal,
+    Future<List<int>> Function(String path) readText,
   ) async {
     final cliEvidenceOptions = <String>{
       for (final spec in workflow.evidenceFields.values)
@@ -1747,7 +1978,7 @@ class DandoriEngine {
     // Check workflow-level required CLI options shared by every kind that
     // defines this action.
     final matchingTransitions = [
-      for (final kind in workflow.kinds.values)
+      for (final kind in workflow.allKindSpecs)
         if (kind.transitions.containsKey(action)) kind.transitions[action]!,
     ];
     for (final entry in workflow.evidenceFields.entries) {
@@ -1834,7 +2065,7 @@ class DandoriEngine {
         );
       }
 
-      final checkError = _checkTransitionPreconditions(
+      final checkError = await _checkTransitionPreconditions(
         graph: graph,
         id: id,
         expectedRevision: expectedRevision,
@@ -1842,17 +2073,54 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         terminal: terminal,
+        readText: readText,
       );
-      if (checkError != null) {
+      if (checkError.error != null) {
         return (
           error: _errorResult(
-            code: checkError.code,
+            code: checkError.error!.code,
             json: args.json,
-            diagnostics: checkError.diagnostics,
+            diagnostics: checkError.error!.diagnostics,
           ),
           prompt: null,
           applied: null,
         );
+      }
+
+      final extraEventFields = checkError.eventFields;
+      final sectionEdits = checkError.sectionEdits;
+      final extraResultData = Map<String, Object?>.from(
+        checkError.extraResultData,
+      );
+      final promptSections = <String>[];
+      for (final checkName in transition.checks) {
+        final registered = registry.lookup(checkName);
+        if (registered.augmentPrompt != null) {
+          final aug = registered.augmentPrompt!(
+            PromptAugmentContext(graph: graph, id: id, transition: transition),
+          );
+          if (aug.promptSection != null && aug.promptSection!.isNotEmpty) {
+            promptSections.add(aug.promptSection!);
+          }
+          final mergeError = _mergeExtraResultData(
+            target: extraResultData,
+            incoming: aug.extraResultData,
+            id: id,
+            checkName: checkName,
+            action: transition.action,
+          );
+          if (mergeError != null) {
+            return (
+              error: _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [mergeError],
+              ),
+              prompt: null,
+              applied: null,
+            );
+          }
+        }
       }
 
       final needsInteractivePrompt = transition.checks.any(
@@ -1868,6 +2136,8 @@ class DandoriEngine {
             actor: actor,
             cliOptions: args.options,
             timestamp: formatUtcTimestamp(now()),
+            extraEventFields: extraEventFields,
+            sectionEdits: sectionEdits,
           );
           final validation = _validateCandidateInGraph(
             candidate: candidate.item,
@@ -1895,17 +2165,31 @@ class DandoriEngine {
               revision: validation.revision!,
               preview: true,
               note: transition.successNote,
+              extraData: extraResultData,
+              extraPlain: promptSections.join('\n'),
             ),
           );
         }
 
         final replay = graph.replays[id]!;
-        final promptText =
-            'Confirm $action of "${stored.item.title}" ($id)\n'
-            'Revision: ${stored.revision}\n'
-            'Review: ${replay.latestPassReview}\n'
-            'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ';
-        return (error: null, prompt: (id: id, text: promptText), applied: null);
+        final promptBuffer = StringBuffer()
+          ..writeln('Confirm $action of "${stored.item.title}" ($id)')
+          ..writeln('Revision: ${stored.revision}')
+          ..writeln('Review: ${replay.latestPassReview}');
+        for (final section in promptSections) {
+          promptBuffer.write(section);
+          if (!section.endsWith('\n')) {
+            promptBuffer.writeln();
+          }
+        }
+        promptBuffer.write(
+          'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
+        );
+        return (
+          error: null,
+          prompt: (id: id, text: promptBuffer.toString()),
+          applied: null,
+        );
       }
 
       final candidate = _buildTransitionCandidate(
@@ -1915,6 +2199,8 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
+        extraEventFields: extraEventFields,
+        sectionEdits: sectionEdits,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -1944,6 +2230,7 @@ class DandoriEngine {
             revision: validation.revision!,
             preview: true,
             note: transition.successNote,
+            extraData: extraResultData,
           ),
         );
       }
@@ -1963,6 +2250,7 @@ class DandoriEngine {
           revision: saved.revision,
           preview: false,
           note: transition.successNote,
+          extraData: extraResultData,
         ),
       );
     });
@@ -2047,7 +2335,7 @@ class DandoriEngine {
       final id = promptInfo.id;
       final kindSpec = graph.kindOf(id);
       final transition = kindSpec.transitions[action]!;
-      final recheckError = _checkTransitionPreconditions(
+      final recheckError = await _checkTransitionPreconditions(
         graph: graph,
         id: id,
         expectedRevision: expectedRevision,
@@ -2055,13 +2343,40 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         terminal: terminal,
+        readText: readText,
       );
-      if (recheckError != null) {
+      if (recheckError.error != null) {
         return _errorResult(
-          code: recheckError.code,
+          code: recheckError.error!.code,
           json: args.json,
-          diagnostics: recheckError.diagnostics,
+          diagnostics: recheckError.error!.diagnostics,
         );
+      }
+
+      final extraResultData = Map<String, Object?>.from(
+        recheckError.extraResultData,
+      );
+      for (final checkName in transition.checks) {
+        final registered = registry.lookup(checkName);
+        if (registered.augmentPrompt != null) {
+          final aug = registered.augmentPrompt!(
+            PromptAugmentContext(graph: graph, id: id, transition: transition),
+          );
+          final mergeError = _mergeExtraResultData(
+            target: extraResultData,
+            incoming: aug.extraResultData,
+            id: id,
+            checkName: checkName,
+            action: transition.action,
+          );
+          if (mergeError != null) {
+            return _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [mergeError],
+            );
+          }
+        }
       }
 
       final candidate = _buildTransitionCandidate(
@@ -2071,6 +2386,8 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
+        extraEventFields: recheckError.eventFields,
+        sectionEdits: recheckError.sectionEdits,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -2097,11 +2414,20 @@ class DandoriEngine {
         revision: saved.revision,
         preview: false,
         note: transition.successNote,
+        extraData: extraResultData,
       );
     });
   }
 
-  ({int code, List<Diagnostic> diagnostics})? _checkTransitionPreconditions({
+  Future<
+    ({
+      ({int code, List<Diagnostic> diagnostics})? error,
+      Map<String, Object?> eventFields,
+      Map<String, String> sectionEdits,
+      Map<String, Object?> extraResultData,
+    })
+  >
+  _checkTransitionPreconditions({
     required GraphSnapshot graph,
     required String id,
     required String expectedRevision,
@@ -2109,22 +2435,33 @@ class DandoriEngine {
     required ActorPair actor,
     required Map<String, String> cliOptions,
     required Terminal terminal,
-  }) {
+    required Future<List<int>> Function(String path) readText,
+  }) async {
+    ({
+      ({int code, List<Diagnostic> diagnostics})? error,
+      Map<String, Object?> eventFields,
+      Map<String, String> sectionEdits,
+      Map<String, Object?> extraResultData,
+    })
+    fail(int code, List<Diagnostic> diagnostics) => (
+      error: (code: code, diagnostics: diagnostics),
+      eventFields: const {},
+      sectionEdits: const {},
+      extraResultData: const {},
+    );
+
     final stored = graph.byId[id]!;
     if (stored.revision != expectedRevision) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'revision',
-            rule: 'store.stale_revision',
-            reason:
-                'Expected revision "$expectedRevision" does not match current revision "${stored.revision}".',
-            repair: 'Re-read the item and retry with its current revision.',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'revision',
+          rule: 'store.stale_revision',
+          reason:
+              'Expected revision "$expectedRevision" does not match current revision "${stored.revision}".',
+          repair: 'Re-read the item and retry with its current revision.',
+        ),
+      ]);
     }
 
     final kindSpec = graph.kindOf(id);
@@ -2132,36 +2469,30 @@ class DandoriEngine {
     final replay = graph.replays[id]!;
 
     if (!transition.from.contains(status)) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'status',
-            rule: 'states.transition',
-            reason:
-                'Action "${transition.action}" is not allowed on "${kindSpec.name}" "$id" in status "$status".',
-            repair:
-                'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'status',
+          rule: 'states.transition',
+          reason:
+              'Action "${transition.action}" is not allowed on "${kindSpec.name}" "$id" in status "$status".',
+          repair:
+              'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
+        ),
+      ]);
     }
 
     if (transition.restoreBeforeBlock &&
         replay.statusBeforeLatestBlock == null) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'history',
-            rule: 'states.resume',
-            reason: 'No prior block event found to restore status for "$id".',
-            repair: 'Inspect history for "$id".',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'history',
+          rule: 'states.resume',
+          reason: 'No prior block event found to restore status for "$id".',
+          repair: 'Inspect history for "$id".',
+        ),
+      ]);
     }
 
     final actorError = checkActorRole(
@@ -2172,41 +2503,63 @@ class DandoriEngine {
       effectiveAssignee: graph.effectiveAssigneeOf(id),
     );
     if (actorError != null) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'person',
-            rule: 'states.actor',
-            reason: 'Unauthorized "${transition.action}": $actorError',
-            repair: 'Run "${transition.action}" as an authorized actor.',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'person',
+          rule: 'states.actor',
+          reason: 'Unauthorized "${transition.action}": $actorError',
+          repair: 'Run "${transition.action}" as an authorized actor.',
+        ),
+      ]);
     }
 
+    String? structuredInputOption;
     for (final fieldName in transition.requiredFields) {
       final spec = workflow.evidenceFields[fieldName];
       if (spec != null && spec.cliOption != null) {
         final supplied = cliOptions[spec.cliOption!];
         if (supplied == null || supplied.trim().isEmpty) {
-          return (
-            code: 2,
-            diagnostics: [
-              Diagnostic(
-                location: id,
-                field: spec.cliOption,
-                rule: 'cli.usage',
-                reason:
-                    '"${transition.action}" requires a nonblank --${spec.cliOption}.',
-                repair: 'Supply --${spec.cliOption} "<value>".',
-              ),
-            ],
-          );
+          return fail(2, [
+            Diagnostic(
+              location: id,
+              field: spec.cliOption,
+              rule: 'cli.usage',
+              reason:
+                  '"${transition.action}" requires a nonblank --${spec.cliOption}.',
+              repair: 'Supply --${spec.cliOption} "<value>".',
+            ),
+          ]);
+        }
+        if (spec.kind == EvidenceKind.structuredJson) {
+          structuredInputOption = spec.cliOption!;
         }
       }
     }
+
+    String? rawInput;
+    if (structuredInputOption != null) {
+      final readRes = await _readUtf8Text(
+        cliOptions[structuredInputOption]!,
+        readText,
+        location: transition.action,
+      );
+      if (readRes.error != null) {
+        return fail(1, [readRes.error!]);
+      }
+      rawInput = readRes.text!;
+    }
+
+    final allowedStructuredFields = <String>{
+      for (final fieldName in transition.requiredFields)
+        if (workflow.evidenceFields[fieldName]?.kind ==
+            EvidenceKind.structuredJson)
+          fieldName,
+    };
+
+    final eventFields = <String, Object?>{};
+    final sectionEdits = <String, String>{};
+    final extraResultData = <String, Object?>{};
 
     for (final checkName in transition.checks) {
       final registered = registry.lookup(checkName);
@@ -2221,12 +2574,78 @@ class DandoriEngine {
           ),
         );
         if (diag != null) {
-          return (code: 1, diagnostics: [diag]);
+          return fail(1, [diag]);
+        }
+      }
+      if (registered.prepare != null) {
+        final prepared = registered.prepare!(
+          TransitionPrepareContext(
+            graph: graph,
+            id: id,
+            transition: transition,
+            actor: actor,
+            cliOptions: cliOptions,
+            rawInput: rawInput,
+          ),
+        );
+        if (prepared.diagnostics.isNotEmpty) {
+          return fail(1, prepared.diagnostics);
+        }
+        for (final entry in prepared.eventFields.entries) {
+          final key = entry.key;
+          if (_engineEventBaseKeys.contains(key) ||
+              !allowedStructuredFields.contains(key) ||
+              eventFields.containsKey(key)) {
+            return fail(1, [
+              Diagnostic(
+                location: id,
+                field: key,
+                rule: 'workflow.prepare_event_field',
+                reason:
+                    'Check "$checkName" cannot write event field "$key" on "${transition.action}".',
+                repair: 'Allow prepare checks to populate only the transition\'s declared structuredJson evidence field.',
+              ),
+            ]);
+          }
+          eventFields[key] = entry.value;
+        }
+        for (final entry in prepared.sectionEdits.entries) {
+          final sectionName = entry.key;
+          if (!transition.writesSections.contains(sectionName) ||
+              kindSpec.lockedSections.contains(sectionName) ||
+              kindSpec.sectionByName(sectionName) == null) {
+            return fail(1, [
+              Diagnostic(
+                location: id,
+                field: sectionName,
+                rule: 'workflow.prepare_section_edit',
+                reason:
+                    'Check "$checkName" cannot edit section "$sectionName" on "${transition.action}".',
+                repair: 'Declare unlocked writable sections in transition.writesSections.',
+              ),
+            ]);
+          }
+          sectionEdits[sectionName] = entry.value;
+        }
+        final mergeError = _mergeExtraResultData(
+          target: extraResultData,
+          incoming: prepared.extraResultData,
+          id: id,
+          checkName: checkName,
+          action: transition.action,
+        );
+        if (mergeError != null) {
+          return fail(1, [mergeError]);
         }
       }
     }
 
-    return null;
+    return (
+      error: null,
+      eventFields: eventFields,
+      sectionEdits: sectionEdits,
+      extraResultData: extraResultData,
+    );
   }
 
   ({Item item, String targetStatus}) _buildTransitionCandidate({
@@ -2236,6 +2655,8 @@ class DandoriEngine {
     required ActorPair actor,
     required Map<String, String> cliOptions,
     required String timestamp,
+    Map<String, Object?> extraEventFields = const {},
+    Map<String, String> sectionEdits = const {},
   }) {
     final stored = graph.byId[id]!;
     final replay = graph.replays[id]!;
@@ -2273,6 +2694,10 @@ class DandoriEngine {
         case EvidenceKind.orderedSectionList:
         case EvidenceKind.editSectionTarget:
           break;
+        case EvidenceKind.structuredJson:
+          if (extraEventFields.containsKey(fieldName)) {
+            event[fieldName] = extraEventFields[fieldName];
+          }
       }
     }
 
@@ -2296,10 +2721,19 @@ class DandoriEngine {
     final events = (newFields['history'] as List).cast<Fields>();
     events.add(event);
 
+    final kindSpec = graph.kindOf(id);
+    final newSections = Map<String, String>.from(stored.item.sections);
+    for (final entry in sectionEdits.entries) {
+      if (transition.writesSections.contains(entry.key) &&
+          !kindSpec.lockedSections.contains(entry.key) &&
+          newSections.containsKey(entry.key)) {
+        newSections[entry.key] = entry.value;
+      }
+    }
     final Item candidate = (
       fields: newFields,
       title: stored.item.title,
-      sections: Map<String, String>.from(stored.item.sections),
+      sections: newSections,
     );
     return (item: candidate, targetStatus: targetStatus);
   }
@@ -2416,12 +2850,91 @@ class DandoriEngine {
     return (text: normalized, error: null);
   }
 
+  Future<Result> _runReadStep(
+    String command,
+    String stepName,
+    _ParsedArgs args,
+    Store store,
+  ) async {
+    if (args.positionals.length != 1 ||
+        args.options.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json')) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: command,
+            rule: 'cli.usage',
+            reason: '$command requires exactly one ID argument.',
+            repair: 'Run "dandori $command <ID>" optionally with "--json".',
+          ),
+        ],
+      );
+    }
+
+    final graph = await store.locked((snapshot) async {
+      return _analyzeSnapshot(snapshot);
+    });
+    final missingStore = _missingStoreDiagnostics(graph);
+    if (missingStore.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: missingStore);
+    }
+
+    final target = args.positionals.single;
+    final resolved = resolveGlobalId(graph, target, field: 'id');
+    if (!resolved.isOk) {
+      final directErrors = graph.diagnosticsFor(target);
+      if (directErrors.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: directErrors,
+        );
+      }
+      return _errorResult(
+        code: resolved.failure!.code,
+        json: args.json,
+        diagnostics: [resolved.failure!.diagnostic],
+      );
+    }
+
+    final id = resolved.id!;
+    final affecting = graph.diagnosticsAffecting(id);
+    if (affecting.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: affecting);
+    }
+
+    final step = registry.lookupReadStep(stepName);
+    final result = step.run(
+      ReadStepContext(
+        graph: graph,
+        id: id,
+        command: command,
+        stepName: stepName,
+      ),
+    );
+    if (result.diagnostics.isNotEmpty) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: result.diagnostics,
+      );
+    }
+    if (args.json) {
+      return _okJson(result.data!);
+    }
+    return (code: 0, out: result.plain!, err: '');
+  }
+
   ({ParsedBody? body, Diagnostic? error}) _tryParseBody(
     String kind,
-    String text,
-  ) {
+    String text, {
+    int? format,
+  }) {
     try {
-      return (body: codec.parseBody(kind, text), error: null);
+      return (body: codec.parseBody(kind, text, format: format), error: null);
     } on FormatException catch (error) {
       return (
         body: null,
@@ -2506,6 +3019,30 @@ class DandoriEngine {
     );
   }
 
+  Diagnostic? _mergeExtraResultData({
+    required Map<String, Object?> target,
+    required Map<String, Object?> incoming,
+    required String id,
+    required String checkName,
+    required String action,
+  }) {
+    for (final entry in incoming.entries) {
+      final key = entry.key;
+      if (_engineResultBaseKeys.contains(key) || target.containsKey(key)) {
+        return Diagnostic(
+          location: id,
+          field: key,
+          rule: 'workflow.result_field',
+          reason:
+              'Check "$checkName" cannot write reserved or duplicate result field "$key" on "$action".',
+          repair: 'Use a distinct result key outside the engine result fields (id, status, revision, preview, note).',
+        );
+      }
+      target[key] = entry.value;
+    }
+    return null;
+  }
+
   Result _writeSuccessResult({
     required bool json,
     required String id,
@@ -2513,6 +3050,8 @@ class DandoriEngine {
     required String revision,
     required bool preview,
     String? note,
+    Map<String, Object?> extraData = const {},
+    String? extraPlain,
   }) {
     if (json) {
       return _okJson({
@@ -2521,6 +3060,9 @@ class DandoriEngine {
         'revision': revision,
         if (preview) 'preview': true,
         if (note != null) 'note': note,
+        for (final entry in extraData.entries)
+          if (!_engineResultBaseKeys.contains(entry.key))
+            entry.key: entry.value,
       });
     }
     final buffer = StringBuffer();
@@ -2530,6 +3072,12 @@ class DandoriEngine {
     buffer.writeln('ID: $id');
     buffer.writeln('Status: $status');
     buffer.writeln('Revision: $revision');
+    if (extraPlain != null && extraPlain.isNotEmpty) {
+      buffer.write(extraPlain);
+      if (!extraPlain.endsWith('\n')) {
+        buffer.writeln();
+      }
+    }
     if (note != null) {
       buffer.writeln(note);
     }
