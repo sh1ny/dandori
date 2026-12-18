@@ -518,6 +518,66 @@ None.
     );
   });
 
+  test('workflow action colliding with a built-in command is rejected', () {
+    const shadowedWorkflow = Workflow(
+      formatVersion: 1,
+      summaryMaxScalarLength: 240,
+      summaryFieldName: 'summary',
+      fieldOrder: [
+        'format',
+        'id',
+        'kind',
+        'status',
+        'summary',
+        'owner',
+        'parent',
+        'depends',
+        'design',
+        'history',
+      ],
+      cliChannel: 'cli',
+      bootstrapChannel: 'bootstrap',
+      createAction: 'create',
+      editAction: 'edit',
+      editSectionField: 'section',
+      importAction: 'import',
+      lockExtraFields: ['title', 'summary', 'identity'],
+      identityLockFields: ['format', 'id', 'kind', 'owner'],
+      evidenceFields: {},
+      kinds: {
+        'plan': KindSpec(
+          name: 'plan',
+          prefix: 'p',
+          isRoot: true,
+          allowedChildren: {},
+          directoryName: null,
+          initialStatus: 'draft',
+          bootstrapInitialStatuses: {'draft'},
+          liveStatuses: {'draft'},
+          closedStatuses: {'done', 'dropped'},
+          doneStatus: 'done',
+          droppedStatus: 'dropped',
+          canHaveChildrenIn: {},
+          sections: [SectionSpec('Why', SectionShape.prose)],
+          hasOwner: true,
+          editRules: [],
+          transitions: {
+            'list': TransitionSpec(
+              action: 'list',
+              from: {'draft'},
+              to: 'done',
+              actor: ActorRole.author,
+            ),
+          },
+        ),
+      },
+    );
+    expect(
+      () => defaultCheckRegistry.validateWorkflow(shadowedWorkflow),
+      throwsFormatException,
+    );
+  });
+
   test('bootstrap event after a cli event is rejected during replay', () {
     final draft = plan(status: 'draft');
     history(draft).add({

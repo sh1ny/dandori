@@ -533,17 +533,18 @@ class DandoriEngine {
       'assignee',
     };
     const allowedMulti = {'design', 'depends'};
+    final createCmd = workflow.createAction;
     if (args.positionals.isNotEmpty ||
         args.options.keys.any((k) => !allowedOptions.contains(k)) ||
         args.multiOptions.keys.any((k) => !allowedMulti.contains(k))) {
       return _errorResult(
         code: 2,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'create',
+            location: createCmd,
             rule: 'cli.usage',
-            reason: 'Unsupported positional argument or option for create.',
+            reason: 'Unsupported positional argument or option for $createCmd.',
             repair: 'Use --kind, --summary, --text-file, --person, and optional link flags.',
           ),
         ],
@@ -562,13 +563,13 @@ class DandoriEngine {
       return _errorResult(
         code: 2,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'create',
+            location: createCmd,
             rule: 'cli.usage',
             reason:
-                'create requires --kind, --summary, --text-file, and --person.',
-            repair: 'Supply all required flags for create.',
+                '$createCmd requires --kind, --summary, --text-file, and --person.',
+            repair: 'Supply all required flags for $createCmd.',
           ),
         ],
       );
@@ -577,9 +578,9 @@ class DandoriEngine {
       return _errorResult(
         code: 2,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'create',
+            location: createCmd,
             field: 'person',
             rule: 'cli.usage',
             reason: '--person and optional --agent must be nonblank strings.',
@@ -596,7 +597,7 @@ class DandoriEngine {
         json: args.json,
         diagnostics: [
           Diagnostic(
-            location: 'create',
+            location: createCmd,
             field: 'kind',
             rule: 'cli.usage',
             reason: 'Unknown kind "$kindName".',
@@ -609,7 +610,7 @@ class DandoriEngine {
     final decodedText = await _readUtf8Text(
       textFile,
       readText,
-      location: workflow.createAction,
+      location: createCmd,
     );
     if (decodedText.error != null) {
       return _errorResult(
@@ -624,9 +625,9 @@ class DandoriEngine {
       return _errorResult(
         code: 1,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'create',
+            location: createCmd,
             field: 'text-file',
             rule: 'record.body',
             reason: 'Document body input must not be empty.',
@@ -721,9 +722,9 @@ class DandoriEngine {
         return _errorResult(
           code: 1,
           json: args.json,
-          diagnostics: const [
+          diagnostics: [
             Diagnostic(
-              location: 'create',
+              location: createCmd,
               field: 'assignee',
               rule: 'records.assignee',
               reason: 'Invalid or blank --assignee value.',

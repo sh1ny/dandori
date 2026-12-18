@@ -85,11 +85,38 @@ class CheckRegistry {
     return check;
   }
 
-  /// Verifies that every check name referenced by [workflow] is registered.
-  /// Throws a [FormatException] on the first unknown or misspelled check name.
+  /// Built-in CLI command names that workflow actions must not shadow.
+  static const Set<String> reservedCommands = {
+    'check',
+    'list',
+    'show',
+    'next',
+    'replace',
+  };
+
+  /// Verifies that every check name referenced by [workflow] is registered and
+  /// no workflow action name collides with a built-in CLI command.
+  /// Throws a [FormatException] on the first violation.
   void validateWorkflow(Workflow workflow) {
+    for (final actionName in [
+      workflow.createAction,
+      workflow.editAction,
+      workflow.importAction,
+    ]) {
+      if (reservedCommands.contains(actionName)) {
+        throw FormatException(
+          'Workflow action "$actionName" collides with a built-in CLI command.',
+        );
+      }
+    }
     for (final kind in workflow.kinds.values) {
       for (final transition in kind.transitions.values) {
+        if (reservedCommands.contains(transition.action)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'collides with a built-in CLI command.',
+          );
+        }
         for (final checkName in transition.checks) {
           if (!_checks.containsKey(checkName)) {
             throw FormatException(

@@ -211,6 +211,8 @@ class Workflow {
     required this.editSectionField,
     required this.importAction,
     required this.lockExtraFields,
+    this.titleLockKey = 'title',
+    this.identityLockKey = 'identity',
     required this.identityLockFields,
     required this.evidenceFields,
     required this.kinds,
@@ -227,6 +229,8 @@ class Workflow {
   final String editSectionField;
   final String importAction;
   final List<String> lockExtraFields;
+  final String titleLockKey;
+  final String identityLockKey;
   final List<String> identityLockFields;
   final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;

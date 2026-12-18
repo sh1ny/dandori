@@ -197,9 +197,9 @@ class MarkdownCodec implements DocumentCodec {
           section.name: sha256Hex(rawSections[section.name]!),
     };
     for (final extra in workflow.lockExtraFields) {
-      if (extra == 'title') {
+      if (extra == workflow.titleLockKey) {
         result[extra] = sha256Hex(item.title);
-      } else if (extra == 'identity') {
+      } else if (extra == workflow.identityLockKey) {
         result[extra] = sha256Hex(identityValues);
       } else {
         result[extra] = sha256Hex('${item.fields[extra]}');
@@ -833,18 +833,19 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
     throw FormatException('Invalid status "$status" for kind "$kindName".');
   }
 
-  final summary = fields['summary'];
+  final summaryField = workflow.summaryFieldName;
+  final summary = fields[summaryField];
   if (summary is! String ||
       summary.trim().isEmpty ||
       summary.contains('\n') ||
       summary.contains('\r')) {
-    throw const FormatException(
-      'Field "summary" must be a nonblank single-line string.',
+    throw FormatException(
+      'Field "$summaryField" must be a nonblank single-line string.',
     );
   }
   if (summary.runes.length > workflow.summaryMaxScalarLength) {
     throw FormatException(
-      'Field "summary" exceeds ${workflow.summaryMaxScalarLength} Unicode scalar values.',
+      'Field "$summaryField" exceeds ${workflow.summaryMaxScalarLength} Unicode scalar values.',
     );
   }
 

@@ -897,6 +897,13 @@ bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
   return designKeyPattern.hasMatch(key);
 }
 
+/// Checks whether [actor] satisfies [role].
+///
+/// During single-record decoding (such as `decodeMarkdown` on a work item),
+/// [planOwner] is null because the owning root record is not yet loaded;
+/// similarly [effectiveAssignee] is null when no explicit `assignee` field is
+/// set on the item. Those cross-record checks are intentionally deferred until
+/// graph validation replays the record with the resolved root owner.
 String? checkActorRole({
   required ActorRole role,
   required ActorPair actor,
