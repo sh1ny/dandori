@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../dandori.dart';
+import 'discovery.dart';
 import 'graph.dart';
 import 'integrity.dart';
 
@@ -78,6 +79,10 @@ class DandoriEngine {
       switch (parsed.command) {
         case 'check':
           return await _runCheck(parsed, store);
+        case 'list':
+          return await _runList(parsed, store);
+        case 'show':
+          return await _runShow(parsed, store);
         default:
           return _errorResult(
             code: 2,
@@ -147,6 +152,210 @@ class DandoriEngine {
         '${entry.key}: ${entry.value}',
     ].join(', ');
     return (code: 0, out: 'OK ($summary)\n', err: '');
+  }
+
+  Future<Result> _runList(_ParsedArgs args, Store store) async {
+    const allowedOptions = {'kind', 'status', 'plan', 'match'};
+    if (args.positionals.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json') ||
+        args.options.keys.any((k) => !allowedOptions.contains(k))) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'list',
+            rule: 'cli.usage',
+            reason: 'list accepts only --kind, --status, --plan, --match, and --json.',
+            repair: 'Remove unsupported arguments from list.',
+          ),
+        ],
+      );
+    }
+
+    final kind = args.options['kind'];
+    if (kind != null && !workflow.kinds.containsKey(kind)) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: 'list',
+            field: 'kind',
+            rule: 'cli.usage',
+            reason: 'Unknown kind "$kind".',
+            repair: 'Use one of: ${workflow.kinds.keys.join(', ')}.',
+          ),
+        ],
+      );
+    }
+
+    final status = args.options['status'];
+    if (status != null && !workflow.allStatuses.contains(status)) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: 'list',
+            field: 'status',
+            rule: 'cli.usage',
+            reason: 'Unknown status "$status".',
+            repair: 'Use one of: ${workflow.allStatuses.join(', ')}.',
+          ),
+        ],
+      );
+    }
+
+    final rawMatch = args.options['match'];
+    List<String>? matchWords;
+    if (rawMatch != null) {
+      matchWords = extractMatchWords(rawMatch);
+      if (matchWords.isEmpty) {
+        return _errorResult(
+          code: 2,
+          json: args.json,
+          diagnostics: const [
+            Diagnostic(
+              location: 'list',
+              field: 'match',
+              rule: 'discovery.match_words',
+              reason: 'The --match query must contain at least one letter or digit word.',
+              repair: 'Provide one or more words to match against titles and summaries.',
+            ),
+          ],
+        );
+      }
+    }
+
+    final graph = await store.locked((snapshot) async {
+      return analyzeGraph(snapshot.list(), codec);
+    });
+    if (!graph.isValid) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: graph.diagnostics,
+      );
+    }
+
+    String? resolvedPlanId;
+    final rawPlan = args.options['plan'];
+    if (rawPlan != null) {
+      final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
+      if (!resolved.isOk) {
+        return _errorResult(
+          code: resolved.failure!.code,
+          json: args.json,
+          diagnostics: [resolved.failure!.diagnostic],
+        );
+      }
+      final candidate = resolved.id!;
+      if (!graph.kindOf(candidate).isRoot) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: candidate,
+              field: 'plan',
+              rule: 'discovery.not_a_plan',
+              reason: 'Item "$candidate" is not a plan.',
+              repair: 'Pass a plan ID or unique plan prefix to --plan.',
+            ),
+          ],
+        );
+      }
+      resolvedPlanId = candidate;
+    }
+
+    final items = filterTreeItems(
+      graph,
+      planId: resolvedPlanId,
+      kind: kind,
+      status: status,
+      matchWords: matchWords,
+    );
+
+    if (args.json) {
+      return _okJson({'items': items});
+    }
+    return (code: 0, out: renderListPlain(items), err: '');
+  }
+
+  Future<Result> _runShow(_ParsedArgs args, Store store) async {
+    if (args.positionals.length != 1 ||
+        args.options.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json')) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'show',
+            rule: 'cli.usage',
+            reason: 'show requires exactly one ID or PLAN_ID#key argument.',
+            repair: 'Run "dandori show <ID>" or "dandori show <PLAN_ID#key>".',
+          ),
+        ],
+      );
+    }
+
+    final graph = await store.locked((snapshot) async {
+      return analyzeGraph(snapshot.list(), codec);
+    });
+    if (!graph.isValid) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: graph.diagnostics,
+      );
+    }
+
+    final target = args.positionals.single;
+    if (target.contains('#')) {
+      final resolved = resolveDesignAddress(graph, target, field: 'id');
+      if (!resolved.isOk) {
+        return _errorResult(
+          code: resolved.failure!.code,
+          json: args.json,
+          diagnostics: [resolved.failure!.diagnostic],
+        );
+      }
+      final blockText =
+          '${resolved.block!.heading}\n\n${resolved.block!.body}\n';
+      if (args.json) {
+        return _okJson({
+          'id': resolved.address!,
+          'revision': resolved.stored!.revision,
+          'text': blockText,
+          'context': null,
+          'next': null,
+        });
+      }
+      return (
+        code: 0,
+        out: 'Address: ${resolved.address!}\n\n$blockText',
+        err: '',
+      );
+    }
+
+    final resolved = resolveGlobalId(graph, target, field: 'id');
+    if (!resolved.isOk) {
+      return _errorResult(
+        code: resolved.failure!.code,
+        json: args.json,
+        diagnostics: [resolved.failure!.diagnostic],
+      );
+    }
+
+    final payload = buildItemPayload(graph, resolved.id!);
+    if (args.json) {
+      return _okJson(payload);
+    }
+    return (code: 0, out: renderItemPlain(payload, graph), err: '');
   }
 
   Result _okJson(Map<String, Object?> data) => (
