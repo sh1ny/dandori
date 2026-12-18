@@ -10,6 +10,35 @@ import 'store.dart';
 import 'types.dart';
 import 'workflow.dart';
 
+/// Storage-level failure mapped to exit code 3 by the engine.
+///
+/// Single-value CLI options accepted by [DandoriEngine].
+const Set<String> engineSingleValueOptions = {
+  'kind',
+  'status',
+  'plan',
+  'match',
+  'person',
+  'agent',
+  'revision',
+  'section',
+  'summary',
+  'text-file',
+  'parent',
+  'assignee',
+};
+
+/// Repeatable CLI options accepted by [DandoriEngine].
+const Set<String> engineMultiValueOptions = {'design', 'depends'};
+
+/// All CLI option names that consume a following argument value for [workflow].
+Set<String> engineValueOptions(Workflow workflow) => {
+  ...engineSingleValueOptions,
+  ...engineMultiValueOptions,
+  for (final spec in workflow.evidenceFields.values)
+    if (spec.cliOption != null) spec.cliOption!,
+};
+
 class _ParsedArgs {
   const _ParsedArgs({
     required this.command,
@@ -2544,22 +2573,11 @@ class DandoriEngine {
 
     const booleanFlags = {'json', 'dry-run'};
     final singleValueOptions = <String>{
-      'kind',
-      'status',
-      'plan',
-      'match',
-      'person',
-      'agent',
-      'revision',
-      'section',
-      'summary',
-      'text-file',
-      'parent',
-      'assignee',
+      ...engineSingleValueOptions,
       for (final spec in workflow.evidenceFields.values)
         if (spec.cliOption != null) spec.cliOption!,
     };
-    const multiValueOptions = {'design', 'depends'};
+    const multiValueOptions = engineMultiValueOptions;
 
     String? command;
     final positionals = <String>[];

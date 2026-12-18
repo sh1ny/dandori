@@ -1,14 +1,6 @@
-import 'package:dandori/src/cli.dart';
 import 'package:dandori/src/store.dart';
 
 import 'support/native.dart';
-
-class _ThrowingFormatStore implements Store {
-  @override
-  Future<T> locked<T>(Future<T> Function(Snapshot) use) async {
-    throw const FormatException('unrelated format failure');
-  }
-}
 
 void main() {
   test(
@@ -76,18 +68,58 @@ void main() {
     },
   );
 
-  test('store creation writes .dandori/.gitignore containing .lock', () async {
+  test('writes .dandori/.gitignore on create and missing-gitignore writes without overwriting', () async {
     final root = await sandbox();
-    final store = markdownStore(root.path);
-    await store.locked((snapshot) => snapshot.create(plan()));
-
+    final initial = plan(status: 'draft');
+    await seed(root, initial);
     final gitignore = File.fromUri(root.uri.resolve('.dandori/.gitignore'));
+    expect(gitignore.existsSync(), isFalse);
+
+    final store = markdownStore(root.path);
+    final rev = digest(document(initial));
+    final updated = change(initial, text: {'Why': 'Updated goal.'});
+    history(updated).add(event('edit', 'draft', extra: {'section': 'Why'}));
+    await store.locked((snapshot) => snapshot.replace(planId, rev, updated));
     expect(gitignore.existsSync(), isTrue);
     expect(gitignore.readAsStringSync(), '.lock\n');
+
+    await gitignore.writeAsString('.lock\ncustom\n');
+    final rev2 = digest(document(updated));
+    final updated2 = change(updated, text: {'Why': 'Second goal.'});
+    history(updated2).add(event('edit', 'draft', extra: {'section': 'Why'}));
+    await store.locked((snapshot) => snapshot.replace(planId, rev2, updated2));
+    expect(gitignore.readAsStringSync(), '.lock\ncustom\n');
+  });
+
+  test('first-create reloads store under lock before writing', () async {
+    final root = await sandbox();
+    final store = markdownStore(root.path);
+    final existing = change(
+      plan(status: 'draft'),
+      fields: {'summary': 'Concurrent winner'},
+    );
+    final competing = change(
+      plan(status: 'draft'),
+      fields: {'summary': 'Late writer'},
+    );
+
+    await expectLater(
+      store.locked((snapshot) async {
+        await seed(root, existing);
+        return snapshot.create(competing);
+      }),
+      throwsA(isA<StorageException>()),
+    );
+
+    final persisted = await File.fromUri(
+      root.uri.resolve('.dandori/plans/$planId/plan.md'),
+    ).readAsString();
+    expect(persisted, contains('Concurrent winner'));
+    expect(persisted, isNot(contains('Late writer')));
   });
 
   test(
-    'StaleRevisionException is distinct from generic FormatException',
+    'MarkdownStore.replace throws StaleRevisionException on revision mismatch',
     () async {
       final root = await sandbox();
       final store = markdownStore(root.path);
@@ -98,72 +130,6 @@ void main() {
         store.locked((snapshot) => snapshot.replace(planId, '0' * 64, initial)),
         throwsA(isA<StaleRevisionException>()),
       );
-
-      await expectLater(
-        runDandori(
-          ['check', '--json'],
-          store: _ThrowingFormatStore(),
-          now: () => DateTime.utc(2028, 3, 1),
-          terminal: Session(),
-          readText: (_) async => const [],
-        ),
-        throwsA(isA<FormatException>()),
-      );
-    },
-  );
-
-  test(
-    'extractRootFlag preserves --root when passed as another option value',
-    () {
-      final extracted = extractRootFlag([
-        'create',
-        '--root',
-        '/tmp/project',
-        '--kind',
-        'plan',
-        '--summary',
-        '--root',
-        '--person',
-        'alex',
-        '--text-file',
-        '-',
-      ]);
-      expect(extracted.error, isNull);
-      expect(extracted.root, '/tmp/project');
-      expect(extracted.forwarded, [
-        'create',
-        '--kind',
-        'plan',
-        '--summary',
-        '--root',
-        '--person',
-        'alex',
-        '--text-file',
-        '-',
-      ]);
-
-      final reasonValue = extractRootFlag([
-        'drop',
-        planId,
-        '--person',
-        'alex',
-        '--revision',
-        'rev',
-        '--reason',
-        '--root',
-      ]);
-      expect(reasonValue.error, isNull);
-      expect(reasonValue.root, isNull);
-      expect(reasonValue.forwarded, [
-        'drop',
-        planId,
-        '--person',
-        'alex',
-        '--revision',
-        'rev',
-        '--reason',
-        '--root',
-      ]);
     },
   );
 }

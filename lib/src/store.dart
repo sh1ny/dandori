@@ -115,17 +115,26 @@ class MarkdownStore implements Store {
       if (!dandoriDir.existsSync()) {
         dandoriDir.createSync(recursive: true);
       }
-      final gitignore = File(_join(dandoriDir.path, '.gitignore'));
-      if (FileSystemEntity.typeSync(gitignore.path, followLinks: false) ==
-          FileSystemEntityType.notFound) {
-        gitignore.writeAsStringSync('.lock\n', flush: true);
-      }
     } on FileSystemException catch (error) {
       throw StorageException(
         'Unable to initialize store directory "${dandoriDir.path}": ${error.message}',
       );
     }
     return _acquireLock(rootDir, dandoriDir, lockHandle);
+  }
+
+  static void _ensureStoreGitignore(Directory dandoriDir) {
+    final gitignore = File(_join(dandoriDir.path, '.gitignore'));
+    if (FileSystemEntity.typeSync(gitignore.path, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      try {
+        gitignore.writeAsStringSync('.lock\n', flush: true);
+      } on FileSystemException catch (error) {
+        throw StorageException(
+          'Unable to write "${gitignore.path}": ${error.message}',
+        );
+      }
+    }
   }
 
   ({Directory rootDir, Directory dandoriDir}) _acquireLock(
@@ -240,6 +249,7 @@ class _LockHandle {
 class _MarkdownSnapshot implements DiagnosticSnapshot {
   _MarkdownSnapshot({
     required this.storeRoot,
+    required Directory? dandoriDir,
     required Directory? plansDir,
     required this.codec,
     required this.rows,
@@ -247,12 +257,14 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     required this.storeDiagnostics,
     required bool storeExists,
     this.ensureLockedStore,
-  }) : _plansDir = plansDir,
+  }) : _dandoriDir = dandoriDir,
+       _plansDir = plansDir,
        _storeExists = storeExists;
 
   @override
   final String storeRoot;
 
+  Directory? _dandoriDir;
   Directory? _plansDir;
   bool _storeExists;
   final ({Directory rootDir, Directory dandoriDir}) Function()?
@@ -278,11 +290,12 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     ensureLockedStore,
   }) => _MarkdownSnapshot(
     storeRoot: rootPath,
+    dandoriDir: null,
     plansDir: null,
     codec: codec,
     rows: <Stored>[],
     pathsById: <String, String>{},
-    storeDiagnostics: const <Diagnostic>[],
+    storeDiagnostics: <Diagnostic>[],
     storeExists: false,
     ensureLockedStore: ensureLockedStore,
   );
@@ -323,6 +336,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       );
       return _MarkdownSnapshot(
         storeRoot: rootDir.path,
+        dandoriDir: dandoriDir,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
@@ -334,6 +348,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     if (plansType == FileSystemEntityType.notFound) {
       return _MarkdownSnapshot(
         storeRoot: rootDir.path,
+        dandoriDir: dandoriDir,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
@@ -353,6 +368,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       );
       return _MarkdownSnapshot(
         storeRoot: rootDir.path,
+        dandoriDir: dandoriDir,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
@@ -596,6 +612,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
 
     return _MarkdownSnapshot(
       storeRoot: rootDir.path,
+      dandoriDir: dandoriDir,
       plansDir: plansDir,
       codec: codec,
       rows: rows,
@@ -738,10 +755,35 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
   @override
   Future<Stored> create(Item item) async {
     if (!_storeExists) {
+      // Acquire the exclusive lock before writing, then reload any records
+      // created by a concurrent first-create writer and re-validate.
       final initialized = ensureLockedStore!();
+      _dandoriDir = initialized.dandoriDir;
       _plansDir = Directory(_join(initialized.dandoriDir.path, 'plans'));
+      final fresh = _MarkdownSnapshot.load(
+        rootDir: initialized.rootDir,
+        dandoriDir: initialized.dandoriDir,
+        codec: codec,
+      );
+      rows
+        ..clear()
+        ..addAll(fresh.rows);
+      pathsById
+        ..clear()
+        ..addAll(fresh.pathsById);
+      storeDiagnostics
+        ..clear()
+        ..addAll(fresh.storeDiagnostics);
       _storeExists = true;
+      if (storeDiagnostics.isNotEmpty) {
+        throw StorageException(
+          'Store became invalid before first create completed: ${storeDiagnostics.first.reason}',
+          location: storeDiagnostics.first.location,
+        );
+      }
     }
+
+    MarkdownStore._ensureStoreGitignore(_dandoriDir!);
 
     final id = item.fields['id'] as String;
     final kindName = item.fields['kind'] as String;
@@ -801,6 +843,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
 
     final encoded = codec.encode(item);
     final newRevision = codec.sha256Hex(encoded);
+    MarkdownStore._ensureStoreGitignore(_dandoriDir!);
     _writeAtomically(targetPath, utf8.encode(encoded), location: id);
 
     final stored = (
