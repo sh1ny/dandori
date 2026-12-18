@@ -2,7 +2,7 @@
 format: 1
 id: "p-df2e940137f2e6eb769d669433a77e72"
 kind: "plan"
-status: "draft"
+status: "passed"
 summary: "Limit repeat reviews to changes and earlier findings. Check what can block a plan, judge failures against its stated risks and show advice to the owner before acceptance."
 owner: "sh1ny"
 parent: null
@@ -14,7 +14,11 @@ history:
   - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Design"}
   - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Acceptance"}
   - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Notes"}
-seal: {"metadata":"7a286bc32fc09bf3560411af5dddbe23f4cb00e28c52b80ae8e8a7abf56af391","structure":"bda58046d9a4d8bdb8fc91d24ab93b349add71a3354dd8ed58e4d5d15e5b9f99","Why":"82197a6329e3cfb24611386011e8cc0859e277491025a265138c2dbb4a440db4","What":"8dd33505a87ff21596c24b5e2238988799c33cca4ab41c92bc5a13ade45f4fd5","Plan":"0b5bf48424f17baf34ce4442233c19595f2a0c0b744090d45604bae252005149","Design":"a240614ae89ed92f3e53a48cf19c43df40e40c49bc469e6f319398e2c7bd9a77","Acceptance":"18acff2931c6a2c7267ee210ea0752c7fe7b6d180cd739bee57160970f06929d","Open questions":"5da7ed7e0f73309c91f1dfc9f384d6f194a41e0d4ed8da1c0a33ef256060129f","Notes":"08f48d159ea879f34a50b9cd3d2d44c78e2143a342cf68e8c0438cda8c08e830"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:45:04Z","section":"Notes"}
+  - {"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:45:04Z"}
+  - {"action":"pass","to":"passed","person":"sh1ny","agent":"Opus 5.5","channel":"bootstrap","at":"2026-12-18T15:45:04Z","review":"Orca round 2, commit e3e0ff222a6b26f35439ab14d5e97561b37277e8, pass relayed in dispatch ctx_2a4dadfbf00d","locks":{"Why":"82197a6329e3cfb24611386011e8cc0859e277491025a265138c2dbb4a440db4","What":"8dd33505a87ff21596c24b5e2238988799c33cca4ab41c92bc5a13ade45f4fd5","Plan":"0b5bf48424f17baf34ce4442233c19595f2a0c0b744090d45604bae252005149","Design":"a240614ae89ed92f3e53a48cf19c43df40e40c49bc469e6f319398e2c7bd9a77","Acceptance":"18acff2931c6a2c7267ee210ea0752c7fe7b6d180cd739bee57160970f06929d","Open questions":"5da7ed7e0f73309c91f1dfc9f384d6f194a41e0d4ed8da1c0a33ef256060129f","title":"3a0d1ee50c9f834181b6eb112866a67d9ad1eaf4a5d061c4388290627153de7a","summary":"63dd0db2955517a44b10bb67e47527ae29c8df34f628eab43ff5201408a0dc59","identity":"1bcb68c03008b1c8074a65a2a2345a4ad8de3bb5b29e9aec5d9ebae482d8d82d"}}
+locks: {"Why":"82197a6329e3cfb24611386011e8cc0859e277491025a265138c2dbb4a440db4","What":"8dd33505a87ff21596c24b5e2238988799c33cca4ab41c92bc5a13ade45f4fd5","Plan":"0b5bf48424f17baf34ce4442233c19595f2a0c0b744090d45604bae252005149","Design":"a240614ae89ed92f3e53a48cf19c43df40e40c49bc469e6f319398e2c7bd9a77","Acceptance":"18acff2931c6a2c7267ee210ea0752c7fe7b6d180cd739bee57160970f06929d","Open questions":"5da7ed7e0f73309c91f1dfc9f384d6f194a41e0d4ed8da1c0a33ef256060129f","title":"3a0d1ee50c9f834181b6eb112866a67d9ad1eaf4a5d061c4388290627153de7a","summary":"63dd0db2955517a44b10bb67e47527ae29c8df34f628eab43ff5201408a0dc59","identity":"1bcb68c03008b1c8074a65a2a2345a4ad8de3bb5b29e9aec5d9ebae482d8d82d"}
+seal: {"metadata":"7cb1541994a8d048be12bebabd19643175c8df5d0e2aa6d5d0789618388d300c","structure":"bda58046d9a4d8bdb8fc91d24ab93b349add71a3354dd8ed58e4d5d15e5b9f99","Why":"82197a6329e3cfb24611386011e8cc0859e277491025a265138c2dbb4a440db4","What":"8dd33505a87ff21596c24b5e2238988799c33cca4ab41c92bc5a13ade45f4fd5","Plan":"0b5bf48424f17baf34ce4442233c19595f2a0c0b744090d45604bae252005149","Design":"a240614ae89ed92f3e53a48cf19c43df40e40c49bc469e6f319398e2c7bd9a77","Acceptance":"18acff2931c6a2c7267ee210ea0752c7fe7b6d180cd739bee57160970f06929d","Open questions":"5da7ed7e0f73309c91f1dfc9f384d6f194a41e0d4ed8da1c0a33ef256060129f","Notes":"2e83469e7287d3cea510490d115e0c3c52a7d5c9d843bd73229629c010f8d9e2"}
 ---
 # Which findings can send a plan back to draft?
 
@@ -148,3 +152,7 @@ Run `mise run test` locally with one file, name filter or tag. Run `mise run tes
 ## Notes
 
 The owner chose these four changes on 18 December 2026 and moved them to a second plan in item 531 because the first plan was already accepted. The owner also placed review policy in the optional default workflow and set the severity threshold for blockers. The version boundary, comparison algorithm and command details here are proposals for review.
+
+Opus 5.5 raised two implementation details in round 2. Check for an exported implementation of `DocumentCodec` before starting. The gate names `MarkdownCodec`, so the first CLI must export it from `lib/dandori.dart`.
+
+Under the default workflow, `review ID` on a format 1 plan refuses with exit 1. The command exists, but that plan has no structured review record. Exit 2 applies when the workflow has no `review` command.
