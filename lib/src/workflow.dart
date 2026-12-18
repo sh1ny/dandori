@@ -138,6 +138,7 @@ class KindSpec {
     required this.editRules,
     required this.transitions,
     this.readStepStatuses = const {},
+    this.adviceSection,
     this.versions = const {},
     this.createFormat,
   });
@@ -170,6 +171,7 @@ class KindSpec {
   final List<EditRule> editRules;
   final Map<String, TransitionSpec> transitions;
   final Map<String, Set<String>> readStepStatuses;
+  final String? adviceSection;
   final Map<int, KindSpec> versions;
   final int? createFormat;
 
@@ -389,6 +391,7 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
   readStepStatuses: {
     'reviewPacket': {'review'},
   },
+  adviceSection: 'Notes',
   editRules: [
     EditRule(
       statuses: {'draft'},
@@ -458,6 +461,7 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
         'locksMatchLatestPass',
         'immediatelyAfterPass',
         'terminalConfirm',
+        'reviewAdvice',
       ],
     ),
     'finish': TransitionSpec(

@@ -591,6 +591,9 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       replay: replayReviewVerdict,
       prepare: prepareReviewVerdict,
     ),
+    'reviewAdvice': RegisteredCheck(
+      augmentPrompt: augmentAcceptWithReviewAdvice,
+    ),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(

@@ -2,6 +2,8 @@
 /// report validation, replay, and advice handling.
 library;
 
+import 'dart:convert';
+
 import 'checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
@@ -77,6 +79,21 @@ String escapeControlChars(String value) {
     } else if (code == 0x09) {
       buffer.write(r'\t');
     } else if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
+      buffer.write(r'\u');
+      buffer.write(code.toRadixString(16).padLeft(4, '0'));
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return buffer.toString();
+}
+
+/// Escapes DEL and C1 control characters inside already-encoded JSON text so
+/// no raw control character can reach Notes or terminal output.
+String escapeControlCharsInJson(String jsonText) {
+  final buffer = StringBuffer();
+  for (final code in jsonText.codeUnits) {
+    if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
       buffer.write(r'\u');
       buffer.write(code.toRadixString(16).padLeft(4, '0'));
     } else {
@@ -193,6 +210,18 @@ class ReviewFindingRecord {
     'at': Map<String, Object?>.from(at),
     'disposition': disposition,
     'decisions': [for (final d in decisions) Map<String, Object?>.from(d)],
+  };
+
+  Map<String, Object?> toAdviceJson() => {
+    'id': id,
+    'round': round,
+    'at': Map<String, Object?>.from(at),
+    'class': findingClass,
+    'severity': severity,
+    'likelihood': likelihood,
+    'trigger': trigger,
+    'effect': effect,
+    if (adviceReason != null) 'reason': adviceReason,
   };
 }
 
@@ -652,6 +681,7 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
           .copy();
   final snapshot = buildReviewSnapshot(stored.item, ctx.graph.codec);
 
+  final newAdvice = <ReviewFindingRecord>[];
   final evaluated = _evaluateReport(
     reportObj: decoded,
     isReplay: false,
@@ -665,6 +695,7 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
     kindSpec: kindSpec,
     transition: ctx.transition,
     fieldLabel: 'report',
+    newAdviceOut: newAdvice,
   );
   if (evaluated.diagnostic != null) {
     return (
@@ -685,11 +716,63 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
     'snapshot': snapshot,
   };
 
+  final sectionEdits = <String, String>{};
+  final adviceSection = kindSpec.adviceSection;
+  if (adviceSection != null && newAdvice.isNotEmpty) {
+    final currentNotes = stored.item.sections[adviceSection];
+    if (currentNotes != null) {
+      final lines = <String>[
+        for (final entry in newAdvice)
+          '  - ${entry.id} ${escapeControlCharsInJson(jsonEncode(entry.toAdviceJson()))}',
+      ];
+      sectionEdits[adviceSection] = currentNotes == 'None.'
+          ? lines.join('\n')
+          : '$currentNotes\n${lines.join('\n')}';
+    }
+  }
+
   return (
     eventFields: {'report': storedReport},
-    sectionEdits: const {},
+    sectionEdits: sectionEdits,
     extraResultData: const {},
     diagnostics: const [],
+  );
+}
+
+/// Prompt-augment hook `reviewAdvice`: derives all advice from review history
+/// (never editable Notes), formats escaped scenarios for confirmation on
+/// stderr, and attaches `advice` to preview and acceptance JSON output.
+PromptAugmentResult augmentAcceptWithReviewAdvice(PromptAugmentContext ctx) {
+  final replay = ctx.graph.replays[ctx.id];
+  final prior =
+      (replay?.state[reviewStateKey] as ReviewHistoryState?) ??
+      ReviewHistoryState();
+  final adviceRecords = prior.sortedAdvice();
+  final adviceJson = [for (final f in adviceRecords) f.toAdviceJson()];
+
+  final buffer = StringBuffer();
+  if (adviceRecords.isEmpty) {
+    buffer.writeln('Advice: none');
+  } else {
+    buffer.writeln('Advice:');
+    for (final f in adviceRecords) {
+      final at = f.at;
+      buffer.writeln(
+        '- ${f.id} (round ${f.round}, ${f.severity} ${f.findingClass}, '
+        '${at['side']} ${at['unit']}:${at['line']})',
+      );
+      buffer.writeln('  likelihood: ${escapeControlChars(f.likelihood)}');
+      buffer.writeln('  trigger: ${escapeControlChars(f.trigger)}');
+      buffer.writeln('  effect: ${escapeControlChars(f.effect)}');
+      if (f.adviceReason != null) {
+        buffer.writeln('  reason: ${escapeControlChars(f.adviceReason!)}');
+      }
+    }
+  }
+
+  return (
+    promptSection: buffer.toString(),
+    extraResultData: {'advice': adviceJson},
   );
 }
 
@@ -797,6 +880,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
   required KindSpec kindSpec,
   required TransitionSpec transition,
   required String fieldLabel,
+  List<ReviewFindingRecord>? newAdviceOut,
 }) {
   Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
     location: id,
@@ -998,6 +1082,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     );
   }
 
+  final newAdvice = <ReviewFindingRecord>[];
   for (final decision in parsedDecisions) {
     final existing = priorState.findingsById[decision.id]!;
     existing.decisions.add({
@@ -1008,6 +1093,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     existing.disposition = decision.result;
     if (decision.result == 'advice') {
       existing.adviceReason = decision.reason;
+      newAdvice.add(existing);
     }
   }
 
@@ -1161,7 +1247,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
             ? _blockingSeverities.contains(severity)
             : severity == 'critical');
 
-    priorState.findingsById[findingId] = ReviewFindingRecord(
+    final record = ReviewFindingRecord(
       id: findingId,
       round: expectedRound,
       position: i + 1,
@@ -1173,6 +1259,10 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
       at: {'side': side, 'unit': unit, 'line': line},
       disposition: blocks ? 'open' : 'advice',
     );
+    priorState.findingsById[findingId] = record;
+    if (!blocks) {
+      newAdvice.add(record);
+    }
   }
 
   // Check whether blocking open questions exist in this round's snapshot.
@@ -1215,6 +1305,8 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     );
   }
 
+  newAdvice.sort(_compareFindings);
+  newAdviceOut?.addAll(newAdvice);
   priorState.completedRounds = expectedRound;
   priorState.lastSnapshot = snapshot;
   return (diagnostic: null);
