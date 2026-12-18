@@ -2,6 +2,7 @@
 library;
 
 import 'src/codec.dart';
+import 'src/engine.dart';
 import 'src/integrity.dart';
 import 'src/workflow.dart';
 
@@ -33,6 +34,7 @@ const DocumentCodec _defaultCodec = MarkdownCodec(
   workflow: defaultWorkflow,
   validateRecord: assertRecordIntegrity,
 );
+const DandoriEngine _defaultEngine = DandoriEngine(codec: _defaultCodec);
 
 /// Bodies exclude their heading and separator lines. Invalid input throws
 /// FormatException. Only otherwise valid draft body edits may be recovered.
@@ -50,4 +52,10 @@ Future<Result> runDandori(
   required DateTime Function() now,
   required Terminal terminal,
   required Future<List<int>> Function(String path) readText,
-}) => throw UnimplementedError();
+}) => _defaultEngine.run(
+  arguments,
+  store: store,
+  now: now,
+  terminal: terminal,
+  readText: readText,
+);
