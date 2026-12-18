@@ -668,6 +668,7 @@ const Workflow defaultWorkflow = Workflow(
         ),
       },
       versions: {2: _defaultPlanFormat2},
+      createFormat: 2,
     ),
     'epic': KindSpec(
       name: 'epic',
