@@ -4,37 +4,18 @@ library;
 import 'src/codec.dart';
 import 'src/engine.dart';
 import 'src/integrity.dart';
+import 'src/types.dart';
 import 'src/workflow.dart';
 
 export 'src/codec.dart' show DocumentCodec, MarkdownCodec;
+export 'src/types.dart';
 export 'src/workflow.dart' show Workflow, defaultWorkflow;
-
-typedef Fields = Map<String, Object?>;
-typedef Item = ({Fields fields, String title, Map<String, String> sections});
-typedef Stored = ({Item item, String revision, List<String> changed});
-typedef Result = ({int code, String out, String err});
-
-abstract interface class Terminal {
-  bool get interactive;
-  Future<String?> confirm(String prompt);
-}
-
-abstract interface class Store {
-  Future<T> locked<T>(Future<T> Function(Snapshot) use);
-}
-
-abstract interface class Snapshot {
-  Iterable<Stored> list();
-  Stored? get(String id);
-  Future<Stored> create(Item item);
-  Future<Stored> replace(String id, String expectedRevision, Item item);
-}
 
 const DocumentCodec _defaultCodec = MarkdownCodec(
   workflow: defaultWorkflow,
   validateRecord: assertRecordIntegrity,
 );
-const DandoriEngine _defaultEngine = DandoriEngine(codec: _defaultCodec);
+final DandoriEngine _defaultEngine = DandoriEngine(codec: _defaultCodec);
 
 /// Bodies exclude their heading and separator lines. Invalid input throws
 /// FormatException. Only otherwise valid draft body edits may be recovered.

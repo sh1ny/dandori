@@ -2,8 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import '../dandori.dart';
 import 'json_strict.dart';
+import 'types.dart';
 import 'workflow.dart';
 
 final RegExp designKeyPattern = RegExp(r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$');
@@ -188,20 +188,24 @@ class MarkdownCodec implements DocumentCodec {
     final kindSpec = workflow.kinds[kindName]!;
     final rawSections = _renderRawSections(kindSpec, item.sections);
     final identityValues = [
-      item.fields['format'],
-      item.fields['id'],
-      item.fields['kind'],
-      item.fields['owner'],
-    ].map((v) => '$v').join('\n');
+      for (final key in workflow.identityLockFields) '${item.fields[key]}',
+    ].join('\n');
 
-    return <String, String>{
+    final result = <String, String>{
       for (final section in kindSpec.sections)
         if (kindSpec.lockedSections.contains(section.name))
           section.name: sha256Hex(rawSections[section.name]!),
-      'title': sha256Hex(item.title),
-      'summary': sha256Hex(item.fields['summary'] as String),
-      'identity': sha256Hex(identityValues),
     };
+    for (final extra in workflow.lockExtraFields) {
+      if (extra == 'title') {
+        result[extra] = sha256Hex(item.title);
+      } else if (extra == 'identity') {
+        result[extra] = sha256Hex(identityValues);
+      } else {
+        result[extra] = sha256Hex('${item.fields[extra]}');
+      }
+    }
+    return result;
   }
 
   @override

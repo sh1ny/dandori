@@ -1,7 +1,9 @@
-import '../dandori.dart';
+import 'checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'types.dart';
+import 'workflow.dart';
 
 final RegExp _idPrefixPattern = RegExp(r'^(?:([a-z])-)?([0-9a-f]{8,32})$');
 final RegExp _wordSplitPattern = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
@@ -197,7 +199,7 @@ DesignAddressResolution resolveDesignAddress(
           rule: 'discovery.not_a_plan',
           reason:
               'Item "$fullPlanId" (${kindSpec.name}) does not define design blocks.',
-          repair: 'Reference a plan ID that defines a Design section.',
+          repair: 'Reference a root item ID that defines a Design section.',
         ),
       ),
     );
@@ -213,9 +215,9 @@ DesignAddressResolution resolveDesignAddress(
           location: '$fullPlanId#$key',
           field: field,
           rule: 'discovery.missing_design_block',
-          reason: 'Design block "$key" was not found in plan "$fullPlanId".',
+          reason: 'Design block "$key" was not found in "$fullPlanId".',
           repair:
-              'Inspect plan "$fullPlanId" to choose an existing design block key.',
+              'Inspect "$fullPlanId" to choose an existing design block key.',
         ),
       ),
     );
@@ -236,28 +238,36 @@ List<Map<String, Object?>> filterTreeItems(
   String? kind,
   String? status,
   List<String>? matchWords,
+  bool includeDiagnostics = false,
 }) {
+  final summaryField = graph.workflow.summaryFieldName;
   final rows = <Map<String, Object?>>[];
   for (final id in graph.orderedIds) {
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
     final item = graph.byId[id]!.item;
-    final itemKind = item.fields['kind'] as String;
-    final itemStatus = item.fields['status'] as String;
+    final itemKind = item.fields['kind'] as String?;
+    final itemStatus = item.fields['status'] as String?;
     if (kind != null && itemKind != kind) continue;
     if (status != null && itemStatus != status) continue;
     if (matchWords != null && matchWords.isNotEmpty) {
+      final summary = item.fields[summaryField];
       final words = <String>{
         ...extractMatchWords(item.title),
-        ...extractMatchWords(item.fields['summary'] as String),
+        if (summary is String) ...extractMatchWords(summary),
       };
       if (!matchWords.every(words.contains)) continue;
     }
+    final itemErrors = includeDiagnostics
+        ? graph.diagnosticsFor(id)
+        : const <Diagnostic>[];
     rows.add({
       'id': id,
       'kind': itemKind,
       'status': itemStatus,
       'title': item.title,
       'parent': item.fields['parent'],
+      if (itemErrors.isNotEmpty)
+        'errors': [for (final d in itemErrors) d.toJson()],
     });
   }
   return rows;
@@ -266,17 +276,26 @@ List<Map<String, Object?>> filterTreeItems(
 String renderListPlain(List<Map<String, Object?>> items) {
   final buffer = StringBuffer();
   for (final row in items) {
+    final errors = row['errors'] as List?;
+    final suffix = (errors != null && errors.isNotEmpty)
+        ? '  [INVALID: ${(errors.first as Map)['rule']}]'
+        : '';
     buffer.writeln(
-      '${row['id']}  ${row['kind']}  ${row['status']}  ${row['title']}',
+      '${row['id']}  ${row['kind']}  ${row['status']}  ${row['title']}$suffix',
     );
   }
   return buffer.toString();
 }
 
+/// Evaluates whether [id] can legally execute its workflow transition into
+/// [KindSpec.activeStatus] right now, using the workflow table and check
+/// registry rather than hard-coded status or dependency logic.
 bool isTaskReady(GraphSnapshot graph, String id) {
   final kindSpec = graph.kindOf(id);
-  if (kindSpec.activeStatus == null) return false;
-  if (graph.statusOf(id) != kindSpec.initialStatus) return false;
+  final transition = kindSpec.activationTransition;
+  if (transition == null) return false;
+  final status = graph.statusOf(id);
+  if (!transition.from.contains(status)) return false;
 
   final rootId = graph.rootPlanById[id];
   if (rootId == null) return false;
@@ -287,18 +306,16 @@ bool isTaskReady(GraphSnapshot graph, String id) {
 
   for (final ancestorId in graph.ancestorsOf(id)) {
     final ancKind = graph.kindOf(ancestorId);
-    final ancStatus = graph.statusOf(ancestorId);
-    if (!ancKind.isLive(ancStatus)) return false;
-    if (ancKind.blockedStatus != null && ancStatus == ancKind.blockedStatus) {
-      return false;
-    }
+    if (!ancKind.isLive(graph.statusOf(ancestorId))) return false;
   }
 
-  final deps = (graph.byId[id]!.item.fields['depends'] as List).cast<String>();
-  for (final depId in deps) {
-    final depKind = graph.kindOf(depId);
-    if (graph.statusOf(depId) != depKind.doneStatus) {
-      return false;
+  for (final checkName in transition.checks) {
+    final reg = graph.registry.lookup(checkName);
+    if (reg.snapshot != null) {
+      final diag = reg.snapshot!(
+        SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+      );
+      if (diag != null) return false;
     }
   }
   return true;
@@ -309,6 +326,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   final item = stored.item;
   final text = graph.codec.renderBody(item);
   final assignee = graph.effectiveAssigneeOf(id);
+  final summaryField = graph.workflow.summaryFieldName;
 
   final ancestors = [
     for (final ancId in graph.ancestorsOf(id))
@@ -317,7 +335,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
         'kind': graph.byId[ancId]!.item.fields['kind'],
         'status': graph.byId[ancId]!.item.fields['status'],
         'title': graph.byId[ancId]!.item.title,
-        'summary': graph.byId[ancId]!.item.fields['summary'],
+        summaryField: graph.byId[ancId]!.item.fields[summaryField],
       },
   ];
 
@@ -369,86 +387,110 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   };
 }
 
+/// Computes the suggested next command or unmet prerequisite purely from the
+/// workflow's transition table, actor roles, evidence field options, and check
+/// registry.
 String computeNextGuidance(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
-  final rev = stored.revision;
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
-  final assignee = graph.effectiveAssigneeOf(id);
-  final owner = graph.effectiveOwnerOf(id);
 
   if (kindSpec.isClosed(status)) {
     return 'Item is $status; no further action.';
   }
 
-  if (kindSpec.isRoot) {
-    if (kindSpec.transitions.containsKey('submit') &&
-        kindSpec.transitions['submit']!.from.contains(status)) {
-      return 'dandori submit $id --person $owner --revision $rev';
-    }
-    if (kindSpec.transitions.containsKey('pass') &&
-        kindSpec.transitions['pass']!.from.contains(status)) {
-      return 'dandori pass $id --person <reviewer> --revision $rev --review REVIEW';
-    }
-    if (kindSpec.transitions.containsKey('accept') &&
-        kindSpec.transitions['accept']!.from.contains(status)) {
-      return 'Owner $owner must confirm at a terminal: dandori accept $id --person $owner --revision $rev';
-    }
+  final candidates = [
+    for (final t in kindSpec.transitions.values)
+      if (t.from.contains(status) && t.suggest) t,
+  ];
+  if (candidates.isEmpty) {
+    return 'No further transition from status "$status".';
   }
 
-  if (kindSpec.blockedStatus != null && status == kindSpec.blockedStatus) {
-    if (graph.hasBlockedAncestor(id)) {
-      return 'Blocked under a blocked ancestor; resume the ancestor before resuming $id.';
-    }
-    return 'dandori resume $id --person $assignee --revision $rev';
-  }
+  String? firstBlockedExplanation;
 
-  if (kindSpec.activeStatus != null) {
-    if (status == kindSpec.activeStatus) {
-      if (graph.hasBlockedAncestor(id)) {
-        return 'Blocked under a blocked ancestor; resume the ancestor before finishing $id.';
+  for (final transition in candidates) {
+    final command = formatTransitionCommand(
+      graph: graph,
+      id: id,
+      transition: transition,
+      revision: stored.revision,
+    );
+
+    Diagnostic? unmet;
+    var needsTerminal = false;
+    for (final checkName in transition.checks) {
+      final reg = graph.registry.lookup(checkName);
+      if (reg.requiresInteractiveTerminal) {
+        needsTerminal = true;
+        continue;
       }
-      return 'dandori finish $id --person $assignee --revision $rev --reason EVIDENCE';
+      if (reg.snapshot != null) {
+        final diag = reg.snapshot!(
+          SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+        );
+        if (diag != null) {
+          unmet = diag;
+          break;
+        }
+      }
     }
-    if (isTaskReady(graph, id)) {
-      return 'dandori start $id --person $assignee --revision $rev';
+
+    if (unmet == null) {
+      if (needsTerminal) {
+        final person = suggestedPersonForRole(graph, id, transition.actor);
+        return 'Person $person must confirm at a terminal: $command';
+      }
+      return command;
     }
-    if (graph.hasBlockedAncestor(id)) {
-      return 'Waiting for a blocked ancestor to resume before starting $id.';
-    }
-    return 'Waiting for dependencies to finish before starting $id.';
+
+    firstBlockedExplanation ??= '${unmet.reason} ($command)';
   }
 
-  // Live parent kind (accepted plan, open epic, open story).
-  final children = graph.childrenByParent[id] ?? const <String>[];
-  if (children.isEmpty) {
-    return 'No children yet; create work under $id.';
+  return firstBlockedExplanation!;
+}
+
+String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
+    switch (role) {
+      ActorRole.owner => graph.effectiveOwnerOf(id),
+      ActorRole.assignee => graph.effectiveAssigneeOf(id),
+      ActorRole.author => '<author>',
+      ActorRole.reviewer => '<reviewer>',
+      ActorRole.directPerson => '<person>',
+      ActorRole.authorOrOwner => graph.effectiveOwnerOf(id),
+    };
+
+String formatTransitionCommand({
+  required GraphSnapshot graph,
+  required String id,
+  required TransitionSpec transition,
+  required String revision,
+}) {
+  final person = suggestedPersonForRole(graph, id, transition.actor);
+  final parts = <String>[
+    'dandori',
+    transition.action,
+    id,
+    '--person',
+    person,
+    '--revision',
+    revision,
+  ];
+  for (final fieldName in transition.requiredFields) {
+    final spec = graph.workflow.evidenceFields[fieldName];
+    if (spec != null && spec.cliOption != null) {
+      parts.add('--${spec.cliOption}');
+      parts.add(spec.placeholder ?? fieldName.toUpperCase());
+    }
   }
-  final hasLiveChild = children.any(
-    (c) => graph.kindOf(c).isLive(graph.statusOf(c)),
-  );
-  if (hasLiveChild) {
-    return 'Work on live children under $id before finishing it.';
-  }
-  final hasDoneChild = children.any(
-    (c) => graph.statusOf(c) == graph.kindOf(c).doneStatus,
-  );
-  final responsible = kindSpec.hasOwner ? owner : assignee;
-  final finishCmd =
-      'dandori finish $id --person $responsible --revision $rev --reason EVIDENCE';
-  if (!hasDoneChild) {
-    return 'All children were dropped; finish requires at least one done child ($finishCmd).';
-  }
-  if (graph.hasBlockedAncestor(id)) {
-    return 'Blocked under a blocked ancestor; finish is unavailable until resume ($finishCmd).';
-  }
-  return finishCmd;
+  return parts.join(' ');
 }
 
 String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
   final id = payload['id'] as String;
   final item = graph.byId[id]!.item;
   final context = payload['context'] as Map<String, Object?>;
+  final summaryField = graph.workflow.summaryFieldName;
   final buffer = StringBuffer();
 
   buffer.writeln('ID: $id');
@@ -463,7 +505,7 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
     buffer.writeln('Ancestors:');
     for (final anc in ancestors) {
       buffer.writeln(
-        '- ${anc['id']} (${anc['kind']}, ${anc['status']}) ${anc['title']}: ${anc['summary']}',
+        '- ${anc['id']} (${anc['kind']}, ${anc['status']}) ${anc['title']}: ${anc[summaryField]}',
       );
     }
   }
@@ -493,7 +535,7 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
     }
   }
 
-  final children = (context['children'] as Map<String, Object?>);
+  final children = context['children'] as Map<String, Object?>;
   if (children.isNotEmpty) {
     buffer.writeln();
     final parts = [

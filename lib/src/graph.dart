@@ -1,11 +1,13 @@
-import '../dandori.dart';
+import 'checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
+import 'types.dart';
 import 'workflow.dart';
 
 class GraphSnapshot {
   GraphSnapshot({
     required this.codec,
+    required this.registry,
     required this.byId,
     required this.replays,
     required this.rootPlanById,
@@ -17,6 +19,7 @@ class GraphSnapshot {
   });
 
   final DocumentCodec codec;
+  final CheckRegistry registry;
   final Map<String, Stored> byId;
   final Map<String, ReplayResult> replays;
   final Map<String, String> rootPlanById;
@@ -54,7 +57,7 @@ class GraphSnapshot {
     return explicit ?? effectiveOwnerOf(id);
   }
 
-  /// Ancestors from root plan down to immediate parent (excluding [id]).
+  /// Ancestors from root down to immediate parent (excluding [id]).
   List<String> ancestorsOf(String id) {
     final chain = <String>[];
     var current = parentOf(id);
@@ -103,120 +106,27 @@ class GraphSnapshot {
     return false;
   }
 
-  /// Shared child completion check used by both graph validation, finish, and
-  /// next guidance. Returns null if [id] satisfies parent completion rules, or
-  /// a [Diagnostic] explaining the unmet prerequisite.
-  Diagnostic? checkParentChildrenComplete(String id) {
-    final kindSpec = kindOf(id);
-    if (kindSpec.allowedChildren.isEmpty) return null;
-    final children = childrenByParent[id] ?? const <String>[];
-    if (children.isEmpty) {
-      return Diagnostic(
-        location: id,
-        field: 'status',
-        rule: 'graph.no_done_child',
-        reason:
-            '"${kindSpec.name}" "$id" has no children; finish requires at least one done child.',
-        repair: 'Create and finish at least one child under "$id", or drop it.',
-      );
-    }
-    var doneCount = 0;
-    for (final childId in children) {
-      final childKind = kindOf(childId);
-      final childStatus = statusOf(childId);
-      if (childKind.isLive(childStatus)) {
-        return Diagnostic(
-          location: id,
-          field: 'status',
-          rule: 'graph.live_child',
-          reason:
-              '"${kindSpec.name}" "$id" still has live child "$childId" (status "$childStatus").',
-          repair:
-              'Finish or drop live child "$childId" before finishing "$id".',
-        );
-      }
-      if (childStatus == childKind.doneStatus) {
-        doneCount++;
-      }
-    }
-    if (doneCount == 0) {
-      return Diagnostic(
-        location: id,
-        field: 'status',
-        rule: 'graph.no_done_child',
-        reason:
-            'Every child of "${kindSpec.name}" "$id" was dropped; finish requires at least one done child.',
-        repair: 'Add and finish a child under "$id", or drop "$id".',
-      );
-    }
-    return null;
-  }
-
-  /// Shared check ensuring [id] has no live children before dropping.
-  Diagnostic? checkNoLiveChildren(String id) {
-    final kindSpec = kindOf(id);
-    if (kindSpec.allowedChildren.isEmpty) return null;
-    for (final childId in childrenByParent[id] ?? const <String>[]) {
-      final childKind = kindOf(childId);
-      final childStatus = statusOf(childId);
-      if (childKind.isLive(childStatus)) {
-        return Diagnostic(
-          location: id,
-          field: 'status',
-          rule: 'graph.live_child',
-          reason:
-              '"${kindSpec.name}" "$id" still has live child "$childId" (status "$childStatus").',
-          repair: 'Finish or drop live child "$childId" before dropping "$id".',
-        );
-      }
-    }
-    return null;
-  }
-
-  /// Shared check ensuring all dependencies of [id] are done before starting.
-  Diagnostic? checkAllDependenciesDone(String id) {
-    final deps = (byId[id]!.item.fields['depends'] as List).cast<String>();
-    for (final depId in deps) {
-      final depKind = kindOf(depId);
-      final depStatus = statusOf(depId);
-      if (depStatus != depKind.doneStatus) {
-        return Diagnostic(
-          location: id,
-          field: 'depends',
-          rule: 'graph.unfinished_dependency',
-          reason:
-              'Item "$id" depends on "$depId" which is "$depStatus", not "${depKind.doneStatus}".',
-          repair: 'Finish "$depId" before starting "$id".',
-        );
-      }
-    }
-    return null;
-  }
-
-  /// Shared check ensuring no live task depends on [id] before dropping.
-  Diagnostic? checkNoLiveDependants(String id) {
-    final sortedIds = byId.keys.toList()..sort();
-    for (final otherId in sortedIds) {
-      if (otherId == id) continue;
-      final otherKind = kindOf(otherId);
-      if (!otherKind.isLive(statusOf(otherId))) continue;
-      final deps = (byId[otherId]!.item.fields['depends'] as List)
-          .cast<String>();
-      if (deps.contains(id)) {
-        return Diagnostic(
-          location: id,
-          field: 'depends',
-          rule: 'graph.live_dependant',
-          reason: 'Live item "$otherId" still depends on "$id".',
-          repair: 'Drop or finish "$otherId" before dropping "$id".',
-        );
-      }
-    }
-    return null;
-  }
-
   bool isInPlanSubtree(String id, String planId) =>
       id == planId || rootPlanById[id] == planId;
+
+  /// Diagnostics attached directly to [id].
+  List<Diagnostic> diagnosticsFor(String id) => [
+    for (final d in diagnostics)
+      if (d.location == id) d,
+  ];
+
+  /// Diagnostics affecting [id]: those on [id], any ancestor, or its root plan.
+  List<Diagnostic> diagnosticsAffecting(String id) {
+    final relevant = <String>{
+      id,
+      ...ancestorsOf(id),
+      if (rootPlanById[id] != null) rootPlanById[id]!,
+    };
+    return [
+      for (final d in diagnostics)
+        if (relevant.contains(d.location)) d,
+    ];
+  }
 
   List<({String address, DesignBlock block})> inheritedDesignBlocksOf(
     String id,
@@ -246,8 +156,15 @@ class GraphSnapshot {
   }
 }
 
-GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
+GraphSnapshot analyzeGraph(
+  Iterable<Stored> records,
+  DocumentCodec codec, {
+  CheckRegistry? registry,
+}) {
+  final effectiveRegistry = registry ?? defaultCheckRegistry;
   final workflow = codec.workflow;
+  effectiveRegistry.validateWorkflow(workflow);
+
   final byId = <String, Stored>{};
   final replays = <String, ReplayResult>{};
   final rootPlanById = <String, String>{};
@@ -298,7 +215,7 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
           reason:
               'Record "$rawId" has unimported edits in sections: ${stored.changed.join(', ')}.',
           repair:
-              'Run "dandori import $rawId --person <person> --reason <reason>" or restore the sealed revision.',
+              'Run "dandori ${workflow.importAction} $rawId --person <person> --reason <reason>" or restore the sealed revision.',
         ),
       );
     }
@@ -307,10 +224,14 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
   final sortedIds = byId.keys.toList()..sort();
 
   // Pass 2: validate individual record schema, shapes, history, locks,
-  // and parse design blocks for root kinds.
+  // and parse design blocks for kinds with a Design section.
   for (final id in sortedIds) {
     final stored = byId[id]!;
-    final replay = inspectRecordIntegrity(stored.item, codec);
+    final replay = inspectRecordIntegrity(
+      stored.item,
+      codec,
+      registry: effectiveRegistry,
+    );
     replays[id] = replay;
     diagnostics.addAll(replay.diagnostics);
 
@@ -333,8 +254,8 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
     }
   }
 
-  // Pass 3: parent links, allowed child kinds, root plan ownership, acceptance,
-  // and plan-owner-aware history validation for work items.
+  // Pass 3: parent links, allowed child kinds, root ownership, child grant,
+  // and owner-aware history validation for child items.
   for (final id in sortedIds) {
     final stored = byId[id]!;
     final kindName = stored.item.fields['kind'];
@@ -384,7 +305,7 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
 
     childrenByParent.putIfAbsent(immediateParent, () => <String>[]).add(id);
 
-    // Walk up to root plan.
+    // Walk up to root item.
     var cursor = immediateParent;
     final visited = <String>{id};
     String? foundRoot;
@@ -396,7 +317,7 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
             field: 'parent',
             rule: 'graph.parent_cycle',
             reason: 'Parent chain for "$id" contains a cycle at "$cursor".',
-            repair: 'Fix the parent links so every chain ends at a plan.',
+            repair: 'Fix the parent links so every chain ends at a root item.',
           ),
         );
         break;
@@ -432,16 +353,16 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
     if (foundRoot != null) {
       rootPlanById[id] = foundRoot;
       final rootReplay = replays[foundRoot];
-      if (rootReplay != null && !rootReplay.hasAcceptedEvent) {
+      if (rootReplay != null && !rootReplay.hasGrantedChildren) {
         diagnostics.add(
           Diagnostic(
             location: id,
             field: 'parent',
             rule: 'graph.before_acceptance',
             reason:
-                'Work item "$id" exists under plan "$foundRoot" before that plan was accepted.',
+                'Child "$id" exists under "$foundRoot" before child creation was authorized.',
             repair:
-                'Accept plan "$foundRoot" before creating child work, or remove premature item "$id".',
+                'Authorize "$foundRoot" before creating children, or remove premature item "$id".',
           ),
         );
       }
@@ -452,6 +373,7 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
           stored.item,
           codec,
           planOwner: rootOwner,
+          registry: effectiveRegistry,
         );
         replays[id] = withOwner;
         diagnostics.addAll(withOwner.diagnostics);
@@ -463,14 +385,12 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
     children.sort();
   }
 
-  // Pass 4: dependencies, active dependency state, and cycle detection.
+  // Pass 4: structural dependency link checks and cycle detection.
   final depAdjacency = <String, List<String>>{};
   for (final id in sortedIds) {
     final stored = byId[id]!;
     final kindName = stored.item.fields['kind'];
     if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
-    final kindSpec = workflow.kinds[kindName]!;
-    final status = stored.item.fields['status'];
     final rawDeps = stored.item.fields['depends'];
     if (rawDeps is! List) continue;
 
@@ -521,7 +441,7 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
       final targetKind = targetKindName is String
           ? workflow.kinds[targetKindName]
           : null;
-      if (targetKind == null || !targetKind.allowsDepends) {
+      if (targetKind == null || !targetKind.allowsDependencyTarget) {
         diagnostics.add(
           Diagnostic(
             location: id,
@@ -529,7 +449,7 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
             rule: 'graph.dependency_kind',
             reason:
                 'Item "$id" depends on "$dep" of kind "$targetKindName", which cannot be a dependency target.',
-            repair: 'Depend only on tasks within the same plan.',
+            repair: 'Depend only on allowed dependency target kinds in the same root.',
           ),
         );
         continue;
@@ -544,45 +464,14 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
             field: 'depends',
             rule: 'graph.foreign_dependency',
             reason:
-                'Item "$id" in plan "$myRoot" depends on "$dep" in different plan "$targetRoot".',
-            repair: 'Depend only on tasks belonging to plan "$myRoot".',
+                'Item "$id" in "$myRoot" depends on "$dep" in different root "$targetRoot".',
+            repair: 'Depend only on items belonging to "$myRoot".',
           ),
         );
         continue;
       }
 
       validDeps.add(dep);
-
-      final targetStatus = target.item.fields['status'];
-      if (kindSpec.activeStatus != null &&
-          status == kindSpec.activeStatus &&
-          targetStatus != targetKind.doneStatus) {
-        diagnostics.add(
-          Diagnostic(
-            location: id,
-            field: 'depends',
-            rule: 'graph.active_unfinished_dependency',
-            reason:
-                'Active task "$id" depends on "$dep" which is "$targetStatus", not "${targetKind.doneStatus}".',
-            repair:
-                'Finish "$dep" before starting "$id", or restore "$id" to open.',
-          ),
-        );
-      }
-
-      if (status is String &&
-          kindSpec.isLive(status) &&
-          targetStatus == targetKind.droppedStatus) {
-        diagnostics.add(
-          Diagnostic(
-            location: id,
-            field: 'depends',
-            rule: 'graph.dropped_dependency',
-            reason: 'Live task "$id" depends on dropped task "$dep".',
-            repair: 'Drop dependent task "$id" or restore dependency "$dep".',
-          ),
-        );
-      }
     }
 
     if (validDeps.isNotEmpty) {
@@ -624,9 +513,8 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
             location: id,
             field: 'design',
             rule: 'graph.foreign_design_ref',
-            reason:
-                'Item "$id" in plan "$myRoot" references foreign plan block "$ref".',
-            repair: 'Reference only design blocks belonging to plan "$myRoot".',
+            reason: 'Item "$id" in "$myRoot" references foreign block "$ref".',
+            repair: 'Reference only design blocks belonging to "$myRoot".',
           ),
         );
         continue;
@@ -641,95 +529,14 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
             reason:
                 'Design reference "$ref" on "$id" points to missing block "$key".',
             repair:
-                'Update "$id" to reference an existing block key in plan "$refPlanId".',
+                'Update "$id" to reference an existing block key in "$refPlanId".',
           ),
         );
       }
     }
   }
 
-  // Pass 6: parent child state checks.
-  for (final id in sortedIds) {
-    final stored = byId[id]!;
-    final kindName = stored.item.fields['kind'];
-    if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
-    final kindSpec = workflow.kinds[kindName]!;
-    if (kindSpec.allowedChildren.isEmpty) continue;
-
-    final status = stored.item.fields['status'];
-    if (status is! String) continue;
-    final children = childrenByParent[id] ?? const <String>[];
-
-    if (status == kindSpec.doneStatus) {
-      var doneCount = 0;
-      for (final childId in children) {
-        final childStored = byId[childId]!;
-        final childKindName = childStored.item.fields['kind'];
-        final childStatus = childStored.item.fields['status'];
-        if (childKindName is! String ||
-            !workflow.kinds.containsKey(childKindName) ||
-            childStatus is! String) {
-          continue;
-        }
-        final childKind = workflow.kinds[childKindName]!;
-        if (childKind.isLive(childStatus)) {
-          diagnostics.add(
-            Diagnostic(
-              location: id,
-              field: 'status',
-              rule: 'graph.live_child',
-              reason:
-                  'Finished "$kindName" "$id" still has live child "$childId" (status "$childStatus").',
-              repair:
-                  'Finish or drop live child "$childId" before finishing "$id".',
-            ),
-          );
-        } else if (childStatus == childKind.doneStatus) {
-          doneCount++;
-        }
-      }
-      if (doneCount == 0) {
-        diagnostics.add(
-          Diagnostic(
-            location: id,
-            field: 'status',
-            rule: 'graph.no_done_child',
-            reason:
-                'Finished "$kindName" "$id" has no done child (requires at least one done child).',
-            repair:
-                'Add and complete at least one child before finishing "$id", or drop "$id".',
-          ),
-        );
-      }
-    } else if (status == kindSpec.droppedStatus) {
-      for (final childId in children) {
-        final childStored = byId[childId]!;
-        final childKindName = childStored.item.fields['kind'];
-        final childStatus = childStored.item.fields['status'];
-        if (childKindName is! String ||
-            !workflow.kinds.containsKey(childKindName) ||
-            childStatus is! String) {
-          continue;
-        }
-        final childKind = workflow.kinds[childKindName]!;
-        if (childKind.isLive(childStatus)) {
-          diagnostics.add(
-            Diagnostic(
-              location: id,
-              field: 'status',
-              rule: 'graph.live_child',
-              reason:
-                  'Dropped "$kindName" "$id" still has live child "$childId" (status "$childStatus").',
-              repair:
-                  'Drop or finish live child "$childId" before dropping "$id".',
-            ),
-          );
-        }
-      }
-    }
-  }
-
-  // Canonical tree order: root plans sorted by ID, then DFS preorder sorted by full ID.
+  // Canonical tree order: roots sorted by ID, then DFS preorder sorted by full ID.
   final orderedIds = <String>[];
   final visitedTree = <String>{};
 
@@ -754,8 +561,59 @@ GraphSnapshot analyzeGraph(Iterable<Stored> records, DocumentCodec codec) {
     }
   }
 
+  // Construct provisional snapshot so Pass 6 runs the exact registered
+  // stateInvariant checks of the workflow transitions that produce each item's
+  // current status.
+  final provisional = GraphSnapshot(
+    codec: codec,
+    registry: effectiveRegistry,
+    byId: byId,
+    replays: replays,
+    rootPlanById: rootPlanById,
+    childrenByParent: childrenByParent,
+    designBlocksByPlan: designBlocksByPlan,
+    orderedIds: List<String>.unmodifiable(orderedIds),
+    kindCounts: kindCounts,
+    diagnostics: const [],
+  );
+
+  // Pass 6: run registered state-invariant checks for every transition whose
+  // target status matches the item's current status.
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final kindName = stored.item.fields['kind'];
+    final status = stored.item.fields['status'];
+    if (kindName is! String ||
+        !workflow.kinds.containsKey(kindName) ||
+        status is! String) {
+      continue;
+    }
+    final kindSpec = workflow.kinds[kindName]!;
+    final ranChecks = <String>{};
+    for (final transition in kindSpec.transitions.values) {
+      if (transition.to != status) continue;
+      for (final checkName in transition.checks) {
+        if (!ranChecks.add(checkName)) continue;
+        final reg = effectiveRegistry.lookup(checkName);
+        if (reg.stateInvariant && reg.snapshot != null) {
+          final diag = reg.snapshot!(
+            SnapshotCheckContext(
+              graph: provisional,
+              id: id,
+              action: transition.action,
+            ),
+          );
+          if (diag != null) {
+            diagnostics.add(diag);
+          }
+        }
+      }
+    }
+  }
+
   return GraphSnapshot(
     codec: codec,
+    registry: effectiveRegistry,
     byId: byId,
     replays: replays,
     rootPlanById: rootPlanById,

@@ -1,14 +1,45 @@
-/// Table-driven workflow, kind, section, transition, and edit rules.
+/// Table-driven workflow, kind, section, evidence, transition, and edit rules.
 ///
 /// The engine, codec, validator, and CLI read this data rather than
-/// hard-coding statuses, section layouts, or transition logic.
+/// hard-coding statuses, actions, channels, evidence names, section layouts,
+/// or transition logic.
 library;
 
 enum SectionShape { prose, designBlocks, bulletList, openQuestions }
 
-enum ActorRole { author, reviewer, owner, assignee, authorOrOwner }
+enum ActorRole {
+  author,
+  reviewer,
+  owner,
+  assignee,
+  authorOrOwner,
+  directPerson,
+}
 
 enum LockEffect { none, computeAndSet, clear, retain }
+
+enum EvidenceKind {
+  nonblankText,
+  passPosition,
+  locksMap,
+  constantString,
+  orderedSectionList,
+  editSectionTarget,
+}
+
+class EvidenceFieldSpec {
+  const EvidenceFieldSpec({
+    required this.kind,
+    this.constantValue,
+    this.cliOption,
+    this.placeholder,
+  });
+
+  final EvidenceKind kind;
+  final String? constantValue;
+  final String? cliOption;
+  final String? placeholder;
+}
 
 class SectionSpec {
   const SectionSpec(this.name, this.shape);
@@ -41,6 +72,11 @@ class TransitionSpec {
     required this.from,
     this.to,
     this.restoreBeforeBlock = false,
+    this.setsBlocked = false,
+    this.recordsAuthorship = false,
+    this.grantsChildren = false,
+    this.suggest = true,
+    this.successNote,
     required this.actor,
     this.requiredFields = const {},
     this.bootstrapExtraFields = const {},
@@ -52,6 +88,11 @@ class TransitionSpec {
   final Set<String> from;
   final String? to;
   final bool restoreBeforeBlock;
+  final bool setsBlocked;
+  final bool recordsAuthorship;
+  final bool grantsChildren;
+  final bool suggest;
+  final String? successNote;
   final ActorRole actor;
   final Set<String> requiredFields;
   final Set<String> bootstrapExtraFields;
@@ -81,8 +122,11 @@ class KindSpec {
     this.hasOwner = false,
     this.allowsAssignee = false,
     this.allowsDepends = false,
+    this.allowsDependencyTarget = false,
     this.allowsDesignRefs = false,
     this.importableStatuses = const {},
+    this.importActor,
+    this.importRequiredFields = const {},
     required this.editRules,
     required this.transitions,
   });
@@ -107,8 +151,11 @@ class KindSpec {
   final bool hasOwner;
   final bool allowsAssignee;
   final bool allowsDepends;
+  final bool allowsDependencyTarget;
   final bool allowsDesignRefs;
   final Set<String> importableStatuses;
+  final ActorRole? importActor;
+  final Set<String> importRequiredFields;
   final List<EditRule> editRules;
   final Map<String, TransitionSpec> transitions;
 
@@ -140,22 +187,51 @@ class KindSpec {
   bool isLive(String status) => liveStatuses.contains(status);
 
   bool isClosed(String status) => closedStatuses.contains(status);
+
+  /// Finds the transition that moves this kind into [activeStatus], if any.
+  TransitionSpec? get activationTransition {
+    if (activeStatus == null) return null;
+    for (final transition in transitions.values) {
+      if (transition.to == activeStatus) return transition;
+    }
+    return null;
+  }
 }
 
 class Workflow {
   const Workflow({
     required this.formatVersion,
     required this.summaryMaxScalarLength,
+    required this.summaryFieldName,
     required this.fieldOrder,
-    required this.allowedChannels,
+    required this.cliChannel,
+    required this.bootstrapChannel,
+    required this.createAction,
+    required this.editAction,
+    required this.editSectionField,
+    required this.importAction,
+    required this.lockExtraFields,
+    required this.identityLockFields,
+    required this.evidenceFields,
     required this.kinds,
   });
 
   final int formatVersion;
   final int summaryMaxScalarLength;
+  final String summaryFieldName;
   final List<String> fieldOrder;
-  final Set<String> allowedChannels;
+  final String cliChannel;
+  final String bootstrapChannel;
+  final String createAction;
+  final String editAction;
+  final String editSectionField;
+  final String importAction;
+  final List<String> lockExtraFields;
+  final List<String> identityLockFields;
+  final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;
+
+  Set<String> get allowedChannels => {cliChannel, bootstrapChannel};
 
   KindSpec? kindForPrefix(String prefix) {
     for (final spec in kinds.values) {
@@ -169,11 +245,22 @@ class Workflow {
   };
 
   KindSpec get rootKind => kinds.values.firstWhere((spec) => spec.isRoot);
+
+  Set<String> expectedLockKeys(KindSpec kindSpec) => {
+    ...kindSpec.lockedSections,
+    ...lockExtraFields,
+  };
+
+  /// Returns all distinct transition action names defined across all kinds.
+  Set<String> get transitionActions => {
+    for (final spec in kinds.values) ...spec.transitions.keys,
+  };
 }
 
 const Workflow defaultWorkflow = Workflow(
   formatVersion: 1,
   summaryMaxScalarLength: 240,
+  summaryFieldName: 'summary',
   fieldOrder: [
     'format',
     'id',
@@ -188,7 +275,35 @@ const Workflow defaultWorkflow = Workflow(
     'history',
     'locks',
   ],
-  allowedChannels: {'cli', 'bootstrap'},
+  cliChannel: 'cli',
+  bootstrapChannel: 'bootstrap',
+  createAction: 'create',
+  editAction: 'edit',
+  editSectionField: 'section',
+  importAction: 'import',
+  lockExtraFields: ['title', 'summary', 'identity'],
+  identityLockFields: ['format', 'id', 'kind', 'owner'],
+  evidenceFields: {
+    'reason': EvidenceFieldSpec(
+      kind: EvidenceKind.nonblankText,
+      cliOption: 'reason',
+      placeholder: 'EVIDENCE',
+    ),
+    'review': EvidenceFieldSpec(
+      kind: EvidenceKind.nonblankText,
+      cliOption: 'review',
+      placeholder: 'REVIEW',
+    ),
+    'decision': EvidenceFieldSpec(kind: EvidenceKind.nonblankText),
+    'assurance': EvidenceFieldSpec(
+      kind: EvidenceKind.constantString,
+      constantValue: 'attested',
+    ),
+    'pass': EvidenceFieldSpec(kind: EvidenceKind.passPosition),
+    'locks': EvidenceFieldSpec(kind: EvidenceKind.locksMap),
+    'section': EvidenceFieldSpec(kind: EvidenceKind.editSectionTarget),
+    'sections': EvidenceFieldSpec(kind: EvidenceKind.orderedSectionList),
+  },
   kinds: {
     'plan': KindSpec(
       name: 'plan',
@@ -223,8 +338,11 @@ const Workflow defaultWorkflow = Workflow(
       hasOwner: true,
       allowsAssignee: false,
       allowsDepends: false,
+      allowsDependencyTarget: false,
       allowsDesignRefs: false,
       importableStatuses: {'draft'},
+      importActor: ActorRole.directPerson,
+      importRequiredFields: {'reason', 'sections'},
       editRules: [
         EditRule(
           statuses: {'draft'},
@@ -244,6 +362,7 @@ const Workflow defaultWorkflow = Workflow(
           action: 'submit',
           from: {'draft'},
           to: 'review',
+          recordsAuthorship: true,
           actor: ActorRole.author,
           checks: ['structuralValid'],
         ),
@@ -251,12 +370,14 @@ const Workflow defaultWorkflow = Workflow(
           action: 'withdraw',
           from: {'review'},
           to: 'draft',
+          suggest: false,
           actor: ActorRole.author,
         ),
         'request': TransitionSpec(
           action: 'request',
           from: {'review'},
           to: 'draft',
+          suggest: false,
           actor: ActorRole.reviewer,
           requiredFields: {'reason'},
           checks: ['distinctReviewer'],
@@ -274,6 +395,7 @@ const Workflow defaultWorkflow = Workflow(
           action: 'revise',
           from: {'passed'},
           to: 'draft',
+          suggest: false,
           actor: ActorRole.author,
           lockEffect: LockEffect.clear,
         ),
@@ -281,6 +403,8 @@ const Workflow defaultWorkflow = Workflow(
           action: 'accept',
           from: {'passed'},
           to: 'accepted',
+          grantsChildren: true,
+          successNote: 'Local acceptance is attested, not verified.',
           actor: ActorRole.owner,
           requiredFields: {'pass', 'assurance'},
           bootstrapExtraFields: {'decision'},
@@ -302,6 +426,7 @@ const Workflow defaultWorkflow = Workflow(
           action: 'drop',
           from: {'draft', 'review', 'passed', 'accepted'},
           to: 'dropped',
+          suggest: false,
           actor: ActorRole.owner,
           requiredFields: {'reason'},
           lockEffect: LockEffect.retain,
@@ -332,6 +457,7 @@ const Workflow defaultWorkflow = Workflow(
       hasOwner: false,
       allowsAssignee: true,
       allowsDepends: false,
+      allowsDependencyTarget: false,
       allowsDesignRefs: true,
       editRules: [
         EditRule(
@@ -350,6 +476,8 @@ const Workflow defaultWorkflow = Workflow(
           action: 'block',
           from: {'open'},
           to: 'blocked',
+          setsBlocked: true,
+          suggest: false,
           actor: ActorRole.assignee,
           requiredFields: {'reason'},
         ),
@@ -372,6 +500,7 @@ const Workflow defaultWorkflow = Workflow(
           action: 'drop',
           from: {'open', 'blocked'},
           to: 'dropped',
+          suggest: false,
           actor: ActorRole.owner,
           requiredFields: {'reason'},
           checks: ['noLiveChildren'],
@@ -401,6 +530,7 @@ const Workflow defaultWorkflow = Workflow(
       hasOwner: false,
       allowsAssignee: true,
       allowsDepends: false,
+      allowsDependencyTarget: false,
       allowsDesignRefs: true,
       editRules: [
         EditRule(
@@ -419,6 +549,8 @@ const Workflow defaultWorkflow = Workflow(
           action: 'block',
           from: {'open'},
           to: 'blocked',
+          setsBlocked: true,
+          suggest: false,
           actor: ActorRole.assignee,
           requiredFields: {'reason'},
         ),
@@ -441,6 +573,7 @@ const Workflow defaultWorkflow = Workflow(
           action: 'drop',
           from: {'open', 'blocked'},
           to: 'dropped',
+          suggest: false,
           actor: ActorRole.owner,
           requiredFields: {'reason'},
           checks: ['noLiveChildren'],
@@ -471,6 +604,7 @@ const Workflow defaultWorkflow = Workflow(
       hasOwner: false,
       allowsAssignee: true,
       allowsDepends: true,
+      allowsDependencyTarget: true,
       allowsDesignRefs: true,
       editRules: [
         EditRule(
@@ -496,6 +630,8 @@ const Workflow defaultWorkflow = Workflow(
           action: 'block',
           from: {'open', 'active'},
           to: 'blocked',
+          setsBlocked: true,
+          suggest: false,
           actor: ActorRole.assignee,
           requiredFields: {'reason'},
         ),
@@ -518,6 +654,7 @@ const Workflow defaultWorkflow = Workflow(
           action: 'drop',
           from: {'open', 'active', 'blocked'},
           to: 'dropped',
+          suggest: false,
           actor: ActorRole.owner,
           requiredFields: {'reason'},
           checks: ['noLiveDependants'],

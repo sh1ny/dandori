@@ -1,18 +1,13 @@
 import 'dart:convert';
 import 'dart:math';
 
-import '../dandori.dart';
-import 'codec.dart'
-    show
-        DesignBlock,
-        ParsedBody,
-        validateDesignBlockBody,
-        validateOpenQuestions,
-        validateSectionBody;
+import 'checks.dart';
+import 'codec.dart';
 import 'discovery.dart';
 import 'graph.dart';
 import 'integrity.dart';
-import 'workflow.dart' show LockEffect, TransitionSpec;
+import 'types.dart';
+import 'workflow.dart';
 
 /// Storage-level failure mapped to exit code 3 by the engine.
 class StorageException implements Exception {
@@ -52,9 +47,11 @@ class _UsageError implements Exception {
 }
 
 class DandoriEngine {
-  const DandoriEngine({required this.codec});
+  DandoriEngine({required this.codec, CheckRegistry? registry})
+    : registry = registry ?? defaultCheckRegistry;
 
   final DocumentCodec codec;
+  final CheckRegistry registry;
 
   Workflow get workflow => codec.workflow;
 
@@ -66,6 +63,23 @@ class DandoriEngine {
     required Future<List<int>> Function(String path) readText,
   }) async {
     final jsonRequested = arguments.contains('--json');
+    try {
+      registry.validateWorkflow(workflow);
+    } on FormatException catch (error) {
+      return _errorResult(
+        code: 1,
+        json: jsonRequested,
+        diagnostics: [
+          Diagnostic(
+            location: 'workflow',
+            rule: 'workflow.invalid',
+            reason: error.message,
+            repair: 'Fix the workflow check definitions.',
+          ),
+        ],
+      );
+    }
+
     final _ParsedArgs parsed;
     try {
       parsed = _parseArguments(arguments);
@@ -86,42 +100,40 @@ class DandoriEngine {
     }
 
     try {
-      switch (parsed.command) {
-        case 'check':
-          return await _runCheck(parsed, store);
-        case 'list':
-          return await _runList(parsed, store);
-        case 'show':
-          return await _runShow(parsed, store);
-        case 'create':
-          return await _runCreate(parsed, store, now, readText);
-        case 'replace':
-          return await _runReplace(parsed, store, now, readText);
-        case 'import':
-          return await _runImport(parsed, store, now);
-        case 'submit':
-        case 'withdraw':
-          return await _runTransition(
-            parsed.command,
-            parsed,
-            store,
-            now,
-            terminal,
-          );
-        default:
-          return _errorResult(
-            code: 2,
-            json: parsed.json,
-            diagnostics: [
-              Diagnostic(
-                location: 'cli',
-                rule: 'cli.unknown_command',
-                reason: 'Unknown or unimplemented command "${parsed.command}".',
-                repair: 'Use a supported dandori command.',
-              ),
-            ],
-          );
+      final cmd = parsed.command;
+      if (cmd == 'check') {
+        return await _runCheck(parsed, store);
       }
+      if (cmd == 'list') {
+        return await _runList(parsed, store);
+      }
+      if (cmd == 'show') {
+        return await _runShow(parsed, store);
+      }
+      if (cmd == workflow.createAction) {
+        return await _runCreate(parsed, store, now, readText);
+      }
+      if (cmd == 'replace') {
+        return await _runReplace(parsed, store, now, readText);
+      }
+      if (cmd == workflow.importAction) {
+        return await _runImport(parsed, store, now);
+      }
+      if (workflow.transitionActions.contains(cmd)) {
+        return await _runTransition(cmd, parsed, store, now, terminal);
+      }
+      return _errorResult(
+        code: 2,
+        json: parsed.json,
+        diagnostics: [
+          Diagnostic(
+            location: 'cli',
+            rule: 'cli.unknown_command',
+            reason: 'Unknown or unimplemented command "$cmd".',
+            repair: 'Use a supported dandori command.',
+          ),
+        ],
+      );
     } on StorageException catch (error) {
       return _errorResult(
         code: 3,
@@ -158,7 +170,7 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec);
+      return analyzeGraph(snapshot.list(), codec, registry: registry);
     });
 
     if (!graph.isValid) {
@@ -255,15 +267,8 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec);
+      return analyzeGraph(snapshot.list(), codec, registry: registry);
     });
-    if (!graph.isValid) {
-      return _errorResult(
-        code: 1,
-        json: args.json,
-        diagnostics: graph.diagnostics,
-      );
-    }
 
     String? resolvedPlanId;
     final rawPlan = args.options['plan'];
@@ -286,8 +291,8 @@ class DandoriEngine {
               location: candidate,
               field: 'plan',
               rule: 'discovery.not_a_plan',
-              reason: 'Item "$candidate" is not a plan.',
-              repair: 'Pass a plan ID or unique plan prefix to --plan.',
+              reason: 'Item "$candidate" is not a root item.',
+              repair: 'Pass a root ID or unique prefix to --plan.',
             ),
           ],
         );
@@ -301,7 +306,28 @@ class DandoriEngine {
       kind: kind,
       status: status,
       matchWords: matchWords,
+      includeDiagnostics: !graph.isValid,
     );
+
+    if (!graph.isValid) {
+      if (args.json) {
+        return (
+          code: 1,
+          out:
+              '${jsonEncode({
+                'ok': false,
+                'data': {'items': items},
+                'errors': [for (final d in graph.diagnostics) d.toJson()],
+              })}\n',
+          err: '',
+        );
+      }
+      final errBuf = StringBuffer();
+      for (final d in graph.diagnostics) {
+        errBuf.writeln(d.toPlainLine());
+      }
+      return (code: 1, out: renderListPlain(items), err: errBuf.toString());
+    }
 
     if (args.json) {
       return _okJson({'items': items});
@@ -329,15 +355,8 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec);
+      return analyzeGraph(snapshot.list(), codec, registry: registry);
     });
-    if (!graph.isValid) {
-      return _errorResult(
-        code: 1,
-        json: args.json,
-        diagnostics: graph.diagnostics,
-      );
-    }
 
     final target = args.positionals.single;
     if (target.contains('#')) {
@@ -348,6 +367,10 @@ class DandoriEngine {
           json: args.json,
           diagnostics: [resolved.failure!.diagnostic],
         );
+      }
+      final planErrors = graph.diagnosticsFor(resolved.planId!);
+      if (planErrors.isNotEmpty) {
+        return _errorResult(code: 1, json: args.json, diagnostics: planErrors);
       }
       final blockText =
           '${resolved.block!.heading}\n\n${resolved.block!.body}\n';
@@ -376,7 +399,13 @@ class DandoriEngine {
       );
     }
 
-    final payload = buildItemPayload(graph, resolved.id!);
+    final id = resolved.id!;
+    final affecting = graph.diagnosticsAffecting(id);
+    if (affecting.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: affecting);
+    }
+
+    final payload = buildItemPayload(graph, id);
     if (args.json) {
       return _okJson(payload);
     }
@@ -475,7 +504,7 @@ class DandoriEngine {
     final decodedText = await _readUtf8Text(
       textFile,
       readText,
-      location: 'create',
+      location: workflow.createAction,
     );
     if (decodedText.error != null) {
       return _errorResult(
@@ -485,7 +514,7 @@ class DandoriEngine {
       );
     }
 
-    final String bodyText = decodedText.text!;
+    final bodyText = decodedText.text!;
     if (bodyText.trim().isEmpty) {
       return _errorResult(
         code: 1,
@@ -527,11 +556,11 @@ class DandoriEngine {
           json: args.json,
           diagnostics: [
             Diagnostic(
-              location: 'create',
+              location: workflow.createAction,
               rule: 'records.root_links',
               reason:
                   'Root kind "${kindSpec.name}" does not allow --parent, --assignee, --design, or --depends.',
-              repair: 'Remove work-item link flags when creating a plan.',
+              repair: 'Remove child link flags when creating a root item.',
             ),
           ],
         );
@@ -543,11 +572,11 @@ class DandoriEngine {
           json: args.json,
           diagnostics: [
             Diagnostic(
-              location: 'create',
+              location: workflow.createAction,
               field: 'parent',
               rule: 'cli.usage',
               reason: 'Creating a "${kindSpec.name}" requires --parent.',
-              repair: 'Pass --parent <ID> for work item creation.',
+              repair: 'Pass --parent <ID> for child creation.',
             ),
           ],
         );
@@ -558,11 +587,11 @@ class DandoriEngine {
           json: args.json,
           diagnostics: [
             Diagnostic(
-              location: 'create',
+              location: workflow.createAction,
               field: 'depends',
               rule: 'records.depends_kind',
               reason: 'Kind "${kindSpec.name}" cannot have dependencies.',
-              repair: 'Use --depends only when creating a task.',
+              repair: 'Use --depends only on kinds that allow dependencies.',
             ),
           ],
         );
@@ -573,7 +602,7 @@ class DandoriEngine {
           json: args.json,
           diagnostics: [
             Diagnostic(
-              location: 'create',
+              location: workflow.createAction,
               field: 'design',
               rule: 'records.design_kind',
               reason: 'Kind "${kindSpec.name}" cannot reference design blocks.',
@@ -602,7 +631,7 @@ class DandoriEngine {
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec);
+      final graph = analyzeGraph(existingRecords, codec, registry: registry);
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -652,7 +681,7 @@ class DandoriEngine {
                 rule: 'states.parent_state',
                 reason:
                     'Parent "$resolvedParent" (${parentKind.name}) in status "$parentStatus" cannot accept new children.',
-                repair: 'Accept the plan or choose a live parent before adding children.',
+                repair: 'Choose an eligible parent before adding children.',
               ),
             ],
           );
@@ -670,8 +699,8 @@ class DandoriEngine {
                 field: 'parent',
                 rule: 'states.plan_not_accepted',
                 reason:
-                    'Owning plan "$rootPlanId" is "$rootStatus" and cannot accept new children.',
-                repair: 'Accept plan "$rootPlanId" before creating child work.',
+                    'Owning root "$rootPlanId" is "$rootStatus" and cannot accept new children.',
+                repair: 'Advance "$rootPlanId" to an eligible status first.',
               ),
             ],
           );
@@ -706,7 +735,7 @@ class DandoriEngine {
           );
         }
         final depKind = graph.kindOf(depId);
-        if (!depKind.allowsDepends) {
+        if (!depKind.allowsDependencyTarget) {
           return _errorResult(
             code: 1,
             json: args.json,
@@ -716,7 +745,7 @@ class DandoriEngine {
                 field: 'depends',
                 rule: 'graph.dependency_kind',
                 reason: 'Cannot depend on "$depId" of kind "${depKind.name}".',
-                repair: 'Depend only on tasks.',
+                repair: 'Depend only on allowed dependency target kinds.',
               ),
             ],
           );
@@ -730,9 +759,8 @@ class DandoriEngine {
                 location: depId,
                 field: 'depends',
                 rule: 'graph.foreign_dependency',
-                reason:
-                    'Dependency "$depId" does not belong to plan "$rootPlanId".',
-                repair: 'Depend only on tasks in the same plan.',
+                reason: 'Dependency "$depId" does not belong to "$rootPlanId".',
+                repair: 'Depend only on items in the same root.',
               ),
             ],
           );
@@ -746,8 +774,8 @@ class DandoriEngine {
                 location: depId,
                 field: 'depends',
                 rule: 'graph.dropped_dependency',
-                reason: 'Cannot depend on dropped task "$depId".',
-                repair: 'Remove the dropped task from --depends.',
+                reason: 'Cannot depend on dropped item "$depId".',
+                repair: 'Remove the dropped item from --depends.',
               ),
             ],
           );
@@ -776,8 +804,8 @@ class DandoriEngine {
                 field: 'design',
                 rule: 'graph.foreign_design_ref',
                 reason:
-                    'Design reference "${refRes.address}" points outside plan "$rootPlanId".',
-                repair: 'Reference only design blocks from plan "$rootPlanId".',
+                    'Design reference "${refRes.address}" points outside "$rootPlanId".',
+                repair: 'Reference only design blocks from "$rootPlanId".',
               ),
             ],
           );
@@ -808,7 +836,7 @@ class DandoriEngine {
         'id': id,
         'kind': kindSpec.name,
         'status': initialStatus,
-        'summary': summary,
+        workflow.summaryFieldName: summary,
         if (kindSpec.hasOwner) 'owner': person,
         if (rawAssignee != null) 'assignee': rawAssignee,
         'parent': resolvedParent,
@@ -816,11 +844,11 @@ class DandoriEngine {
         'design': resolvedDesigns,
         'history': <Fields>[
           {
-            'action': 'create',
+            'action': workflow.createAction,
             'to': initialStatus,
             'person': person,
             'agent': agent,
-            'channel': 'cli',
+            'channel': workflow.cliChannel,
             'at': timestamp,
           },
         ],
@@ -970,7 +998,7 @@ class DandoriEngine {
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec);
+      final graph = analyzeGraph(existingRecords, codec, registry: registry);
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -1010,6 +1038,7 @@ class DandoriEngine {
       final status = graph.statusOf(id);
       final replay = graph.replays[id]!;
       final rule = matchEditRuleForWrite(
+        workflow: workflow,
         kindSpec: kindSpec,
         status: status,
         section: section,
@@ -1059,14 +1088,14 @@ class DandoriEngine {
       final designSpec = kindSpec.designSection;
 
       try {
-        if (section == 'summary') {
+        if (section == workflow.summaryFieldName) {
           if (replacement.contains('\n') ||
               replacement.runes.length > workflow.summaryMaxScalarLength) {
             throw FormatException(
               'Summary must be a single line of at most ${workflow.summaryMaxScalarLength} scalar values.',
             );
           }
-          newFields['summary'] = replacement;
+          newFields[workflow.summaryFieldName] = replacement;
         } else if (designSpec != null &&
             section.startsWith('${designSpec.name}#')) {
           final blockKey = section.substring('${designSpec.name}#'.length);
@@ -1100,8 +1129,7 @@ class DandoriEngine {
                   location: id,
                   field: 'section',
                   rule: 'discovery.missing_design_block',
-                  reason:
-                      'Design block "$blockKey" does not exist in plan "$id".',
+                  reason: 'Design block "$blockKey" does not exist in "$id".',
                   repair: 'Target an existing block key or replace the full Design section.',
                 ),
               ],
@@ -1131,13 +1159,13 @@ class DandoriEngine {
 
       final events = (newFields['history'] as List).cast<Fields>();
       events.add({
-        'action': 'edit',
+        'action': workflow.editAction,
         'to': status,
         'person': person,
         'agent': agent,
-        'channel': 'cli',
+        'channel': workflow.cliChannel,
         'at': formatUtcTimestamp(now()),
-        'section': section,
+        workflow.editSectionField: section,
       });
 
       final Item candidate = (
@@ -1192,13 +1220,14 @@ class DandoriEngine {
       return _errorResult(
         code: 2,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'import',
+            location: workflow.importAction,
             rule: 'cli.usage',
-            reason: 'import requires one ID, --person, and --reason.',
+            reason:
+                '${workflow.importAction} requires one ID, --person, and --reason.',
             repair:
-                'Run "dandori import <ID> --person <person> --reason <text>".',
+                'Run "dandori ${workflow.importAction} <ID> --person <person> --reason <text>".',
           ),
         ],
       );
@@ -1211,12 +1240,12 @@ class DandoriEngine {
       return _errorResult(
         code: 2,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'import',
+            location: workflow.importAction,
             rule: 'cli.usage',
-            reason: 'import requires --person and --reason.',
-            repair: 'Pass --person and --reason to import.',
+            reason: '${workflow.importAction} requires --person and --reason.',
+            repair: 'Pass --person and --reason to ${workflow.importAction}.',
           ),
         ],
       );
@@ -1225,9 +1254,9 @@ class DandoriEngine {
       return _errorResult(
         code: 2,
         json: args.json,
-        diagnostics: const [
+        diagnostics: [
           Diagnostic(
-            location: 'import',
+            location: workflow.importAction,
             rule: 'cli.usage',
             reason: '--person and --reason must be nonblank.',
             repair: 'Supply nonblank values for --person and --reason.',
@@ -1235,25 +1264,10 @@ class DandoriEngine {
         ],
       );
     }
-    if (agent != null) {
-      return _errorResult(
-        code: 1,
-        json: args.json,
-        diagnostics: const [
-          Diagnostic(
-            location: 'import',
-            field: 'agent',
-            rule: 'states.actor',
-            reason: 'Only a person acting directly may import hand edits.',
-            repair: 'Re-run import without --agent.',
-          ),
-        ],
-      );
-    }
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec);
+      final graph = analyzeGraph(existingRecords, codec, registry: registry);
       final resolved = resolveGlobalId(graph, args.positionals.single);
       if (!resolved.isOk) {
         return _errorResult(
@@ -1265,7 +1279,6 @@ class DandoriEngine {
       final id = resolved.id!;
       final target = graph.byId[id]!;
 
-      // Reject any store errors other than unimported edits on this exact target.
       final otherDiagnostics = [
         for (final d in graph.diagnostics)
           if (!(d.location == id && d.rule == 'seal.unimported_edits')) d,
@@ -1281,6 +1294,7 @@ class DandoriEngine {
       final kindSpec = graph.kindOf(id);
       final status = graph.statusOf(id);
       if (!kindSpec.importableStatuses.contains(status) ||
+          kindSpec.importActor == null ||
           target.item.fields.containsKey('locks')) {
         return _errorResult(
           code: 1,
@@ -1292,7 +1306,30 @@ class DandoriEngine {
               rule: 'states.import',
               reason:
                   'Cannot import edits on "${kindSpec.name}" "$id" in status "$status".',
-              repair: 'Import applies only to unlocked draft plans.',
+              repair: 'Import applies only to unlocked importable records.',
+            ),
+          ],
+        );
+      }
+
+      final actorError = checkActorRole(
+        role: kindSpec.importActor!,
+        actor: ActorPair(person, agent),
+        createAuthor: graph.replays[id]?.createAuthor,
+        planOwner: graph.effectiveOwnerOf(id),
+        effectiveAssignee: graph.effectiveAssigneeOf(id),
+      );
+      if (actorError != null) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              field: 'agent',
+              rule: 'states.actor',
+              reason: 'Unauthorized import: $actorError',
+              repair: 'Re-run ${workflow.importAction} as an authorized actor.',
             ),
           ],
         );
@@ -1320,17 +1357,25 @@ class DandoriEngine {
       ];
 
       final newFields = _cloneFields(target.item.fields);
-      final events = (newFields['history'] as List).cast<Fields>();
-      events.add({
-        'action': 'import',
+      final event = <String, Object?>{
+        'action': workflow.importAction,
         'to': status,
         'person': person,
-        'agent': null,
-        'channel': 'cli',
+        'agent': agent,
+        'channel': workflow.cliChannel,
         'at': formatUtcTimestamp(now()),
-        'reason': reason,
-        'sections': orderedChanged,
-      });
+      };
+      for (final fieldName in kindSpec.importRequiredFields) {
+        final spec = workflow.evidenceFields[fieldName];
+        if (spec?.kind == EvidenceKind.nonblankText) {
+          event[fieldName] = reason;
+        } else if (spec?.kind == EvidenceKind.orderedSectionList) {
+          event[fieldName] = orderedChanged;
+        }
+      }
+
+      final events = (newFields['history'] as List).cast<Fields>();
+      events.add(event);
 
       final Item candidate = (
         fields: newFields,
@@ -1373,8 +1418,8 @@ class DandoriEngine {
   }
 
   /// Generic table-driven transition runner. Reads transition definitions,
-  /// target states, actor roles, required evidence fields, lock effects, and
-  /// named checks directly from [workflow].
+  /// target states, actor roles, required evidence options, lock effects, and
+  /// named checks directly from [workflow] and [registry].
   Future<Result> _runTransition(
     String action,
     _ParsedArgs args,
@@ -1382,7 +1427,16 @@ class DandoriEngine {
     DateTime Function() now,
     Terminal terminal,
   ) async {
-    const allowedOptions = {'person', 'agent', 'revision', 'reason', 'review'};
+    final cliEvidenceOptions = <String>{
+      for (final spec in workflow.evidenceFields.values)
+        if (spec.cliOption != null) spec.cliOption!,
+    };
+    final allowedOptions = {
+      'person',
+      'agent',
+      'revision',
+      ...cliEvidenceOptions,
+    };
     if (args.positionals.length != 1 ||
         args.multiOptions.isNotEmpty ||
         args.options.keys.any((k) => !allowedOptions.contains(k))) {
@@ -1404,8 +1458,6 @@ class DandoriEngine {
     final person = args.options['person'];
     final agent = args.options['agent'];
     final expectedRevision = args.options['revision'];
-    final reason = args.options['reason'];
-    final review = args.options['review'];
 
     if (person == null || expectedRevision == null) {
       return _errorResult(
@@ -1439,57 +1491,47 @@ class DandoriEngine {
       );
     }
 
-    // Check workflow-level required CLI options for this action name.
+    // Check workflow-level required CLI options shared by every kind that
+    // defines this action.
     final matchingTransitions = [
       for (final kind in workflow.kinds.values)
         if (kind.transitions.containsKey(action)) kind.transitions[action]!,
     ];
-    final requiresReasonEverywhere =
-        matchingTransitions.isNotEmpty &&
-        matchingTransitions.every((t) => t.requiredFields.contains('reason'));
-    final requiresReviewEverywhere =
-        matchingTransitions.isNotEmpty &&
-        matchingTransitions.every((t) => t.requiredFields.contains('review'));
-
-    if (requiresReasonEverywhere && (reason == null || reason.trim().isEmpty)) {
-      return _errorResult(
-        code: 2,
-        json: args.json,
-        diagnostics: [
-          Diagnostic(
-            location: action,
-            field: 'reason',
-            rule: 'cli.usage',
-            reason: '"$action" requires a nonblank --reason.',
-            repair: 'Provide --reason "<text>" when running "$action".',
-          ),
-        ],
-      );
-    }
-    if (requiresReviewEverywhere && (review == null || review.trim().isEmpty)) {
-      return _errorResult(
-        code: 2,
-        json: args.json,
-        diagnostics: [
-          Diagnostic(
-            location: action,
-            field: 'review',
-            rule: 'cli.usage',
-            reason: '"$action" requires a nonblank --review.',
-            repair: 'Provide --review "<ref>" when running "$action".',
-          ),
-        ],
-      );
+    for (final entry in workflow.evidenceFields.entries) {
+      final optionName = entry.value.cliOption;
+      if (optionName == null) continue;
+      final requiredEverywhere =
+          matchingTransitions.isNotEmpty &&
+          matchingTransitions.every(
+            (t) => t.requiredFields.contains(entry.key),
+          );
+      if (requiredEverywhere) {
+        final supplied = args.options[optionName];
+        if (supplied == null || supplied.trim().isEmpty) {
+          return _errorResult(
+            code: 2,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: action,
+                field: optionName,
+                rule: 'cli.usage',
+                reason: '"$action" requires a nonblank --$optionName.',
+                repair:
+                    'Provide --$optionName "<value>" when running "$action".',
+              ),
+            ],
+          );
+        }
+      }
     }
 
     final actor = ActorPair(person, agent);
     final targetInput = args.positionals.single;
 
-    // Evaluate pre-checks inside lock; if transition requires terminalConfirm,
-    // release the lock before prompting, then reacquire and recheck.
     final precheck = await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec);
+      final graph = analyzeGraph(existingRecords, codec, registry: registry);
       if (!graph.isValid) {
         return (
           error: _errorResult(
@@ -1545,8 +1587,7 @@ class DandoriEngine {
         expectedRevision: expectedRevision,
         transition: transition,
         actor: actor,
-        reason: reason,
-        review: review,
+        cliOptions: args.options,
         terminal: terminal,
       );
       if (checkError != null) {
@@ -1561,15 +1602,18 @@ class DandoriEngine {
         );
       }
 
-      if (transition.checks.contains('terminalConfirm')) {
+      final needsInteractivePrompt = transition.checks.any(
+        (name) => registry.lookup(name).requiresInteractiveTerminal,
+      );
+
+      if (needsInteractivePrompt) {
         if (args.dryRun) {
           final candidate = _buildTransitionCandidate(
             graph: graph,
             id: id,
             transition: transition,
             actor: actor,
-            reason: reason,
-            review: review,
+            cliOptions: args.options,
             timestamp: formatUtcTimestamp(now()),
           );
           final validation = _validateCandidateInGraph(
@@ -1597,17 +1641,17 @@ class DandoriEngine {
               status: candidate.targetStatus,
               revision: validation.revision!,
               preview: true,
-              note: 'Local acceptance is attested, not verified.',
+              note: transition.successNote,
             ),
           );
         }
 
         final replay = graph.replays[id]!;
         final promptText =
-            'Confirm acceptance of "${stored.item.title}" ($id)\n'
+            'Confirm $action of "${stored.item.title}" ($id)\n'
             'Revision: ${stored.revision}\n'
             'Review: ${replay.latestPassReview}\n'
-            'Type "accept $id" (or a unique prefix of at least 8 hex digits) to confirm: ';
+            'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ';
         return (error: null, prompt: (id: id, text: promptText), applied: null);
       }
 
@@ -1616,8 +1660,7 @@ class DandoriEngine {
         id: id,
         transition: transition,
         actor: actor,
-        reason: reason,
-        review: review,
+        cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
       );
       final validation = _validateCandidateInGraph(
@@ -1647,6 +1690,7 @@ class DandoriEngine {
             status: candidate.targetStatus,
             revision: validation.revision!,
             preview: true,
+            note: transition.successNote,
           ),
         );
       }
@@ -1665,6 +1709,7 @@ class DandoriEngine {
           status: candidate.targetStatus,
           revision: saved.revision,
           preview: false,
+          note: transition.successNote,
         ),
       );
     });
@@ -1682,36 +1727,37 @@ class DandoriEngine {
         diagnostics: [
           Diagnostic(
             location: promptInfo.id,
-            rule: 'commands.accept_eof',
-            reason: 'Confirmation aborted by EOF; no acceptance recorded.',
+            rule: 'commands.confirm_eof',
+            reason: 'Confirmation aborted by EOF; no changes recorded.',
             repair:
-                'Re-run accept interactively and type "accept ${promptInfo.id}".',
+                'Re-run $action interactively and type "$action ${promptInfo.id}".',
           ),
         ],
       );
     }
 
+    final expectedPrefix = '$action ';
     final trimmedAnswer = answer.replaceAll('\r', '');
-    if (!trimmedAnswer.startsWith('accept ')) {
+    if (!trimmedAnswer.startsWith(expectedPrefix)) {
       return _errorResult(
         code: 1,
         json: args.json,
         diagnostics: [
           Diagnostic(
             location: promptInfo.id,
-            rule: 'commands.accept_confirmation',
+            rule: 'commands.confirm_text',
             reason:
-                'Confirmation "$trimmedAnswer" did not match "accept <plan-id>".',
-            repair: 'Type "accept ${promptInfo.id}" to confirm acceptance.',
+                'Confirmation "$trimmedAnswer" did not match "$action <id>".',
+            repair: 'Type "$action ${promptInfo.id}" to confirm.',
           ),
         ],
       );
     }
-    final typedRef = trimmedAnswer.substring('accept '.length);
+    final typedRef = trimmedAnswer.substring(expectedPrefix.length);
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec);
+      final graph = analyzeGraph(existingRecords, codec, registry: registry);
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -1735,11 +1781,11 @@ class DandoriEngine {
           diagnostics: [
             Diagnostic(
               location: promptInfo.id,
-              rule: 'commands.accept_mismatch',
+              rule: 'commands.confirm_mismatch',
               reason:
                   'Typed confirmation "$typedRef" resolved to "${typedResolved.id}", not "${promptInfo.id}".',
               repair:
-                  'Type "accept ${promptInfo.id}" to confirm the intended plan.',
+                  'Type "$action ${promptInfo.id}" to confirm the intended item.',
             ),
           ],
         );
@@ -1754,8 +1800,7 @@ class DandoriEngine {
         expectedRevision: expectedRevision,
         transition: transition,
         actor: actor,
-        reason: reason,
-        review: review,
+        cliOptions: args.options,
         terminal: terminal,
       );
       if (recheckError != null) {
@@ -1771,8 +1816,7 @@ class DandoriEngine {
         id: id,
         transition: transition,
         actor: actor,
-        reason: reason,
-        review: review,
+        cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
       );
       final validation = _validateCandidateInGraph(
@@ -1799,7 +1843,7 @@ class DandoriEngine {
         status: candidate.targetStatus,
         revision: saved.revision,
         preview: false,
-        note: 'Local acceptance is attested, not verified.',
+        note: transition.successNote,
       );
     });
   }
@@ -1810,8 +1854,7 @@ class DandoriEngine {
     required String expectedRevision,
     required TransitionSpec transition,
     required ActorPair actor,
-    required String? reason,
-    required String? review,
+    required Map<String, String> cliOptions,
     required Terminal terminal,
   }) {
     final stored = graph.byId[id]!;
@@ -1890,187 +1933,43 @@ class DandoriEngine {
       );
     }
 
-    if (transition.requiredFields.contains('reason') &&
-        (reason == null || reason.trim().isEmpty)) {
-      return (
-        code: 2,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'reason',
-            rule: 'cli.usage',
-            reason: '"${transition.action}" requires a nonblank --reason.',
-            repair: 'Supply --reason "<text>".',
-          ),
-        ],
-      );
-    }
-
-    if (transition.requiredFields.contains('review') &&
-        (review == null || review.trim().isEmpty)) {
-      return (
-        code: 2,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'review',
-            rule: 'cli.usage',
-            reason: '"${transition.action}" requires a nonblank --review.',
-            repair: 'Supply --review "<ref>".',
-          ),
-        ],
-      );
-    }
-
-    // Named workflow checks.
-    for (final checkName in transition.checks) {
-      switch (checkName) {
-        case 'structuralValid':
-          final check = inspectRecordIntegrity(
-            stored.item,
-            codec,
-            planOwner: graph.effectiveOwnerOf(id),
-          );
-          if (check.diagnostics.isNotEmpty) {
-            return (code: 1, diagnostics: check.diagnostics);
-          }
-        case 'distinctReviewer':
-          if (replay.lastAuthor != null && actor == replay.lastAuthor) {
-            return (
-              code: 1,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  field: 'person',
-                  rule: 'evidence.self_review',
-                  reason:
-                      'Self-review refused: actor (${actor.person}, ${actor.agent}) authored or submitted the latest revision.',
-                  repair: 'Have another person or agent review and pass the proposal.',
-                ),
-              ],
-            );
-          }
-        case 'noBlockingQuestions':
-          final qSpec = kindSpec.openQuestionsSection;
-          if (qSpec != null &&
-              validateOpenQuestions(stored.item.sections[qSpec.name]!)) {
-            return (
-              code: 1,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  field: qSpec.name,
-                  rule: 'states.blocking_questions',
-                  reason:
-                      'Cannot pass "$id" while blocking open questions remain.',
-                  repair: 'Resolve and remove all [blocking] questions before passing.',
-                ),
-              ],
-            );
-          }
-        case 'locksMatchLatestPass':
-          final currentLocks = parseLocksMap(
-            stored.item.fields['locks'],
-            kindSpec,
-          );
-          final computed = codec.computeLocks(stored.item);
-          if (currentLocks == null ||
-              replay.latestPassLocks == null ||
-              !_mapsEqual(currentLocks, replay.latestPassLocks!) ||
-              !_mapsEqual(currentLocks, computed)) {
-            return (
-              code: 1,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  field: 'locks',
-                  rule: 'digests.pass_mismatch',
-                  reason: 'Plan locks do not match the latest passing review.',
-                  repair: 'Revise the plan and obtain a fresh pass.',
-                ),
-              ],
-            );
-          }
-        case 'immediatelyAfterPass':
-          final historyLen = (stored.item.fields['history'] as List).length;
-          if (replay.latestPassPosition == null ||
-              replay.latestPassPosition != historyLen) {
-            return (
-              code: 1,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  field: 'history',
-                  rule: 'evidence.pass_order',
-                  reason:
-                      'Cannot accept "$id" because events occurred after the latest pass.',
-                  repair: 'Obtain a fresh pass before accepting.',
-                ),
-              ],
-            );
-          }
-        case 'terminalConfirm':
-          if (!terminal.interactive) {
-            return (
-              code: 1,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  rule: 'commands.terminal_required',
-                  reason: 'Acceptance requires an interactive terminal; non-terminal stdin is refused.',
-                  repair:
-                      'Run "dandori accept $id" interactively at a terminal.',
-                ),
-              ],
-            );
-          }
-        case 'noBlockedAncestor':
-          if (graph.hasBlockedAncestor(id)) {
-            return (
-              code: 1,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  rule: 'states.blocked_ancestor',
-                  reason:
-                      'Cannot run "${transition.action}" on "$id" while an ancestor is blocked.',
-                  repair: 'Resume the blocked ancestor before continuing.',
-                ),
-              ],
-            );
-          }
-        case 'allDependenciesDone':
-          final depError = graph.checkAllDependenciesDone(id);
-          if (depError != null) {
-            return (code: 1, diagnostics: [depError]);
-          }
-        case 'parentChildrenComplete':
-          final childError = graph.checkParentChildrenComplete(id);
-          if (childError != null) {
-            return (code: 1, diagnostics: [childError]);
-          }
-        case 'noLiveChildren':
-          final liveChildError = graph.checkNoLiveChildren(id);
-          if (liveChildError != null) {
-            return (code: 1, diagnostics: [liveChildError]);
-          }
-        case 'noLiveDependants':
-          final depError = graph.checkNoLiveDependants(id);
-          if (depError != null) {
-            return (code: 1, diagnostics: [depError]);
-          }
-        default:
+    for (final fieldName in transition.requiredFields) {
+      final spec = workflow.evidenceFields[fieldName];
+      if (spec != null && spec.cliOption != null) {
+        final supplied = cliOptions[spec.cliOption!];
+        if (supplied == null || supplied.trim().isEmpty) {
           return (
-            code: 1,
+            code: 2,
             diagnostics: [
               Diagnostic(
                 location: id,
-                rule: 'workflow.unknown_check',
-                reason: 'Unknown workflow check "$checkName".',
-                repair: 'Register check "$checkName" in the engine.',
+                field: spec.cliOption,
+                rule: 'cli.usage',
+                reason:
+                    '"${transition.action}" requires a nonblank --${spec.cliOption}.',
+                repair: 'Supply --${spec.cliOption} "<value>".',
               ),
             ],
           );
+        }
+      }
+    }
+
+    for (final checkName in transition.checks) {
+      final registered = registry.lookup(checkName);
+      if (registered.snapshot != null) {
+        final diag = registered.snapshot!(
+          SnapshotCheckContext(
+            graph: graph,
+            id: id,
+            action: transition.action,
+            actor: actor,
+            terminal: terminal,
+          ),
+        );
+        if (diag != null) {
+          return (code: 1, diagnostics: [diag]);
+        }
       }
     }
 
@@ -2082,8 +1981,7 @@ class DandoriEngine {
     required String id,
     required TransitionSpec transition,
     required ActorPair actor,
-    required String? reason,
-    required String? review,
+    required Map<String, String> cliOptions,
     required String timestamp,
   }) {
     final stored = graph.byId[id]!;
@@ -2100,27 +1998,40 @@ class DandoriEngine {
       'to': targetStatus,
       'person': actor.person,
       'agent': actor.agent,
-      'channel': 'cli',
+      'channel': workflow.cliChannel,
       'at': timestamp,
     };
 
-    if (transition.requiredFields.contains('reason')) {
-      event['reason'] = reason!;
-    }
-    if (transition.requiredFields.contains('review')) {
-      event['review'] = review!;
-    }
-    if (transition.requiredFields.contains('pass')) {
-      event['pass'] = replay.latestPassPosition!;
-    }
-    if (transition.requiredFields.contains('assurance')) {
-      event['assurance'] = 'attested';
+    for (final fieldName in transition.requiredFields) {
+      final spec = workflow.evidenceFields[fieldName];
+      if (spec == null) continue;
+      switch (spec.kind) {
+        case EvidenceKind.nonblankText:
+          if (spec.cliOption != null) {
+            event[fieldName] = cliOptions[spec.cliOption!]!;
+          }
+        case EvidenceKind.constantString:
+          event[fieldName] = spec.constantValue!;
+        case EvidenceKind.passPosition:
+          event[fieldName] = replay.latestPassPosition!;
+        case EvidenceKind.locksMap:
+          // Populated below when LockEffect.computeAndSet runs.
+          break;
+        case EvidenceKind.orderedSectionList:
+        case EvidenceKind.editSectionTarget:
+          break;
+      }
     }
 
     switch (transition.lockEffect) {
       case LockEffect.computeAndSet:
         final computedLocks = codec.computeLocks(stored.item);
-        event['locks'] = computedLocks;
+        for (final fieldName in transition.requiredFields) {
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.locksMap) {
+            event[fieldName] = computedLocks;
+          }
+        }
         newFields['locks'] = Map<String, String>.from(computedLocks);
       case LockEffect.clear:
         newFields.remove('locks');
@@ -2173,7 +2084,7 @@ class DandoriEngine {
         if (replaceId == null || r.item.fields['id'] != replaceId) r,
       candidateStored,
     ];
-    final nextGraph = analyzeGraph(nextRecords, codec);
+    final nextGraph = analyzeGraph(nextRecords, codec, registry: registry);
     return (revision: revision, diagnostics: nextGraph.diagnostics);
   }
 
@@ -2262,7 +2173,7 @@ class DandoriEngine {
       return (
         body: null,
         error: Diagnostic(
-          location: 'create',
+          location: workflow.createAction,
           field: 'text-file',
           rule: 'markdown.body',
           reason: error.message,
@@ -2308,14 +2219,6 @@ class DandoriEngine {
       }
     }
     return copy;
-  }
-
-  bool _mapsEqual(Map<String, String> a, Map<String, String> b) {
-    if (a.length != b.length) return false;
-    for (final entry in a.entries) {
-      if (b[entry.key] != entry.value) return false;
-    }
-    return true;
   }
 
   Result _writeSuccessResult({
@@ -2384,7 +2287,7 @@ class DandoriEngine {
     }
 
     const booleanFlags = {'json', 'dry-run'};
-    const singleValueOptions = {
+    final singleValueOptions = <String>{
       'kind',
       'status',
       'plan',
@@ -2392,13 +2295,13 @@ class DandoriEngine {
       'person',
       'agent',
       'revision',
-      'reason',
-      'review',
       'section',
       'summary',
       'text-file',
       'parent',
       'assignee',
+      for (final spec in workflow.evidenceFields.values)
+        if (spec.cliOption != null) spec.cliOption!,
     };
     const multiValueOptions = {'design', 'depends'};
 

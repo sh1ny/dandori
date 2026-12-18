@@ -1,5 +1,6 @@
-import '../dandori.dart';
+import 'checks.dart';
 import 'codec.dart';
+import 'types.dart';
 import 'workflow.dart';
 
 final RegExp _utcTimestampPattern = RegExp(
@@ -59,7 +60,7 @@ class ReplayResult {
     required this.latestPassPosition,
     required this.latestPassLocks,
     required this.latestPassReview,
-    required this.hasAcceptedEvent,
+    required this.hasGrantedChildren,
     required this.statusBeforeLatestBlock,
     required this.diagnostics,
   });
@@ -72,7 +73,7 @@ class ReplayResult {
   final int? latestPassPosition;
   final Map<String, String>? latestPassLocks;
   final String? latestPassReview;
-  final bool hasAcceptedEvent;
+  final bool hasGrantedChildren;
   final String? statusBeforeLatestBlock;
   final List<Diagnostic> diagnostics;
 }
@@ -83,9 +84,17 @@ void assertRecordIntegrity(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  CheckRegistry? registry,
 }) {
+  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  effectiveRegistry.validateWorkflow(codec.workflow);
   validateRecordFieldsAndShapes(item, codec);
-  final result = replayRecordHistory(item, codec, planOwner: planOwner);
+  final result = replayRecordHistory(
+    item,
+    codec,
+    planOwner: planOwner,
+    registry: effectiveRegistry,
+  );
   if (result.diagnostics.isNotEmpty) {
     final first = result.diagnostics.first;
     throw FormatException('${first.reason} (${first.rule})');
@@ -98,11 +107,14 @@ ReplayResult inspectRecordIntegrity(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  CheckRegistry? registry,
 }) {
+  final effectiveRegistry = registry ?? defaultCheckRegistry;
   final location = item.fields['id'] is String
       ? item.fields['id'] as String
       : '<record>';
   try {
+    effectiveRegistry.validateWorkflow(codec.workflow);
     validateRecordFieldsAndShapes(item, codec);
   } on FormatException catch (error) {
     return ReplayResult(
@@ -116,7 +128,7 @@ ReplayResult inspectRecordIntegrity(
       latestPassPosition: null,
       latestPassLocks: null,
       latestPassReview: null,
-      hasAcceptedEvent: false,
+      hasGrantedChildren: false,
       statusBeforeLatestBlock: null,
       diagnostics: [
         Diagnostic(
@@ -128,17 +140,26 @@ ReplayResult inspectRecordIntegrity(
       ],
     );
   }
-  return replayRecordHistory(item, codec, planOwner: planOwner);
+  return replayRecordHistory(
+    item,
+    codec,
+    planOwner: planOwner,
+    registry: effectiveRegistry,
+  );
 }
 
 /// Replays the history of a structurally valid [item] using the rules in
-/// [codec.workflow].
+/// [codec.workflow] and [registry].
 ReplayResult replayRecordHistory(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  CheckRegistry? registry,
 }) {
+  final effectiveRegistry = registry ?? defaultCheckRegistry;
   final workflow = codec.workflow;
+  effectiveRegistry.validateWorkflow(workflow);
+
   final kindName = item.fields['kind'] as String;
   final kindSpec = workflow.kinds[kindName]!;
   final id = item.fields['id'] as String;
@@ -160,8 +181,9 @@ ReplayResult replayRecordHistory(
   int? latestPassPosition;
   Map<String, String>? latestPassLocks;
   String? latestPassReview;
-  var hasAcceptedEvent = false;
+  var hasGrantedChildren = false;
   String? statusBeforeLatestBlock;
+  var seenNonBootstrapChannel = false;
 
   void fail(String rule, String reason, String repair, {String? field}) {
     diagnostics.add(
@@ -239,10 +261,22 @@ ReplayResult replayRecordHistory(
       fail(
         'evidence.channel',
         'Event $pos has invalid channel "$channel".',
-        'Use channel "cli" or "bootstrap".',
+        'Use one of: ${workflow.allowedChannels.join(', ')}.',
         field: fieldLabel,
       );
       break;
+    }
+    if (channel == workflow.bootstrapChannel && seenNonBootstrapChannel) {
+      fail(
+        'evidence.bootstrap_after_cli',
+        'Event $pos uses "${workflow.bootstrapChannel}" after a "${workflow.cliChannel}" event.',
+        'Bootstrap events may appear only before the first CLI event.',
+        field: fieldLabel,
+      );
+      break;
+    }
+    if (channel != workflow.bootstrapChannel) {
+      seenNonBootstrapChannel = true;
     }
     if (at is! String || !isValidUtcTimestamp(at)) {
       fail(
@@ -257,10 +291,10 @@ ReplayResult replayRecordHistory(
     final actor = ActorPair(person, agent as String?);
 
     if (i == 0) {
-      if (action != 'create') {
+      if (action != workflow.createAction) {
         fail(
           'states.create',
-          'Event 1 must be "create", found "$action".',
+          'Event 1 must be "${workflow.createAction}", found "$action".',
           'Restore the creation event at history[1].',
           field: fieldLabel,
         );
@@ -270,19 +304,19 @@ ReplayResult replayRecordHistory(
         fail(
           'evidence.extra_fields',
           'Create event 1 contains unexpected fields.',
-          'Remove fields not specified for create.',
+          'Remove fields not specified for "${workflow.createAction}".',
           field: fieldLabel,
         );
         break;
       }
-      final allowedInitial = channel == 'bootstrap'
+      final allowedInitial = channel == workflow.bootstrapChannel
           ? kindSpec.bootstrapInitialStatuses
           : {kindSpec.initialStatus};
       if (!allowedInitial.contains(to)) {
         fail(
           'states.create',
           'Create event with channel "$channel" cannot start at status "$to".',
-          'Start at "${kindSpec.initialStatus}" for CLI creation.',
+          'Start at "${kindSpec.initialStatus}" for "${workflow.cliChannel}" creation.',
           field: fieldLabel,
         );
         break;
@@ -290,25 +324,29 @@ ReplayResult replayRecordHistory(
       currentStatus = to;
       createAuthor = actor;
       lastAuthor = actor;
+      if (kindSpec.isRoot && kindSpec.canHaveChildrenIn.contains(to)) {
+        hasGrantedChildren = true;
+      }
       continue;
     }
 
-    if (action == 'create') {
+    if (action == workflow.createAction) {
       fail(
         'states.create',
-        'Duplicate create event at position $pos.',
-        'Remove duplicate create events from history.',
+        'Duplicate "${workflow.createAction}" event at position $pos.',
+        'Remove duplicate creation events from history.',
         field: fieldLabel,
       );
       break;
     }
 
-    if (action == 'edit') {
-      if (!_hasExactKeys(event, {...baseKeys, 'section'})) {
+    if (action == workflow.editAction) {
+      final sectionField = workflow.editSectionField;
+      if (!_hasExactKeys(event, {...baseKeys, sectionField})) {
         fail(
           'evidence.fields',
-          'Edit event $pos must contain only base fields plus "section".',
-          'Record the exact edited section name and remove extra fields.',
+          'Edit event $pos must contain only base fields plus "$sectionField".',
+          'Record the exact edited target and remove extra fields.',
           field: fieldLabel,
         );
         break;
@@ -317,23 +355,28 @@ ReplayResult replayRecordHistory(
         fail(
           'states.edit',
           'Edit event $pos changed status from "$currentStatus" to "$to".',
-          'Keep status unchanged on edit events.',
+          'Keep status unchanged on "${workflow.editAction}" events.',
           field: fieldLabel,
         );
         break;
       }
-      final section = event['section'];
-      if (section is! String || section.trim().isEmpty) {
-        fail(
-          'evidence.section',
-          'Edit event $pos has invalid "section" value.',
-          'Provide a valid section name, Design#<key>, or summary.',
-          field: fieldLabel,
-        );
+      final sectionError = _validateEvidenceField(
+        fieldName: sectionField,
+        value: event[sectionField],
+        workflow: workflow,
+        kindSpec: kindSpec,
+        id: id,
+        fieldLabel: fieldLabel,
+        position: pos,
+      );
+      if (sectionError != null) {
+        diagnostics.add(sectionError);
         break;
       }
+      final section = event[sectionField] as String;
 
-      final matchedRule = _matchEditRule(
+      final matchedRule = matchEditRuleForWrite(
+        workflow: workflow,
         kindSpec: kindSpec,
         status: currentStatus!,
         section: section,
@@ -341,7 +384,7 @@ ReplayResult replayRecordHistory(
       if (matchedRule == null) {
         fail(
           'states.edit',
-          'Section "$section" is not editable on "$kindName" in status "$currentStatus" at event $pos.',
+          'Target "$section" is not editable on "$kindName" in status "$currentStatus" at event $pos.',
           'Restore the record from before the unauthorized edit.',
           field: fieldLabel,
         );
@@ -369,30 +412,39 @@ ReplayResult replayRecordHistory(
       continue;
     }
 
-    if (action == 'import') {
-      if (!_hasExactKeys(event, {...baseKeys, 'reason', 'sections'})) {
+    if (action == workflow.importAction) {
+      final expectedKeys = {...baseKeys, ...kindSpec.importRequiredFields};
+      if (!_hasExactKeys(event, expectedKeys)) {
         fail(
           'evidence.fields',
-          'Import event $pos must contain only base fields plus "reason" and "sections".',
-          'Record reason and changed section names on import.',
+          'Import event $pos fields do not match ${expectedKeys.toList()}.',
+          'Record only the fields specified for "${workflow.importAction}".',
           field: fieldLabel,
         );
         break;
       }
-      if (!kindSpec.importableStatuses.contains(currentStatus)) {
+      if (!kindSpec.importableStatuses.contains(currentStatus) ||
+          kindSpec.importActor == null) {
         fail(
           'states.import',
           'Import is not allowed on "$kindName" in status "$currentStatus" at event $pos.',
-          'Import applies only to draft plans.',
+          'Import applies only in workflow-defined importable statuses.',
           field: fieldLabel,
         );
         break;
       }
-      if (actor.agent != null) {
+      final actorError = checkActorRole(
+        role: kindSpec.importActor!,
+        actor: actor,
+        createAuthor: createAuthor,
+        planOwner: effectiveOwner,
+        effectiveAssignee: effectiveAssignee,
+      );
+      if (actorError != null) {
         fail(
           'states.actor',
-          'Import event $pos must be performed directly by a person (agent: null).',
-          'Run import directly as a person without --agent.',
+          'Unauthorized import at event $pos: $actorError',
+          'Perform "${workflow.importAction}" as an authorized actor.',
           field: fieldLabel,
         );
         break;
@@ -401,31 +453,29 @@ ReplayResult replayRecordHistory(
         fail(
           'states.import',
           'Import event $pos changed status from "$currentStatus" to "$to".',
-          'Keep status unchanged on import.',
+          'Keep status unchanged on "${workflow.importAction}".',
           field: fieldLabel,
         );
         break;
       }
-      final reason = event['reason'];
-      if (reason is! String || reason.trim().isEmpty) {
-        fail(
-          'evidence.reason',
-          'Import event $pos requires a nonblank reason.',
-          'Supply a nonblank reason for the import.',
-          field: fieldLabel,
+      var evidenceFailed = false;
+      for (final fieldName in kindSpec.importRequiredFields) {
+        final err = _validateEvidenceField(
+          fieldName: fieldName,
+          value: event[fieldName],
+          workflow: workflow,
+          kindSpec: kindSpec,
+          id: id,
+          fieldLabel: fieldLabel,
+          position: pos,
         );
-        break;
+        if (err != null) {
+          diagnostics.add(err);
+          evidenceFailed = true;
+          break;
+        }
       }
-      final rawSections = event['sections'];
-      if (!_isOrderedSectionSubset(rawSections, kindSpec.sectionNames)) {
-        fail(
-          'evidence.sections',
-          'Import event $pos has invalid or out-of-order "sections".',
-          'List distinct level-two section names in document order.',
-          field: fieldLabel,
-        );
-        break;
-      }
+      if (evidenceFailed) break;
       lastAuthor = actor;
       continue;
     }
@@ -441,11 +491,12 @@ ReplayResult replayRecordHistory(
       break;
     }
 
-    final expectedKeys = <String>{
-      ...baseKeys,
+    final requiredForEvent = <String>{
       ...transition.requiredFields,
-      if (channel == 'bootstrap') ...transition.bootstrapExtraFields,
+      if (channel == workflow.bootstrapChannel)
+        ...transition.bootstrapExtraFields,
     };
+    final expectedKeys = <String>{...baseKeys, ...requiredForEvent};
     if (!_hasExactKeys(event, expectedKeys)) {
       fail(
         'evidence.fields',
@@ -496,129 +547,77 @@ ReplayResult replayRecordHistory(
       break;
     }
 
-    // Validate required evidence field values.
-    if (transition.requiredFields.contains('reason')) {
-      final reason = event['reason'];
-      if (reason is! String || reason.trim().isEmpty) {
-        fail(
-          'evidence.reason',
-          'Action "$action" at event $pos requires a nonblank reason.',
-          'Provide a nonblank reason string.',
-          field: fieldLabel,
-        );
-        break;
-      }
-    }
-    if (transition.requiredFields.contains('review')) {
-      final review = event['review'];
-      if (review is! String || review.trim().isEmpty) {
-        fail(
-          'evidence.review',
-          'Action "$action" at event $pos requires a nonblank review reference.',
-          'Provide a nonblank review string.',
-          field: fieldLabel,
-        );
-        break;
-      }
-    }
-    if (transition.requiredFields.contains('assurance')) {
-      if (event['assurance'] != 'attested') {
-        fail(
-          'evidence.assurance',
-          'Action "$action" at event $pos requires assurance "attested".',
-          'Set assurance to "attested".',
-          field: fieldLabel,
-        );
-        break;
-      }
-    }
-    if (channel == 'bootstrap' &&
-        transition.bootstrapExtraFields.contains('decision')) {
-      final decision = event['decision'];
-      if (decision is! String || decision.trim().isEmpty) {
-        fail(
-          'evidence.decision',
-          'Bootstrap "$action" at event $pos requires a nonblank decision reference.',
-          'Provide a nonblank decision reference.',
-          field: fieldLabel,
-        );
-        break;
-      }
-    }
-
+    // Validate all required evidence fields from Workflow.evidenceFields.
     Map<String, String>? eventLocks;
-    if (transition.requiredFields.contains('locks')) {
-      eventLocks = parseLocksMap(event['locks'], kindSpec);
-      if (eventLocks == null) {
-        fail(
-          'digests.locks',
-          'Action "$action" at event $pos has an invalid locks map.',
-          'Record valid 64-hex SHA-256 digests for all locked fields.',
-          field: fieldLabel,
-        );
+    String? eventReviewText;
+    var evidenceFailed = false;
+    for (final fieldName in requiredForEvent) {
+      final err = _validateEvidenceField(
+        fieldName: fieldName,
+        value: event[fieldName],
+        workflow: workflow,
+        kindSpec: kindSpec,
+        id: id,
+        fieldLabel: fieldLabel,
+        position: pos,
+      );
+      if (err != null) {
+        diagnostics.add(err);
+        evidenceFailed = true;
         break;
       }
+      final spec = workflow.evidenceFields[fieldName];
+      if (spec != null) {
+        if (spec.kind == EvidenceKind.locksMap) {
+          eventLocks = parseLocksMap(event[fieldName], kindSpec, workflow);
+        } else if (spec.kind == EvidenceKind.nonblankText &&
+            transition.lockEffect == LockEffect.computeAndSet) {
+          eventReviewText ??= event[fieldName] as String;
+        }
+      }
     }
+    if (evidenceFailed) break;
 
-    // Execute replay-time named checks referenced by the workflow transition.
+    // Run every registered replay check named on the transition.
     var checkFailed = false;
     for (final checkName in transition.checks) {
-      switch (checkName) {
-        case 'distinctReviewer':
-          if (lastAuthor != null && actor == lastAuthor) {
-            fail(
-              'evidence.self_review',
-              'Reviewer (${actor.person}, ${actor.agent}) matches latest author at event $pos.',
-              'Have a distinct person or agent review and pass the proposal.',
-              field: fieldLabel,
-            );
-            checkFailed = true;
-          }
-        case 'immediatelyAfterPass':
-          if (latestPassPosition == null || pos != latestPassPosition + 1) {
-            fail(
-              'evidence.pass_order',
-              'Action "$action" at event $pos must immediately follow the latest pass event.',
-              'Re-submit and obtain a fresh pass before accepting.',
-              field: fieldLabel,
-            );
-            checkFailed = true;
-          }
-        case 'locksMatchLatestPass':
-          final passRef = event['pass'];
-          if (passRef is! int ||
-              latestPassPosition == null ||
-              passRef != latestPassPosition) {
-            fail(
-              'evidence.pass_ref',
-              'Action "$action" at event $pos references pass "$passRef", expected $latestPassPosition.',
-              'Reference the exact one-based position of the immediately preceding pass.',
-              field: fieldLabel,
-            );
-            checkFailed = true;
-          }
-        default:
-          // Checks like noBlockingQuestions, parentChildrenComplete,
-          // noLiveChildren, noBlockedAncestor, allDependenciesDone,
-          // noLiveDependants, structuralValid, and terminalConfirm are
-          // enforced on final state, graph validation, or write time.
+      final registered = effectiveRegistry.lookup(checkName);
+      if (registered.replay != null) {
+        final diag = registered.replay!(
+          ReplayCheckContext(
+            id: id,
+            position: pos,
+            fieldLabel: fieldLabel,
+            action: action,
+            actor: actor,
+            event: event,
+            lastAuthor: lastAuthor,
+            latestPassPosition: latestPassPosition,
+            latestPassLocks: latestPassLocks,
+            workflow: workflow,
+          ),
+        );
+        if (diag != null) {
+          diagnostics.add(diag);
+          checkFailed = true;
           break;
+        }
       }
-      if (checkFailed) break;
     }
     if (checkFailed) break;
 
-    if (kindSpec.blockedStatus != null && to == kindSpec.blockedStatus) {
+    if (transition.setsBlocked) {
       statusBeforeLatestBlock = currentStatus;
     } else if (transition.restoreBeforeBlock) {
       statusBeforeLatestBlock = null;
     }
 
-    if (action == 'submit') {
+    if (transition.recordsAuthorship) {
       lastAuthor = actor;
     }
-    if (action == 'accept') {
-      hasAcceptedEvent = true;
+    if (transition.grantsChildren ||
+        (kindSpec.isRoot && kindSpec.canHaveChildrenIn.contains(to))) {
+      hasGrantedChildren = true;
     }
 
     switch (transition.lockEffect) {
@@ -627,7 +626,7 @@ ReplayResult replayRecordHistory(
         activeLocks = eventLocks;
         latestPassPosition = pos;
         latestPassLocks = eventLocks;
-        latestPassReview = event['review'] as String?;
+        latestPassReview = eventReviewText;
       case LockEffect.clear:
         hasActiveLocks = false;
         activeLocks = null;
@@ -659,7 +658,11 @@ ReplayResult replayRecordHistory(
           field: 'locks',
         );
       } else {
-        final storedLocks = parseLocksMap(item.fields['locks'], kindSpec);
+        final storedLocks = parseLocksMap(
+          item.fields['locks'],
+          kindSpec,
+          workflow,
+        );
         if (storedLocks == null) {
           fail(
             'digests.invalid_locks',
@@ -668,7 +671,7 @@ ReplayResult replayRecordHistory(
             field: 'locks',
           );
         } else {
-          if (activeLocks == null || !_mapsEqual(storedLocks, activeLocks)) {
+          if (activeLocks == null || !lockMapsEqual(storedLocks, activeLocks)) {
             fail(
               'digests.pass_mismatch',
               'Front matter locks do not match the latest pass event locks.',
@@ -677,7 +680,7 @@ ReplayResult replayRecordHistory(
             );
           }
           final computed = codec.computeLocks(item);
-          if (!_mapsEqual(storedLocks, computed)) {
+          if (!lockMapsEqual(storedLocks, computed)) {
             final drifted = [
               for (final key in computed.keys)
                 if (storedLocks[key] != computed[key]) key,
@@ -685,7 +688,7 @@ ReplayResult replayRecordHistory(
             fail(
               'digests.content_mismatch',
               'Locked content does not match digests for: ${drifted.join(', ')}.',
-              'Restore the reviewed content or run revise before making changes.',
+              'Restore the reviewed content or revise before making changes.',
               field: 'locks',
             );
           }
@@ -700,8 +703,8 @@ ReplayResult replayRecordHistory(
         if (hasBlocking) {
           fail(
             'digests.blocking_questions',
-            'A locked plan cannot contain blocking open questions.',
-            'Revise the plan, resolve all blocking questions, and obtain a fresh pass.',
+            'A locked record cannot contain blocking open questions.',
+            'Revise, resolve all blocking questions, and obtain a fresh pass.',
             field: questionsSpec.name,
           );
         }
@@ -725,10 +728,102 @@ ReplayResult replayRecordHistory(
     latestPassPosition: latestPassPosition,
     latestPassLocks: latestPassLocks,
     latestPassReview: latestPassReview,
-    hasAcceptedEvent: hasAcceptedEvent,
+    hasGrantedChildren: hasGrantedChildren,
     statusBeforeLatestBlock: statusBeforeLatestBlock,
     diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
   );
+}
+
+Diagnostic? _validateEvidenceField({
+  required String fieldName,
+  required Object? value,
+  required Workflow workflow,
+  required KindSpec kindSpec,
+  required String id,
+  required String fieldLabel,
+  required int position,
+}) {
+  final spec = workflow.evidenceFields[fieldName];
+  if (spec == null) {
+    return Diagnostic(
+      location: id,
+      field: fieldLabel,
+      rule: 'workflow.unknown_evidence',
+      reason: 'Workflow references unknown evidence field "$fieldName".',
+      repair: 'Define "$fieldName" in Workflow.evidenceFields.',
+    );
+  }
+  switch (spec.kind) {
+    case EvidenceKind.nonblankText:
+      if (value is! String || value.trim().isEmpty) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'evidence.$fieldName',
+          reason:
+              'Event $position requires a nonblank string for "$fieldName".',
+          repair: 'Provide a nonblank value for "$fieldName".',
+        );
+      }
+      return null;
+    case EvidenceKind.constantString:
+      if (value != spec.constantValue) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'evidence.$fieldName',
+          reason:
+              'Event $position requires "$fieldName" to equal "${spec.constantValue}".',
+          repair: 'Set "$fieldName" to "${spec.constantValue}".',
+        );
+      }
+      return null;
+    case EvidenceKind.passPosition:
+      if (value is! int || value < 1) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'evidence.$fieldName',
+          reason:
+              'Event $position requires a positive integer for "$fieldName".',
+          repair: 'Record the one-based integer position of the passing event.',
+        );
+      }
+      return null;
+    case EvidenceKind.locksMap:
+      if (parseLocksMap(value, kindSpec, workflow) == null) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'digests.locks',
+          reason: 'Event $position has an invalid locks map in "$fieldName".',
+          repair: 'Record valid 64-hex SHA-256 digests for all locked fields.',
+        );
+      }
+      return null;
+    case EvidenceKind.orderedSectionList:
+      if (!_isOrderedSectionSubset(value, kindSpec.sectionNames)) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'evidence.$fieldName',
+          reason: 'Event $position has invalid or out-of-order "$fieldName".',
+          repair: 'List distinct level-two section names in document order.',
+        );
+      }
+      return null;
+    case EvidenceKind.editSectionTarget:
+      if (value is! String || value.trim().isEmpty) {
+        return Diagnostic(
+          location: id,
+          field: fieldLabel,
+          rule: 'evidence.$fieldName',
+          reason: 'Event $position has an invalid "$fieldName" value.',
+          repair: 'Provide a valid section name, block address, or summary.',
+        );
+      }
+      return null;
+  }
 }
 
 bool isValidUtcTimestamp(String value) {
@@ -766,14 +861,17 @@ String formatUtcTimestamp(DateTime dt) {
       'T${two(utc.hour)}:${two(utc.minute)}:${two(utc.second)}Z';
 }
 
-EditRule? _matchEditRule({
+/// Finds the first [EditRule] in [kindSpec] that allows editing [section] in
+/// [status].
+EditRule? matchEditRuleForWrite({
+  required Workflow workflow,
   required KindSpec kindSpec,
   required String status,
   required String section,
 }) {
   for (final rule in kindSpec.editRules) {
     if (!rule.statuses.contains(status)) continue;
-    if (rule.allowSummary && section == 'summary') {
+    if (rule.allowSummary && section == workflow.summaryFieldName) {
       return rule;
     }
     if (rule.allowAnySection && kindSpec.sectionByName(section) != null) {
@@ -789,13 +887,6 @@ EditRule? _matchEditRule({
   }
   return null;
 }
-
-/// Exposed for the write engine to find the edit rule for a section edit.
-EditRule? matchEditRuleForWrite({
-  required KindSpec kindSpec,
-  required String status,
-  required String section,
-}) => _matchEditRule(kindSpec: kindSpec, status: status, section: section);
 
 bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
   final designSpec = kindSpec.designSection;
@@ -818,12 +909,17 @@ String? checkActorRole({
       return null;
     case ActorRole.reviewer:
       return null;
+    case ActorRole.directPerson:
+      if (actor.agent != null) {
+        return 'this action must be performed directly by a person (agent: null).';
+      }
+      return null;
     case ActorRole.owner:
       if (actor.agent != null) {
         return 'owner actions require agent to be null.';
       }
       if (planOwner != null && actor.person != planOwner) {
-        return 'person "${actor.person}" is not the plan owner "$planOwner".';
+        return 'person "${actor.person}" is not the owner "$planOwner".';
       }
       return null;
     case ActorRole.assignee:
@@ -837,20 +933,19 @@ String? checkActorRole({
           actor.agent == null &&
           (planOwner == null || actor.person == planOwner);
       if (!isAuthor && !isOwner) {
-        return 'actor (${actor.person}, ${actor.agent}) is neither the author nor the plan owner "$planOwner".';
+        return 'actor (${actor.person}, ${actor.agent}) is neither the author nor the owner "$planOwner".';
       }
       return null;
   }
 }
 
-Map<String, String>? parseLocksMap(Object? raw, KindSpec kindSpec) {
+Map<String, String>? parseLocksMap(
+  Object? raw,
+  KindSpec kindSpec,
+  Workflow workflow,
+) {
   if (raw is! Map<String, Object?>) return null;
-  final expectedKeys = <String>{
-    ...kindSpec.lockedSections,
-    'title',
-    'summary',
-    'identity',
-  };
+  final expectedKeys = workflow.expectedLockKeys(kindSpec);
   if (raw.length != expectedKeys.length ||
       !raw.keys.every(expectedKeys.contains)) {
     return null;
@@ -864,6 +959,14 @@ Map<String, String>? parseLocksMap(Object? raw, KindSpec kindSpec) {
     parsed[entry.key] = value;
   }
   return parsed;
+}
+
+bool lockMapsEqual(Map<String, String> a, Map<String, String> b) {
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (b[entry.key] != entry.value) return false;
+  }
+  return true;
 }
 
 bool _isOrderedSectionSubset(Object? raw, List<String> sectionNames) {
@@ -880,11 +983,3 @@ bool _isOrderedSectionSubset(Object? raw, List<String> sectionNames) {
 
 bool _hasExactKeys(Map<String, Object?> map, Set<String> expected) =>
     map.length == expected.length && map.keys.every(expected.contains);
-
-bool _mapsEqual(Map<String, String> a, Map<String, String> b) {
-  if (a.length != b.length) return false;
-  for (final entry in a.entries) {
-    if (b[entry.key] != entry.value) return false;
-  }
-  return true;
-}
