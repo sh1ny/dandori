@@ -681,6 +681,18 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
           .copy();
   final snapshot = buildReviewSnapshot(stored.item, ctx.graph.codec);
 
+  final reportFieldName = _structuredJsonFieldName(
+    ctx.graph.workflow,
+    ctx.transition,
+  );
+  if (reportFieldName == null) {
+    return fail(
+      'review.report_field_missing',
+      'Transition "${ctx.transition.action}" declares no structured JSON evidence field.',
+      'Declare one EvidenceKind.structuredJson field in transition.requiredFields.',
+    );
+  }
+
   final newAdvice = <ReviewFindingRecord>[];
   final evaluated = _evaluateReport(
     reportObj: decoded,
@@ -694,7 +706,7 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
     codec: ctx.graph.codec,
     kindSpec: kindSpec,
     transition: ctx.transition,
-    fieldLabel: 'report',
+    fieldLabel: reportFieldName,
     newAdviceOut: newAdvice,
   );
   if (evaluated.diagnostic != null) {
@@ -717,7 +729,9 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
   };
 
   final sectionEdits = <String, String>{};
-  final adviceSection = kindSpec.adviceSection;
+  final adviceSection = ctx.transition.writesSections.isEmpty
+      ? null
+      : ctx.transition.writesSections.first;
   if (adviceSection != null && newAdvice.isNotEmpty) {
     final currentNotes = stored.item.sections[adviceSection];
     if (currentNotes != null) {
@@ -732,7 +746,7 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
   }
 
   return (
-    eventFields: {'report': storedReport},
+    eventFields: {reportFieldName: storedReport},
     sectionEdits: sectionEdits,
     extraResultData: const {},
     diagnostics: const [],
@@ -776,17 +790,34 @@ PromptAugmentResult augmentAcceptWithReviewAdvice(PromptAugmentContext ctx) {
   );
 }
 
-/// Replay check `reviewVerdict`: validates each stored review event's `report`,
-/// snapshot, findings, decisions, verdict, and (for passes) snapshot locks.
+/// Replay check `reviewVerdict`: validates each stored review event's
+/// structured report, snapshot, findings, decisions, verdict, and (for passes)
+/// snapshot locks.
 Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
-  final rawReport = ctx.event['report'];
+  final reportFieldName = _structuredJsonFieldName(
+    ctx.workflow,
+    ctx.transition,
+  );
+  if (reportFieldName == null) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.report_field_missing',
+      reason:
+          'Transition "${ctx.action}" declares no structured JSON evidence field.',
+      repair: 'Declare one EvidenceKind.structuredJson field in transition.requiredFields.',
+    );
+  }
+  final rawReport = ctx.event[reportFieldName];
   if (rawReport is! Map<String, Object?>) {
     return Diagnostic(
       location: ctx.id,
       field: ctx.fieldLabel,
       rule: 'review.report_missing',
-      reason: 'Event ${ctx.position} is missing a valid "report" object.',
-      repair: 'Restore the structured review report for event ${ctx.position}.',
+      reason:
+          'Event ${ctx.position} is missing a valid "$reportFieldName" object.',
+      repair:
+          'Restore the structured review report "$reportFieldName" for event ${ctx.position}.',
     );
   }
 
@@ -1276,31 +1307,53 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
       .where((f) => f.disposition == 'open')
       .toList();
   final mustRequest = remainingBlockers.isNotEmpty || hasBlockingQuestions;
-  final isPassTransition = transition.lockEffect == LockEffect.computeAndSet;
+  final role = transition.verdictRole;
+  if (role == null) {
+    return (
+      diagnostic: fail(
+        'review.verdict_role',
+        'Transition "${transition.action}" uses reviewVerdict without an explicit verdictRole.',
+        'Set verdictRole to VerdictRole.pass or VerdictRole.request on "${transition.action}".',
+      ),
+    );
+  }
+  final isPassTransition = role == VerdictRole.pass;
 
   if (mustRequest && isPassTransition) {
-    final requestAction = _siblingReviewAction(kindSpec, passTransition: false);
+    final requestAction = _siblingReviewAction(kindSpec, VerdictRole.request);
     final reasons = <String>[
       if (remainingBlockers.isNotEmpty)
         'open blockers: ${remainingBlockers.map((f) => f.id).join(', ')}',
       if (hasBlockingQuestions) 'blocking open questions remain',
     ];
+    final requiredText = requestAction == null
+        ? 'a request transition is required'
+        : 'required action is "$requestAction"';
+    final repairText = requestAction == null
+        ? 'Use the workflow request transition with this report instead of "${transition.action}".'
+        : 'Run "$requestAction" with this report instead of "${transition.action}".';
     return (
       diagnostic: fail(
         'review.verdict_mismatch',
-        'Cannot run "${transition.action}" while ${reasons.join(' and ')}; required action is "$requestAction".',
-        'Run "$requestAction" with this report instead of "${transition.action}".',
+        'Cannot run "${transition.action}" while ${reasons.join(' and ')}; $requiredText.',
+        repairText,
       ),
     );
   }
 
   if (!mustRequest && !isPassTransition) {
-    final passAction = _siblingReviewAction(kindSpec, passTransition: true);
+    final passAction = _siblingReviewAction(kindSpec, VerdictRole.pass);
+    final requiredText = passAction == null
+        ? 'a pass transition is required'
+        : 'required action is "$passAction"';
+    final repairText = passAction == null
+        ? 'Use the workflow pass transition with this report instead of "${transition.action}".'
+        : 'Run "$passAction" with this report instead of "${transition.action}".';
     return (
       diagnostic: fail(
         'review.verdict_mismatch',
-        'Cannot run "${transition.action}" when no open blockers or blocking open questions remain; required action is "$passAction".',
-        'Run "$passAction" with this report instead of "${transition.action}".',
+        'Cannot run "${transition.action}" when no open blockers or blocking open questions remain; $requiredText.',
+        repairText,
       ),
     );
   }
@@ -1532,6 +1585,16 @@ Map<String, String> _computeSnapshotLocks({
   return result;
 }
 
+String? _structuredJsonFieldName(Workflow workflow, TransitionSpec transition) {
+  for (final fieldName in transition.requiredFields) {
+    if (workflow.evidenceFields[fieldName]?.kind ==
+        EvidenceKind.structuredJson) {
+      return fieldName;
+    }
+  }
+  return null;
+}
+
 String? _locksFieldName(Workflow workflow, TransitionSpec transition) {
   for (final fieldName in transition.requiredFields) {
     if (workflow.evidenceFields[fieldName]?.kind == EvidenceKind.locksMap) {
@@ -1541,13 +1604,11 @@ String? _locksFieldName(Workflow workflow, TransitionSpec transition) {
   return null;
 }
 
-String _siblingReviewAction(KindSpec kindSpec, {required bool passTransition}) {
+String? _siblingReviewAction(KindSpec kindSpec, VerdictRole targetRole) {
   for (final t in kindSpec.transitions.values) {
-    if (!t.checks.contains('reviewVerdict')) continue;
-    final isPass = t.lockEffect == LockEffect.computeAndSet;
-    if (isPass == passTransition) return t.action;
+    if (t.verdictRole == targetRole) return t.action;
   }
-  return passTransition ? 'pass' : 'request';
+  return null;
 }
 
 int? _activeSubmitPosition(List<Fields> history, String activeStatus) {

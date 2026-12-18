@@ -24,6 +24,8 @@ enum ActorRole {
 
 enum LockEffect { none, computeAndSet, clear, retain }
 
+enum VerdictRole { pass, request }
+
 enum EvidenceKind {
   nonblankText,
   passPosition,
@@ -89,6 +91,8 @@ class TransitionSpec {
     this.requiredFields = const {},
     this.bootstrapExtraFields = const {},
     this.lockEffect = LockEffect.none,
+    this.verdictRole,
+    this.writesSections = const {},
     this.checks = const [],
   });
 
@@ -105,6 +109,8 @@ class TransitionSpec {
   final Set<String> requiredFields;
   final Set<String> bootstrapExtraFields;
   final LockEffect lockEffect;
+  final VerdictRole? verdictRole;
+  final Set<String> writesSections;
   final List<String> checks;
 }
 
@@ -138,7 +144,6 @@ class KindSpec {
     required this.editRules,
     required this.transitions,
     this.readStepStatuses = const {},
-    this.adviceSection,
     this.versions = const {},
     this.createFormat,
   });
@@ -171,7 +176,6 @@ class KindSpec {
   final List<EditRule> editRules;
   final Map<String, TransitionSpec> transitions;
   final Map<String, Set<String>> readStepStatuses;
-  final String? adviceSection;
   final Map<int, KindSpec> versions;
   final int? createFormat;
 
@@ -391,7 +395,6 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
   readStepStatuses: {
     'reviewPacket': {'review'},
   },
-  adviceSection: 'Notes',
   editRules: [
     EditRule(
       statuses: {'draft'},
@@ -429,6 +432,8 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
       suggest: false,
       actor: ActorRole.reviewer,
       requiredFields: {'reason', 'report'},
+      verdictRole: VerdictRole.request,
+      writesSections: {'Notes'},
       checks: ['distinctReviewer', 'reviewVerdict'],
     ),
     'pass': TransitionSpec(
@@ -438,6 +443,8 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
       actor: ActorRole.reviewer,
       requiredFields: {'review', 'locks', 'report'},
       lockEffect: LockEffect.computeAndSet,
+      verdictRole: VerdictRole.pass,
+      writesSections: {'Notes'},
       checks: ['distinctReviewer', 'reviewVerdict', 'noBlockingQuestions'],
     ),
     'revise': TransitionSpec(
