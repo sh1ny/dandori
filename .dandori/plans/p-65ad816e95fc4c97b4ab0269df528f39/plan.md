@@ -3,12 +3,28 @@ format: 1
 id: "p-65ad816e95fc4c97b4ab0269df528f39"
 kind: "plan"
 status: "review"
-summary: "Define how dandori stores a plan and its work, then build a local CLI that checks documents and returns the parts an agent needs."
+summary: "Define how dandori stores a plan and its work, then build a local CLI that takes a proposal through review, human acceptance and task execution."
+owner: "sh1ny"
 parent: null
 depends: []
 design: []
-history: [{"action":"create","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:44:01Z"},{"action":"withdraw","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z"},{"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"What"},{"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"Design"},{"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"Acceptance"},{"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z"}]
-seal: "430d68fd87c46fd0a448d6585c3cfb4f5d2040928477cecef163959927f4113b"
+history:
+  - {"action":"create","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:44:01Z"}
+  - {"action":"withdraw","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"What"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"Design"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"Acceptance"}
+  - {"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z"}
+  - {"action":"request","to":"draft","person":"sh1ny","agent":"Opus 5.5","channel":"bootstrap","at":"2026-12-18T14:56:04Z","reason":"Round 1 requested a complete execution path, work discovery and corrections to the record format."}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"summary"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"What"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"Plan"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"Design"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"Acceptance"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"Open questions"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z","section":"Notes"}
+  - {"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:56:04Z"}
+seal: {"metadata":"d2d35bafc7600b96bedb04d0aea6d57997832979dfcf90d5972ba8dcb105c929","structure":"0e905b313e3fa2c4040e92a9a88b17078e74b91ac2594740ebd08a5874cd58f0","Why":"689df86429f22d1d732b5f04f1a131fcec5a91be6f838892d62de72a1eacbd79","What":"d4449f72171988bd387b2a6340da3c2eecea5cac15baa62b042596acf4d62564","Plan":"4b4b6833a48a60137462b4097d99ce33548515845a5ee703538f0d832d55972b","Design":"07433e6605ffdaf37a8bc317f44fa8b28eb6420657e4494165c88ce8146ffb3f","Acceptance":"5b374b0dd572315b8a756ec8e2088f9907b17f53cbb3588f7963c9aae6eb3821","Open questions":"140ff6fbd47018a8896a04ab6222bda5ec7fae100b4d6a6de0cf1442ac583690","Notes":"489c9c80e66151292ead6fbd1809d4ea56970df3d872949da73ffdf0ed8deb68"}
 ---
 # The plan format and the first local CLI
 
@@ -22,19 +38,23 @@ Keep one plan. Give each part of its design a stable name so the CLI can return 
 
 Define version 1 for plans, epics, stories and tasks. Try it first with this hand-written plan. A reviewer can request changes or report a pass. Only the owner can then accept this plan. Break it down after that decision.
 
-Build a Dart library and a local Markdown CLI. The CLI should check all four kinds and show an item or part of its design. Authors can create a draft plan, replace a section, import a correction and submit or withdraw the plan for review. That is enough to write the next proposal through the CLI and try a task handoff on sample data.
+Build a Dart library and a local CLI that can take a draft through review, human acceptance and completion. A person can list the work and find a document without knowing its ID. An agent can ask for the next ready task, start it, report a blocker, resume and record evidence of completion. The agent does the work. The CLI selects it and checks each change of state.
+
+The owner decided that acceptance locks everything in the plan except Notes. A plan may own tasks directly or group them under stories or epics, up to three levels deep. Local acceptance requires a person to type a confirmation at a terminal. It records an attestation, not proof of identity.
 
 Include the development setup in the first implementation. Pin Dart with mise, install the selected Dart skills locally and keep full test runs on CI. People using the compiled CLI need none of these development tools.
 
-Do not ship an approval command until a person can approve under an identity the agent cannot use. The first CLI checks the shape and consistency of approval records, not their authenticity. It cannot authorize execution. It does not create child items, run work, amend or archive plans, assign people, sync trackers or install integrations.
+Defer amendments, archival, automatic agent dispatch, remote trackers and verified team approvals. Keep one local store. No server, tracker account or model subscription is required.
 
 ## Plan
 
-Start with a small example of each kind in test fixtures. Parse each document in isolation, then check links and status across a plan. Use the same results for a complete read and a task handoff. Add draft writes last so every write goes through the checks a reader uses.
+Astra writes this plan. Opus 5.5 reviews it. If the reviewer requests changes, the author records the request, revises the draft and submits it again. After a pass, the author appends a `bootstrap` pass event naming the reviewer, with a reference to the review and the computed locks. Copy those locks into the plan's front matter and set `status` to `passed`.
 
-For this first change, record review and the owner's decision in the review conversation before any breakdown. Until the CLI exists, the author transcribes only decisions that actually occurred. Keep the original review and decision as evidence. Do not treat a transcription as proof of identity.
+Wait for the owner's decision on that exact revision. Only after the owner accepts, the author checks the locks again and appends a `bootstrap` accept event with the owner's ID, `agent: null`, the pass number and a reference to the owner's decision. Set `status` to `accepted`. Recompute the seal after each write. The author transcribes the decision and cannot make it. Only then may the author create the first child documents by hand. Once the CLI exists, use it for all changes.
 
-After the first working CLI, compare the hand-written plan with one written through the CLI. Check how much unrelated text reaches a task and how often edits force another review. Revisit the format before adding verified reviews and approvals, then child creation and a first executor that can select and finish one ready task. Design team approval rules before implementing approvals.
+After acceptance, Astra writes failing tests. Gemini 4 Neon implements against them. Opus 5.5 reviews the code. If code review needs a fourth round, Astra takes over implementation. These roles apply to this repository, not to users of the CLI.
+
+Start with isolated document fixtures, then check links and transitions in memory. Add the Markdown store and exercise the whole path with a plan that owns one task. Try a deeper plan to check selection and inherited design text. Compare the hand-written plan with one written through the CLI before revisiting the format. Measure how much unrelated text reaches a task and how often edits require another review.
 
 ## Design
 
@@ -45,25 +65,27 @@ A store returns a record with the fields below, a title and an ordered set of Ma
 | Field | Type and allowed values |
 | --- | --- |
 | `format` | Integer `1`. Refuse other versions without rewriting them. |
-| `id` | Immutable string. Use `p-`, `e-`, `s-` or `t-` for plan, epic, story or task, followed by 32 lowercase hexadecimal digits. Generate 16 random bytes with a secure source and check uniqueness across the store, including archives. |
+| `id` | Immutable string. Use `p-`, `e-`, `s-` or `t-` for plan, epic, story or task, followed by 32 lowercase hexadecimal digits. Generate 16 random bytes with a secure source and check uniqueness across the store. |
 | `kind` | One of `plan`, `epic`, `story`, `task`. It must match the prefix. |
 | `status` | String from the transition rules below. It must equal the last event's `to`. |
 | `summary` | Nonblank single line of at most 240 Unicode scalar values. Include it in a child's context instead of copying the parent's body. |
+| `owner` | Required on plans only. Immutable nonblank person ID string. |
+| `assignee` | Optional on work items only. Nonblank person ID string. Omission means the owning plan's `owner`. |
 | `parent` | `null` for a plan. Otherwise the ID of the immediate parent. |
 | `depends` | Ordered list of distinct task IDs. Empty except on tasks. |
-| `design` | Ordered list of distinct design references. Empty on plans and epics. A story or task can use an empty list if no part applies. |
+| `design` | Ordered list of distinct design references. Empty on plans. Any work item may have references. |
 | `history` | Nonempty ordered list of events. Append one per write. Never sort by time. |
 | `locks` | Map of section names to digests. Required on `passed`, `accepted` and `done` plans and on plans dropped directly from `passed` or `accepted`. Absent otherwise. |
 
-A store also returns an opaque revision for a conditional write. The Markdown store uses `seal` for this purpose. A tracker can use its own version and keep the extra fields in metadata. Never use a tracker number, a title or a path as the dandori ID.
+A store also returns an opaque revision for a conditional write. A tracker can use its own version and keep extra fields in metadata. Never use a tracker number, a title or a path as the dandori ID.
 
-A plan owns epics, an epic owns stories and a story owns tasks. Require each level for this trial. Skipping levels would give a task several possible parent kinds and change how it inherits design references. Create children only after acceptance. A done or dropped plan retains its children and must have an acceptance event if it has children. Find children by `parent`, never by a second list in the parent.
+A plan can own epics, stories or tasks. An epic can own stories or tasks. A story can own tasks. Tasks have no children. Allow mixed child kinds. A small fix can be one task without empty grouping documents. Find children by `parent`. Require each chain to end at the plan that contains the item. Reject missing parents and invalid kinds.
 
-Only tasks in the same plan can depend on one another. Reject missing targets, self-links and cycles. A dependency must be done before work starts. A dropped dependency does not count as done. Refuse to drop a task while a live task depends on it. Here a live item is one that is neither done nor dropped.
+Create work only under an accepted plan and a live parent. A live item is neither done nor dropped. A closed plan with children must retain its accept event. Only tasks in the same plan can depend on one another. Reject missing targets, self-links, cycles and new dependencies on dropped tasks. A dependency must be done before work starts. Refuse to drop a task while a live task depends on it.
 
 ### [markdown] Markdown encoding and addresses
 
-Use UTF-8 without a byte order mark. Accept LF or CRLF and normalize to LF before parsing or hashing. Reject bare carriage returns and NUL. Require a final newline. The first line and the closing line of front matter are exactly `---`. Between them write one `key: value` per line in table order, then `seal` last. Encode each value as single-line JSON with unique keys. This subset of YAML keeps dates and IDs as strings and avoids implicit type conversions. `seal` is a quoted digest.
+Use UTF-8 without a byte order mark. Accept LF or CRLF and normalize to LF before parsing or hashing. Reject bare carriage returns and NUL. Require a final newline. The first line and the closing line of front matter are exactly `---`. Between them write one `key: value` per line in table order, then `seal` last. Encode values as single-line JSON with unique keys, except for `history`. Write `history:` on its own line, then one line per event with two spaces, `- ` and a JSON object. This subset of YAML keeps dates and IDs as strings and lets a reviewer see the new event without rereading an array.
 
 The next line is `# ` and the title. After that use the following exact `## ` headings once each, in order. Separate the title, headings and bodies with blank lines. Every body must contain non-whitespace text. Use `None.` when there are no notes or open questions.
 
@@ -82,7 +104,7 @@ Acceptance has one or more lines starting with `- ` and nonblank text, one crite
 
 ### [states] Who can change status
 
-An author is a person or their agent. A reviewer is a person or agent assigned to review, distinct from the author acting on that revision. The owner is a person. The CLI checks the current state and prerequisites before writing. There is no general status override. The tables list every transition, including ones reserved for later commands.
+An author is a person or their agent. A reviewer is a person or agent who checks that revision independently of its author. The owner is a person. The CLI checks the current state and prerequisites before writing. There is no general status override. The tables list every change of status. Editing and importing text leave status unchanged.
 
 | Plan action | Before | After | Who and condition |
 | --- | --- | --- | --- |
@@ -93,7 +115,7 @@ An author is a person or their agent. A reviewer is a person or agent assigned t
 | `pass` | `review` | `passed` | Reviewer, after all checks pass and no blocking questions remain. Record the review and lock the reviewed text. |
 | `revise` | `passed` | `draft` | Author. Discard current locks and require a fresh pass. |
 | `accept` | `passed` | `accepted` | Owner, on the same reviewed revision with matching locks. Record which pass authorized it. |
-| `finish` | `accepted` | `done` | Owner, after the child check below. |
+| `finish` | `accepted` | `done` | Owner, after the child check below, with evidence for Acceptance. |
 | `drop` | `draft`, `review`, `passed` or `accepted` | `dropped` | Owner, with a reason and no live children. Retain any locks. |
 
 | Work action | Before | After | Who and condition |
@@ -105,7 +127,7 @@ An author is a person or their agent. A reviewer is a person or agent assigned t
 | `finish` | `active` for tasks, `open` for stories and epics | `done` | Assigned person or their agent, with evidence for Acceptance and the child check for parents. |
 | `drop` | `open`, `active` or `blocked` | `dropped` | Owner, with a reason, no live children and no live dependants. |
 
-For the local trial the owner is the default assignee. Only tasks store `active`. Do not start, resume or finish work under a blocked ancestor. To finish a parent require at least one done child and every other child done or dropped. Do not add children after closure. Show counts by child state at read time. An empty story cannot finish. Closing the last task leaves the story open until someone checks its criteria.
+For every owner action compare `person` with the plan's `owner` and require `agent: null`. For assigned actions compare `person` with the effective assignee. Only tasks store `active`. Do not start, resume or finish work under a blocked ancestor. To finish a parent require at least one done child and every other child done or dropped. Do not add children after closure. Show counts by child state at read time. An empty story cannot finish. Closing the last task leaves the story open until someone checks its criteria.
 
 For a future tracker, map draft to backlog, review, passed, accepted and open to unstarted, active and blocked to started, done to completed and dropped to canceled. GitHub Issues can close done or dropped items and leave the rest open. Preserve the exact status separately in both cases. A column move alone cannot record a review or a person's approval.
 
@@ -121,21 +143,29 @@ Use each event's one-based position in `history` as its number. Every event has 
 | `channel` | `cli` or `bootstrap`. Only hand-written records before the CLI exists use `bootstrap`. |
 | `at` | Valid UTC timestamp string `YYYY-MM-DDTHH:MM:SSZ`. |
 
-Require a nonblank `reason` string for request, block, drop and work finish. On finish it describes the evidence. A pass requires a nonblank `review` string identifying the review and a `locks` map. Accept requires `pass`, the integer position of the preceding pass. Allow only the fields specified for each action.
+Require a nonblank `reason` string for request, block, drop and finish. On finish it describes the evidence. A pass requires a nonblank `review` string identifying the review and a `locks` map. Accept requires `pass`, the integer position of the immediately preceding pass, and `assurance: "attested"`. For `bootstrap` acceptance also require `decision`, a nonblank reference to the owner's decision. Allow only the fields specified for each action.
 
-Two more actions, `edit` and `import`, keep the same status. An author can edit draft text. A person acting directly can import a valid hand edit to draft text with a nonblank `reason` string. Both events require `section`, the exact heading name changed. Import also requires the prior revision string as `before`.
+Two more actions, `edit` and `import`, keep a plan in `draft`. An author can edit a section or the summary. Record `section` as a heading name, `Design#key` with the actual key, or `summary`. A person acting directly can import hand edits. Record a nonblank `reason` and `sections`, the nonempty list of all changed level-two names in document order.
 
-Replay events starting at creation. Compare the reviewer's pair of person and agent IDs with the author's pair on the latest create, edit, import or submit. Reject self-review, illegal transitions, mismatched locks, missing evidence and inconsistent final states. Check current links and child states against the final records. A snapshot cannot prove what a sibling's status was at an earlier instant. Check those conditions at write time.
+Replay events starting at creation. Reject illegal transitions, missing evidence and inconsistent final states. Reject a review by the same pair of person and agent IDs as the latest create, edit, import or submit. This guards against accidental self-review. It does not authenticate anyone. With one agent, let the agent author and submit the plan. The person reviews and passes it directly, then accepts it in a separate action. A person who authored the plan can ask the agent to review it instead.
 
-History cannot establish who controlled an account. A future approval command must verify the reviewer and the owner's authority outside the editable document. An actor flag, a prompt or a checksum cannot do that.
+Check current links and child states against the final records. For example, an active task cannot have an unfinished dependency. A snapshot cannot prove what a sibling's status was at an earlier instant. Check those conditions at write time. Local records attest who acted, much like a Git author name. They cannot prove who controlled the terminal or detect a deliberate rewrite of the record and its hashes.
 
-Use SHA-256, encoded as 64 lowercase hexadecimal digits, over normalized UTF-8. At pass, hash each complete level-two section except Notes, starting at its heading and stopping before the next heading. Include intervening blank lines. Add `title` and `summary` as separate keys hashed over their string values without newline. Use exact heading names for the remaining keys. Store the map on the event and in `locks`. Clear the top-level map on revise. At acceptance recompute every digest and require equality with both maps. Keep checking them after acceptance. No command in this change edits accepted content, including Notes.
+### [digests] What a review covers
 
-This locks more than Why and What. Changing a design or a criterion after review can invalidate the review just as much as changing the goal. Leave Notes outside the decision so a later command can append observations. Defer amendments until they can preserve the previous decision, show a diff and a reason, and require review and human acceptance again.
+Use SHA-256 over normalized UTF-8 and encode each digest as 64 lowercase hexadecimal digits. For every level-two section hash the complete text starting at the first `#` of its heading and ending just before the next structural level-two heading or at end of document. Include blank lines and the final newline. The Design digest includes every `###` block. Ignore heading-like lines in fences when locating the boundaries.
 
-For `seal`, hash the entire normalized document except the complete `seal` line and its newline. Check it on every command. This detects accidental edits even outside locked sections. It does not protect against a writer who recomputes hashes or rewrites history. Report malformed edits as errors. For a well-formed mismatch, report the ID and refuse to show trusted context or write. Never update a seal on read.
+At pass, put every level-two digest except Notes in `locks`, using the exact heading names. Add `title` and `summary` hashed over their string values without a newline. Add `identity` hashed over the values of `format`, `id`, `kind` and `owner` in that order, separated by LF with no trailing LF. Use decimal for the version. The other plan links are fixed at null or empty.
 
-Keep the person's edited copy, restore the last known good file, then pass the changed draft section to the CLI. The import operation compares the saved copy against that good revision and allows exactly one changed body, with all metadata and headings intact. It records the edit instead of silently adopting a status or a lock. If no good revision exists, recover it from version control or create a new draft. The first CLI supports this recovery for draft sections only.
+Store the map on the pass event and on the plan. Clear the plan map on revise and keep the historical event. While locks apply, recompute them on every read and write, including acceptance. Require equality with both stored maps. Reject a locked plan with blocking questions.
+
+Acceptance freezes all plan content except Notes. Status, history and integrity fields change only as prescribed by an operation. Permit an author to replace Notes on an accepted plan without invalidating the decision. Record `edit` with `section: "Notes"` and `to: "accepted"` for that case only. Amendments come later.
+
+### [seal] Detecting edits outside the CLI
+
+The Markdown store writes `seal` as a map. Include every level-two digest, even Notes, plus `metadata` and `structure`. For `metadata` hash the complete front matter including delimiters and newlines, omitting only the `seal` line and its newline. For `structure` hash the title line and every structural heading line in order, each with its newline. Require exactly one empty line after the title before the first section. Use the digest of the complete normalized file, including its seal, as the opaque revision.
+
+Check the map on every command. Report invalid structure, metadata changes and the names of changed sections. Never refresh the seal on read. Refuse normal operations on a mismatched record. A person can run `import ID --reason TEXT` on the edited file without restoring a copy. For import only, allow mismatched section digests on that draft if the metadata and structure still match. Require the exact set of seal keys, valid digest syntax, no locks and at least one changed section. Check the full candidate, append one import event and recompute the map. Any other mismatch requires repair from a known good revision. Never import reviewed text or status changes.
 
 ### [store] Files, revisions and writes
 
@@ -146,14 +176,23 @@ Use these paths relative to the project root:
 .dandori/plans/<plan-id>/epics/<epic-id>.md
 .dandori/plans/<plan-id>/stories/<story-id>.md
 .dandori/plans/<plan-id>/tasks/<task-id>.md
-.dandori/archive/<YYYY-MM-DD>-<plan-id>/
 ```
 
-A later archive operation moves the whole directory of a done or dropped plan under the UTC date of archival, with the same contents. Never overwrite an archive or reuse an ID. Search both roots by ID and treat archives as read-only. Check the date, directory, kind, filename and parent chain against the records. Reject duplicates across both roots and misplaced files. One file per item avoids a shared counter and keeps a task edit out of the parent file.
+Use full IDs without title slugs. Check the directory, kind, filename and parent chain against the records. Reject duplicates and misplaced files. One file per item avoids a shared counter and keeps a task edit out of the parent file. Archive layout, dates and lookup are outside version 1.
 
-Keep parsing, graph checks, transition rules and context selection in a Dart library. It returns values and diagnostics without printing or exiting. A store supplies a consistent snapshot with `get(id)` and `list()`, plus conditional `create(record)` and `replace(id, expectedRevision, record)`. The library exposes operations such as submit and replace section. Only the store deals with paths. Later stores must refuse stale writes and unsupported operations rather than guess at state. Add claims, assignment and verified approval operations when the workflow uses them.
+Keep parsing, graph checks, transition rules, filtered listing and task selection in a Dart library. It returns values and diagnostics without printing or exiting. A store supplies a consistent snapshot with `get(id)` and `list()`, plus conditional `create(record)` and `replace(id, expectedRevision, record)`. Library operations resolve prefixes, check permissions and validate changes before invoking the store. Only the store deals with paths.
 
-For the small local store, read one snapshot per command under a project lock shared by CLI processes. On write, validate the proposed result against the snapshot, check the target revision again and refuse stale or missing input. Write a temporary file beside the target, flush and close it, then replace the target atomically. Never delete the original first. Clean up the temporary file on failure. The lock coordinates CLI writers, not external editors. Preserve untouched bodies and heading order. Change only the requested body and the metadata the operation owns, apart from newline normalization.
+Read one snapshot per command under a project lock shared by CLI processes. If another process holds it, refuse immediately with exit 3 and name the holder if known. Validate the candidate against the snapshot and check the target revision again before writing. Refuse stale input. The lock coordinates CLI writers, not external editors. Never hold it while waiting for terminal confirmation. Reacquire it and recheck the reviewed revision before accepting.
+
+Write a temporary file beside the target, flush and close it, then replace the target atomically. Never delete the original first. On failure remove the temporary file and leave the original bytes intact. On Windows, report a sharing violation from an editor or antivirus as a storage failure with exit 3. Preserve untouched bodies and heading order apart from newline normalization.
+
+### [discovery] Finding work
+
+`list` returns every item with `id`, `kind`, `status`, `title` and `parent` in plain text or as `data.items` with `--json`. Use full IDs and null for a plan's parent. Sort plans by ID. Visit each plan before its descendants, depth first, sorting siblings by full ID. Filter after ordering. No matches is a successful empty list.
+
+Combine filters with AND. `--kind KIND` and `--status STATUS` take exact schema values. `--plan ID` selects the named plan and its descendants. For `--match WORDS`, lowercase the query, title and summary using Dart's locale-independent lowercase conversion. Split on runs of characters other than Unicode letters or numbers. Require each query word to occur as a whole word in either field. Reject a query with no words.
+
+Wherever a command takes an ID, allow the full ID or a prefix with at least eight and at most 32 lowercase hex digits, optionally preceded by its kind marker. Match across the store before applying filters or checking kind. Reject a short prefix as bad input. For no match or ambiguity, refuse with exit 1 and list all matching full IDs in order, including in JSON errors. Resolve each ID in lists and design addresses the same way. Persist only full IDs.
 
 ### [commands] Commands and agent context
 
@@ -161,23 +200,34 @@ Use `dandori` as the working executable name. Start at the current directory and
 
 | Command | Result |
 | --- | --- |
-| `check` | Validate the complete store, including archives. Report each error with the item or path, field or line, rule and repair. |
-| `show ID` | Return the item, including its acceptance criteria, with the context below. |
-| `show PLAN_ID#key` | Return that design block alone with its address and title. |
-| `create --summary TEXT --text-file FILE` | Read a plan body starting at the title, with all fixed headings. Generate the ID, draft status, history and seal. |
-| `replace ID --section NAME --text-file FILE` | Replace one draft section body. For Design supply the entire set of keyed blocks. Reject extra structural headings. |
-| `import ID --text-file FILE --reason TEXT` | Compare a saved hand-edited document with the restored draft and record one section change. |
-| `submit ID` or `withdraw ID` | Apply the corresponding transition. Do not accept arbitrary target states. |
+| `check` | Validate the store. Report each error with the item or path, field or line, rule and repair. |
+| `list` | Return the ordered rows described in Discovery, with optional filters. |
+| `show ID` or `show PLAN_ID#key` | Return an item with context or just the named design block and its address. |
+| `create --kind KIND --summary TEXT --text-file FILE` | Read a body starting at the title with all fixed headings. Generate the ID, initial status, history and seal. For a plan set owner to the responsible person. For work require `--parent ID` and allow `--assignee PERSON`, repeated `--design PLAN_ID#key` and repeated `--depends ID` subject to the schema. |
+| `replace ID --section NAME --text-file FILE` | Replace a draft body, its single-line `summary` or accepted Notes. For `Design#key` replace only the block body, preserving its heading and siblings. For `Design` supply the complete set of keyed blocks. Reject unexpected structural headings. |
+| `import ID --reason TEXT` | Record all changed draft bodies in place under the seal rules. |
+| `submit ID`, `withdraw ID`, `revise ID` | Apply the named plan transition. |
+| `request ID --reason TEXT` or `pass ID --review TEXT` | Return a proposal for changes or record a passing review and its locks. |
+| `accept ID` | Ask the owner to confirm the reviewed revision at a terminal. |
+| `next` | Return the first ready task and the same context as show. Allow `--plan ID` to restrict the search. |
+| `start ID`, `block ID --reason TEXT`, `resume ID` | Apply the corresponding work transition. |
+| `finish ID --reason TEXT` or `drop ID --reason TEXT` | Record evidence of completion or the owner's reason for dropping the item. |
 
-Every write takes `--person ID` and, for an agent, `--agent ID`. These names attribute local edits and confer no approval rights. Existing items require `--revision` with the value returned by show. `--dry-run` checks the same inputs and reports the proposed change without persisting it. Accept `--text-file -` for stdin. Read text literally, including quotes, backticks and `$(...)`. Never interpolate it into a shell command. Reject malformed UTF-8 and empty bodies. Validate the entire candidate before committing a change.
+Every write takes `--person ID` and, for an agent, `--agent ID`. Person and agent names are literal, not document prefixes. Use the state tables for authorization. Require `--revision` from show or next for existing items except import, which reads the edited file and uses that snapshot's revision. Creation checks the parent in the current snapshot. `--dry-run` validates and previews a write without persisting it. Accept `--text-file -` for stdin. Read text literally, including quotes, backticks and `$(...)`. Never interpolate it into a shell command. Reject malformed UTF-8 and empty bodies.
 
-For a task, show its text, its parent's and plan's summaries, sibling and dependency IDs, titles and states, and the referenced design blocks. Take the story's references first, then the task's, keeping the first occurrence of each. For a story include its own references. For other items omit inapplicable context. Include child counts for parents. Sort siblings by ID. Give the next legal command, such as a `show` for the first unfinished dependency in list order. When a person must act or the next operation is unavailable, state why instead of suggesting a command that cannot run.
+For accept, refuse `--agent`, a non-owner, non-terminal stdin, a stale revision or anything other than a valid passed plan. Show the title, full ID, revision and review reference on stderr. Require the owner to type `accept ` followed by the full plan ID on one line. Refuse EOF or any mismatch without writing. No flag supplies the answer. A dry run still checks terminal and owner but records no decision. On success write `channel: "cli"` and `assurance: "attested"`. Say "Local acceptance is attested, not verified" in both output modes. Agents must stop and ask the person to run this command.
 
-The CLI renders plain UTF-8 text by default. With `--json`, stdout contains one object with `ok` as a boolean, `data` as an object or `null`, and `errors` as an array. Show data contains `id`, `revision`, `text`, `context` and `next`. Context holds the same summaries, lists, blocks and counts as the text view. A block lookup omits unrelated context. Writes return the ID, resulting status and revision, with a preview flag for dry runs. Check returns item counts.
+### [handoff] Selecting and returning a task
+
+Use list order for `next`. A ready task is open under an accepted plan, has no blocked or closed ancestor and has only done dependencies. Apply the same rule to start. An optional `--person ID` on next limits results to the effective assignee. Selection does not claim work. Show the assignee and revision so another caller cannot start the same revision twice. If no task qualifies, return success with no item and explain whether work is blocked, active, unassigned to the caller or absent. Never imply that the plan is done.
+
+Return the item's text including Acceptance, summaries of ancestors in root-first order, sibling and dependency IDs, titles and states, and child counts for parents. Include each ancestor's design references in root-first order, then the item's own. Keep the first occurrence of each reference and use list order within each item. A direct task gets the plan summary once and only its own blocks. Omit unrelated plan text. Give the next legal command or explain why a person must act. On a ready task include the start command with the full ID and revision.
+
+The CLI renders plain UTF-8 text by default. With `--json`, stdout contains one object with `ok` as a boolean, `data` as an object or `null`, and `errors` as an array. Show and successful task data contain `id`, `revision`, `text`, `context` and `next`. Context holds the same summaries, lists, blocks, assignee and counts as the text view. A block lookup omits unrelated context. For no ready task return `data.item` as null and `data.reason` as text. Writes return the ID, resulting status and revision, with a preview flag for dry runs. Check returns item counts.
 
 Errors carry the same location, rule, reason and repair in both views. Plain errors go to stderr. Exit with 0 for success, 2 for bad arguments, 1 for invalid data or a refused action and 3 for storage failures.
 
-On Windows, macOS and Linux, use native paths and file operations without a shell or WSL. Accept spaces and Unicode in the project path. Compare IDs and reserved path components exactly, even on a case-insensitive volume. Write LF on all platforms. No tracker, account, network or background process is required.
+On Windows, macOS and Linux, use native paths and file operations without a shell or WSL. Accept spaces and Unicode in the project path. Compare IDs and reserved path components exactly, even on a case-insensitive volume. Write LF on all platforms.
 
 ### [development] Development tools and skills
 
@@ -190,17 +240,15 @@ Commit `tool/dev-skills.json` with the official source repository URL, a full co
 | `dart-build-cli-app` | Separate stdout and stderr and return the documented exit codes. |
 | `dart-add-unit-test` | Test parsing and transitions against small fixtures without starting a process. |
 | `dart-run-static-analysis` | Diagnose failures from the analysis task. |
-| `dart-use-path-package` | Resolve project roots and archive paths on all three systems. |
+| `dart-use-path-package` | Resolve project roots and item paths on all three systems. |
 
 `mise run skills` runs `tool/install_dev_skills.dart`. The script uses Git to fetch the pinned commit into a temporary directory and verifies its ID. It copies only the listed skill directories and the upstream license into both `.agents/skills/` and `.claude/skills/`. Use Dart and Git without npm or shell-specific copy commands.
 
-Reject missing entries, links outside the checkout and path traversal. Leave unrelated skills alone. A second run with the same pin and intact copies makes no changes. If a local copy has edits, stop and name the affected files. Remove the temporary checkout on exit.
+Reject missing entries, links outside the checkout and path traversal. Leave unrelated skills alone. After installation, write a local stamp in each ignored skills directory with the source, commit SHA, selected names and installed file digests. Skip the fetch when both stamps match the manifest and the copies are intact. If a local copy has edits, stop and name the affected files. Remove the temporary checkout on exit.
 
 Keep both install directories ignored. Commit the manifest and installer, never the installed copies. Skills that dandori later distributes to users belong in the product source under version control. The development installer must not write there.
 
 ### [tests] How to test the change
-
-Astra writes failing tests after acceptance. Gemini 4 Neon implements against them. Opus 5.5 reviews the plan and the code. If code review needs a fourth round, Astra takes over implementation. These roles apply to this repository, not to users of the CLI.
 
 Run the full suite only on CI, on Windows, macOS and Linux. Never run it on the owner's PC. `mise run test` must require exactly one local target: one test file, a nonblank name filter or a nonblank tag. Reject missing targets, directories and extra arguments before launching the runner. `mise run test-all` must refuse to start unless `CI=true`. Never set that variable to bypass the guard.
 
@@ -208,7 +256,9 @@ Use an in-memory implementation of the store for most tests, including graph che
 
 Use self-contained fixtures in the test tree and files the product ships and executes, including the CLI and its output. Never read this plan, README, AGENTS, other prose or a developer's real store in a test or evaluation. Test the behavior with invented plans. Keep examples that users execute in shipped files. A separate documentation check needs an owner request and cannot gate code changes.
 
-Cover all allowed and refused transitions, wrong actors, stale passes, changed sections, invalid links, blocked ancestors, empty parents and archive collisions. Exercise a literal multiline draft through file and stdin, a valid hand edit, a forged status, two writers on one revision and a failed replacement. Compare plain and JSON facts, including omissions in a task handoff. Run real CLI, pipe, file and lock cases on all three systems.
+Cover every transition and refusal, including wrong actors, stale passes, invalid links, blocked ancestors and empty parents. Exercise direct and nested tasks, mixed siblings, filters, prefix collisions and inherited references. Change the last design block and the last section to catch truncated digests. Import two changed draft sections together and reject a forged status, a renamed block and a locked edit.
+
+Run real CLI, terminal, pipe, file and lock cases on all three systems. Test literal multiline file and stdin input, confirmation and refusal, lock contention and two writers on one revision. On Windows hold a file open without delete sharing, attempt replacement and assert exit 3 and unchanged bytes. Compare plain and JSON facts, including omissions in a task handoff.
 
 Assert outcomes and event order, never elapsed time. Wait for readiness, acknowledgements, completed writes, child exit and handle closure before cleanup or reuse. Use no sleeps. Drive deadlines explicitly with one injected clock per test, including every reader, writer, filter and expiry check. A generous outer limit in minutes may stop a hang. Its expiry never counts as a test result. If polling is unavoidable, report what failed to arrive on exhaustion. Never replace an available event with a poll.
 
@@ -217,28 +267,30 @@ Give each test an isolated directory and explicit paths, working directory and e
 ## Acceptance
 
 - A complete fixture for each kind passes. Wrong field types, extra keys, duplicate headings, broken fences and duplicate design keys produce located errors. Headings inside a fence do not split a section.
-- A task lookup returns its criteria and the requested design blocks once each. It omits unrelated plan text. The same ID resolves after archival. A missing parent, cross-plan reference or dependency cycle fails the check.
-- A draft survives creation, section replacement, submission and withdrawal. A stale writer, a failed replacement and a dry run leave the original bytes intact.
-- A changed seal stops a write. Import records a valid single-section hand edit after restoration and rejects a status change, a structural change or a change to reviewed text.
-- A review with blocking questions cannot pass. An agent acceptance, a mismatched review, an altered locked section and a finished story with an open task all fail validation. No first-release command can accept a plan.
+- List returns all four kinds in tree order. Combined filters match title and summary words without regard to case. A unique eight-digit prefix resolves. Ambiguous input lists every match and changes nothing.
+- A draft can be submitted, returned for changes, revised, passed and accepted by a person at a terminal. Wrong confirmation, piped input, an agent, a non-owner, a stale review and unresolved blocking questions cannot authorize acceptance. The record and output identify local acceptance as attested.
+- A child cannot precede acceptance. A direct task can start, block, resume and finish with evidence. The owner can then finish the plan. An unfinished child prevents completion.
+- Next selects the first ready task and omits unrelated plan text. A nested task gets each referenced block once in ancestor order. A missing parent, cross-plan reference or dependency cycle fails the check.
+- Import records every changed draft section in one event and refuses metadata, structure and locked changes. Replacing one design block preserves the others. The last block affects the Design lock. Accepted Notes remain editable.
+- A stale writer, a failed replacement and a dry run leave the original bytes intact. A held project lock and a Windows sharing violation return exit 3.
 - File and stdin preserve the same literal text on Windows, macOS and Linux. Plain and JSON views agree on content, refusals and the next action.
 - Setup installs the pinned skills in both ignored directories without npm. A repeat run preserves unrelated skills and leaves intact copies unchanged.
 - The local test task accepts a single file, name filter or tag and refuses an empty target. The full suite task refuses to start outside CI. CI runs the suite on all three systems.
 
 ## Open questions
 
-- [blocking] Should accepting a plan freeze the design and criteria as proposed, or may either change without another review and human decision?
-- [blocking] Should small changes require all three levels, or should a plan be able to own tasks directly? The proposed parent and context rules require all three.
 - [nonblocking] After trying section lookup, does a single plan still cost too much context compared with separate documents?
-- [nonblocking] Which local proof of human identity should acceptance require, and how should a team specify multiple approvers? Decide before building approval commands.
+- [nonblocking] What evidence should a team require for verified approvals, and how should it specify multiple approvers? Decide before implementing shared approvals.
 - [nonblocking] Should GitHub Issues hold the authoritative plan or only mirror it? Decide before implementing that adapter.
 - [nonblocking] Should the installed command be called `dandori` or use a shorter name? The examples use `dandori` for now.
 
 ## Notes
 
-The owner's 18 December 2026 decisions set the direction. Ormy's format notes proposed fixed sections, summary and design selection, stable IDs, dated archives, a CLI as sole writer, checked transitions, derived progress and a record of each change. This plan adopts those proposals so a reader can trace a task to the decision without loading the entire plan. It also adopts file and stdin input to avoid shell quoting and limits edits to one section to reduce merge conflicts.
+The owner's 18 December 2026 decisions set the direction. This plan adopts Ormy's proposal for fixed sections, stable IDs, short summaries and design selection so a reader can trace a task to the decision without loading the entire plan. The CLI checks transitions and records each change so agents cannot update status independently of the work. File and stdin input avoid shell quoting. Replacing one section at a time reduces merge conflicts.
 
-The trial differs on optional depth and the extent of the lock. It also requires a person to import a valid hand edit rather than letting a read change history. The store accepts conditional record writes instead of implementing status rules in each adapter. That keeps the same refusal rules when the storage changes.
+The owner adopted Ormy's optional depth so a small change needs no empty epic or story. The owner expanded the proposed Why and What lock to everything except Notes. Changing the design or a criterion can invalidate the review. Amendments must preserve the earlier decision and explain the change, so they wait for a separate design.
+
+Unlike a progress count, `done` on a story or epic records that someone checked its own criteria. Store that decision and derive the counts. Use a digest per section instead of one file hash to identify hand edits. Require a person to import valid draft edits so reads never change history. Keep state rules in the library and conditional writes in the store so adapters cannot disagree on transitions. Defer dated archives until a later change defines how to retire a plan.
 
 The source study of [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin/tree/406b85c4562de3d415927fccc5e614c6554aab00) showed how one proposal can grow into a plan. [Change 1685](https://github.com/EveryInc/compound-engineering-plugin/pull/1685) removed plan status after stale labels misled agents. Dandori tries a stored status with checked history and computes child progress instead of asking agents to maintain a second account of it.
 

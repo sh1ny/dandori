@@ -2,7 +2,9 @@
 
 The first plan is hand-written while there is no CLI. Only a person can accept it, after the reviewer reports a pass. Do not break the plan into epics, stories or tasks before acceptance.
 
-Once the CLI exists, use it for every change to dandori records, including prose, links and status. Pass text through a file or stdin. If the CLI refuses a change or lacks the operation, report that to the user. Never edit a record or recompute its seal to bypass a refusal.
+Once the CLI exists, call `dandori next` to find the first ready task. Read its acceptance criteria and design blocks before starting it. Use the CLI for every change to dandori records, including prose, links and status. Pass text through a file or stdin. If the CLI refuses a change or lacks the operation, report that to the user. Never edit a record or recompute its seal to bypass a refusal.
+
+Never run `dandori accept` for the owner or supply the confirmation. Ask the owner to review the passing revision and confirm it at a terminal. Local acceptance records an attestation, not proof of identity.
 
 ## Development tools
 
