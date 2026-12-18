@@ -7,8 +7,8 @@ summary: "Define how dandori stores a plan and its work, then build a local CLI 
 parent: null
 depends: []
 design: []
-history: [{"action":"create","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:44:01Z"}]
-seal: "a8a0634e6cb9833539cb027aad4014096b78169bc247af14cd23540be46628a8"
+history: [{"action":"create","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:44:01Z"},{"action":"withdraw","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z"},{"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"What"},{"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"Design"},{"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z","section":"Acceptance"},{"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T14:49:16Z"}]
+seal: "430d68fd87c46fd0a448d6585c3cfb4f5d2040928477cecef163959927f4113b"
 ---
 # The plan format and the first local CLI
 
@@ -23,6 +23,8 @@ Keep one plan. Give each part of its design a stable name so the CLI can return 
 Define version 1 for plans, epics, stories and tasks. Try it first with this hand-written plan. A reviewer can request changes or report a pass. Only the owner can then accept this plan. Break it down after that decision.
 
 Build a Dart library and a local Markdown CLI. The CLI should check all four kinds and show an item or part of its design. Authors can create a draft plan, replace a section, import a correction and submit or withdraw the plan for review. That is enough to write the next proposal through the CLI and try a task handoff on sample data.
+
+Include the development setup in the first implementation. Pin Dart with mise, install the selected Dart skills locally and keep full test runs on CI. People using the compiled CLI need none of these development tools.
 
 Do not ship an approval command until a person can approve under an identity the agent cannot use. The first CLI checks the shape and consistency of approval records, not their authenticity. It cannot authorize execution. It does not create child items, run work, amend or archive plans, assign people, sync trackers or install integrations.
 
@@ -177,9 +179,32 @@ Errors carry the same location, rule, reason and repair in both views. Plain err
 
 On Windows, macOS and Linux, use native paths and file operations without a shell or WSL. Accept spaces and Unicode in the project path. Compare IDs and reserved path components exactly, even on a case-insensitive volume. Write LF on all platforms. No tracker, account, network or background process is required.
 
+### [development] Development tools and skills
+
+Commit `mise.toml` with an exact stable Dart SDK version. Use mise tasks for every project command on Windows, macOS and Linux. `mise run setup` resolves Dart dependencies and calls `mise run skills`. Provide `analyze` for static analysis, `format` for Dart formatting, `cli` to run the local entry point and the two test tasks below. CI uses the same tasks and SDK pin.
+
+Commit `tool/dev-skills.json` with the official source repository URL, a full commit SHA and the selected skill names. Start with the Dart team's [dart-lang/skills catalogue](https://github.com/dart-lang/skills) under BSD-3-Clause. Choose these skills for the work in this plan:
+
+| Skill | Where it applies |
+| --- | --- |
+| `dart-build-cli-app` | Separate stdout and stderr and return the documented exit codes. |
+| `dart-add-unit-test` | Test parsing and transitions against small fixtures without starting a process. |
+| `dart-run-static-analysis` | Diagnose failures from the analysis task. |
+| `dart-use-path-package` | Resolve project roots and archive paths on all three systems. |
+
+`mise run skills` runs `tool/install_dev_skills.dart`. The script uses Git to fetch the pinned commit into a temporary directory and verifies its ID. It copies only the listed skill directories and the upstream license into both `.agents/skills/` and `.claude/skills/`. Use Dart and Git without npm or shell-specific copy commands.
+
+Reject missing entries, links outside the checkout and path traversal. Leave unrelated skills alone. A second run with the same pin and intact copies makes no changes. If a local copy has edits, stop and name the affected files. Remove the temporary checkout on exit.
+
+Keep both install directories ignored. Commit the manifest and installer, never the installed copies. Skills that dandori later distributes to users belong in the product source under version control. The development installer must not write there.
+
 ### [tests] How to test the change
 
 Astra writes failing tests after acceptance. Gemini 4 Neon implements against them. Opus 5.5 reviews the plan and the code. If code review needs a fourth round, Astra takes over implementation. These roles apply to this repository, not to users of the CLI.
+
+Run the full suite only on CI, on Windows, macOS and Linux. Never run it on the owner's PC. `mise run test` must require exactly one local target: one test file, a nonblank name filter or a nonblank tag. Reject missing targets, directories and extra arguments before launching the runner. `mise run test-all` must refuse to start unless `CI=true`. Never set that variable to bypass the guard.
+
+Use an in-memory implementation of the store for most tests, including graph checks and command decisions. Keep real filesystem tests to a small integration set. Give each one a single temporary directory and delete it after all handles close. Test future product skills only on CI by observing their behavior. Never match sentences in skill prose.
 
 Use self-contained fixtures in the test tree and files the product ships and executes, including the CLI and its output. Never read this plan, README, AGENTS, other prose or a developer's real store in a test or evaluation. Test the behavior with invented plans. Keep examples that users execute in shipped files. A separate documentation check needs an owner request and cannot gate code changes.
 
@@ -197,6 +222,8 @@ Give each test an isolated directory and explicit paths, working directory and e
 - A changed seal stops a write. Import records a valid single-section hand edit after restoration and rejects a status change, a structural change or a change to reviewed text.
 - A review with blocking questions cannot pass. An agent acceptance, a mismatched review, an altered locked section and a finished story with an open task all fail validation. No first-release command can accept a plan.
 - File and stdin preserve the same literal text on Windows, macOS and Linux. Plain and JSON views agree on content, refusals and the next action.
+- Setup installs the pinned skills in both ignored directories without npm. A repeat run preserves unrelated skills and leaves intact copies unchanged.
+- The local test task accepts a single file, name filter or tag and refuses an empty target. The full suite task refuses to start outside CI. CI runs the suite on all three systems.
 
 ## Open questions
 

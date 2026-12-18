@@ -4,7 +4,17 @@ The first plan is hand-written while there is no CLI. Only a person can accept i
 
 Once the CLI exists, use it for every change to dandori records, including prose, links and status. Pass text through a file or stdin. If the CLI refuses a change or lacks the operation, report that to the user. Never edit a record or recompute its seal to bypass a refusal.
 
+## Development tools
+
+The first implementation will add `mise.toml` with a pinned Dart SDK. Once it exists, run all project commands as mise tasks. Use `mise run setup` for dependencies and development skills. Use `mise run skills` to install the pinned selection from the official Dart skills repository.
+
+Keep `.agents/skills/` and `.claude/skills/` local. Commit the manifest and installer, not installed copies. Commit any skills that dandori ships to users as product source outside those directories.
+
 ## Tests and evaluations
+
+Run the full suite only on CI, on Windows, macOS and Linux. Never run it on the owner's PC. The planned `mise run test` task must require one test file, a name filter or a tag. Refuse an empty target. Guard `mise run test-all` with `CI=true`. Never set `CI` locally to bypass the guard.
+
+Use the in-memory store for most tests. Limit filesystem access to a small set of integration tests, each with one temporary directory that it deletes after all handles close. Run future skill tests only on CI. Check behavior, never the wording of skill prose.
 
 - Use only self-contained fixtures in the test tree and files the product ships and executes, such as the CLI, its output and runtime schemas. Never read README, this file, real plans, design notes, roadmaps or other prose. Flag any test that does as a blocking review finding.
 - Specify behavior or shipped files. Put examples people execute in shipped files and test those files. Check documentation only in a separate job the owner requests. It must not gate code changes.
