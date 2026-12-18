@@ -8,7 +8,7 @@ Never run `dandori accept` for the owner or supply the confirmation. Ask the own
 
 ## Development tools
 
-The first implementation will add `mise.toml` with a pinned Dart SDK. Once it exists, run all project commands as mise tasks. Use `mise run setup` for dependencies and development skills. Use `mise run skills` to install the pinned selection from the official Dart skills repository.
+The first implementation will add `mise.toml` with a pinned Dart SDK. Once it exists, run all project commands as mise tasks. Use `mise run setup` for dependencies and development skills. Orca runs `mise run setup` automatically on new worktrees via `orca.yaml`. Use `mise run skills` to install the pinned selection from the official Dart skills repository.
 
 Keep `.agents/skills/` and `.claude/skills/` local. Commit the manifest and installer, not installed copies. Commit any skills that dandori ships to users as product source outside those directories.
 
