@@ -89,7 +89,10 @@ void main() {
   ]) {
     for (final severity in ['major', 'critical', 'moderate', 'suggestion']) {
       test('$kind at $severity selects exactly one verdict', () async {
-        final s = Session([reviewPlan()]);
+        const privateNote = 'Only the dispatch supervisor sees receipt 917.';
+        final s = Session([
+          change(reviewPlan(), text: {'Notes': privateNote}),
+        ]);
         final blocks =
             kind != 'other' && {'major', 'critical'}.contains(severity);
         final issues = [finding(kind: kind, severity: severity)];
@@ -101,10 +104,32 @@ void main() {
         final events = history(item);
         expect(events, hasLength(3));
         final stored = events.last['report'] as Fields;
-        expect(stored['snapshot'], isNotNull);
         expect({...stored}..remove('snapshot'), input);
-        expect(jsonEncode(stored['snapshot']), contains('Keep the receipt.'));
-        expect(jsonEncode(stored['snapshot']), isNot(contains('## Notes')));
+        final snapshot = rows(stored, 'snapshot');
+        expect(
+          snapshot.map((pair) => pair['name']),
+          orderedEquals([
+            'title',
+            'summary',
+            'Why',
+            'What',
+            'Risk',
+            'Plan',
+            'Design',
+            'Acceptance',
+            'Open questions',
+          ]),
+        );
+        final expected = <String, Object?>{
+          'title': item.title,
+          'summary': item.fields['summary'],
+          ...(sections(item)..remove('Notes')),
+        };
+        for (final pair in snapshot) {
+          expect(pair['text'], expected[pair['name']]);
+        }
+        expect(jsonEncode(snapshot), isNot(contains(privateNote)));
+        expect(jsonEncode(snapshot), isNot(contains('## Notes')));
       });
     }
   }
@@ -113,8 +138,13 @@ void main() {
     'a question alone can return the plan without inventing a blocker',
     () async {
       final s = Session([
-        reviewPlan(questions: '- [blocking] Who owns retries?'),
+        reviewPlan(
+          status: 'draft',
+          questions: '- [blocking] Who owns retries?',
+        ),
       ]);
+      await s.write('submit', planId, agent: author);
+      expect(s.item(planId).fields['status'], 'review');
       final advice = [finding(severity: 'suggestion')];
       await verdict(s, findings: advice, code: 1);
       await verdict(s, request: true, findings: advice);

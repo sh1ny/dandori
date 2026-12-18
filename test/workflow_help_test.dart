@@ -134,8 +134,9 @@ void main() {
         contains(allOf(contains(action), contains(role), contains(option))),
       );
     }
+    expect(help.out, contains('--plan'));
     expect(
-      help.out,
+      help.out.replaceAll(RegExp(r'--plan\b'), ''),
       isNot(
         matches(
           RegExp(

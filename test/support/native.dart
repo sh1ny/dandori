@@ -38,7 +38,19 @@ Future<Result> cli(
     Platform.resolvedExecutable,
     [entry, ...args],
     workingDirectory: cwd.absolute.path,
-    environment: Platform.environment,
+    environment: {
+      for (final key in [
+        'SystemRoot',
+        'TEMP',
+        'TMP',
+        'TMPDIR',
+        'HOME',
+        'USERPROFILE',
+        'LANG',
+        'LC_ALL',
+      ])
+        if (Platform.environment[key] case final value?) key: value,
+    },
     includeParentEnvironment: false,
   );
   final output = child.stdout.transform(utf8.decoder).join();
