@@ -6,19 +6,9 @@ import 'codec.dart';
 import 'discovery.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'store.dart';
 import 'types.dart';
 import 'workflow.dart';
-
-/// Storage-level failure mapped to exit code 3 by the engine.
-class StorageException implements Exception {
-  const StorageException(this.message, {this.location = 'store'});
-
-  final String location;
-  final String message;
-
-  @override
-  String toString() => message;
-}
 
 class _ParsedArgs {
   const _ParsedArgs({
@@ -137,6 +127,19 @@ class DandoriEngine {
           ),
         ],
       );
+    } on FormatException catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [
+          Diagnostic(
+            location: 'store',
+            rule: 'store.stale_revision',
+            reason: error.message,
+            repair: 'Re-read the item and retry with its latest revision.',
+          ),
+        ],
+      );
     } on StorageException catch (error) {
       return _errorResult(
         code: 3,
@@ -173,7 +176,7 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec, registry: registry);
+      return _analyzeSnapshot(snapshot);
     });
 
     if (!graph.isValid) {
@@ -270,7 +273,7 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec, registry: registry);
+      return _analyzeSnapshot(snapshot);
     });
 
     String? resolvedPlanId;
@@ -358,7 +361,7 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec, registry: registry);
+      return _analyzeSnapshot(snapshot);
     });
 
     final target = args.positionals.single;
@@ -395,6 +398,14 @@ class DandoriEngine {
 
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
+      final directErrors = graph.diagnosticsFor(target);
+      if (directErrors.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: directErrors,
+        );
+      }
       return _errorResult(
         code: resolved.failure!.code,
         json: args.json,
@@ -453,7 +464,7 @@ class DandoriEngine {
     }
 
     final graph = await store.locked((snapshot) async {
-      return analyzeGraph(snapshot.list(), codec, registry: registry);
+      return _analyzeSnapshot(snapshot);
     });
     if (!graph.isValid) {
       return _errorResult(
@@ -737,7 +748,7 @@ class DandoriEngine {
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec, registry: registry);
+      final graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -1086,6 +1097,18 @@ class DandoriEngine {
     if (replacement.endsWith('\n')) {
       replacement = replacement.substring(0, replacement.length - 1);
     }
+    if (section != workflow.summaryFieldName) {
+      final lines = replacement.split('\n');
+      var start = 0;
+      while (start < lines.length && lines[start].isEmpty) {
+        start++;
+      }
+      var end = lines.length;
+      while (end > start && lines[end - 1].isEmpty) {
+        end--;
+      }
+      replacement = lines.sublist(start, end).join('\n');
+    }
     if (replacement.trim().isEmpty) {
       return _errorResult(
         code: 1,
@@ -1104,7 +1127,7 @@ class DandoriEngine {
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec, registry: registry);
+      final graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -1319,7 +1342,17 @@ class DandoriEngine {
     Store store,
     DateTime Function() now,
   ) async {
-    const allowedOptions = {'person', 'agent', 'reason'};
+    final importableKinds = [
+      for (final kind in workflow.kinds.values)
+        if (kind.importableStatuses.isNotEmpty) kind,
+    ];
+    final cliImportOptions = <String>{
+      for (final kind in importableKinds)
+        for (final fieldName in kind.importRequiredFields)
+          if (workflow.evidenceFields[fieldName]?.cliOption != null)
+            workflow.evidenceFields[fieldName]!.cliOption!,
+    };
+    final allowedOptions = {'person', 'agent', ...cliImportOptions};
     if (args.positionals.length != 1 ||
         args.multiOptions.isNotEmpty ||
         args.options.keys.any((k) => !allowedOptions.contains(k))) {
@@ -1330,10 +1363,9 @@ class DandoriEngine {
           Diagnostic(
             location: workflow.importAction,
             rule: 'cli.usage',
-            reason:
-                '${workflow.importAction} requires one ID, --person, and --reason.',
+            reason: 'Invalid arguments for ${workflow.importAction}.',
             repair:
-                'Run "dandori ${workflow.importAction} <ID> --person <person> --reason <text>".',
+                'Run "dandori ${workflow.importAction} <ID> --person <person> [required options]".',
           ),
         ],
       );
@@ -1341,39 +1373,71 @@ class DandoriEngine {
 
     final person = args.options['person'];
     final agent = args.options['agent'];
-    final reason = args.options['reason'];
-    if (person == null || reason == null) {
+    if (person == null || person.trim().isEmpty) {
       return _errorResult(
         code: 2,
         json: args.json,
         diagnostics: [
           Diagnostic(
             location: workflow.importAction,
+            field: 'person',
             rule: 'cli.usage',
-            reason: '${workflow.importAction} requires --person and --reason.',
-            repair: 'Pass --person and --reason to ${workflow.importAction}.',
+            reason: '${workflow.importAction} requires a nonblank --person.',
+            repair: 'Pass --person <person> to ${workflow.importAction}.',
           ),
         ],
       );
     }
-    if (person.trim().isEmpty || reason.trim().isEmpty) {
+    if (agent != null && agent.trim().isEmpty) {
       return _errorResult(
         code: 2,
         json: args.json,
         diagnostics: [
           Diagnostic(
             location: workflow.importAction,
+            field: 'agent',
             rule: 'cli.usage',
-            reason: '--person and --reason must be nonblank.',
-            repair: 'Supply nonblank values for --person and --reason.',
+            reason: '--agent must be nonblank when provided.',
+            repair: 'Pass a nonblank --agent or omit it.',
           ),
         ],
       );
     }
 
+    // Check workflow-level required CLI options shared by all importable kinds.
+    for (final entry in workflow.evidenceFields.entries) {
+      final optionName = entry.value.cliOption;
+      if (optionName == null) continue;
+      final requiredEverywhere =
+          importableKinds.isNotEmpty &&
+          importableKinds.every(
+            (k) => k.importRequiredFields.contains(entry.key),
+          );
+      if (requiredEverywhere) {
+        final supplied = args.options[optionName];
+        if (supplied == null || supplied.trim().isEmpty) {
+          return _errorResult(
+            code: 2,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: workflow.importAction,
+                field: optionName,
+                rule: 'cli.usage',
+                reason:
+                    '${workflow.importAction} requires a nonblank --$optionName.',
+                repair:
+                    'Pass --$optionName "<text>" to ${workflow.importAction}.',
+              ),
+            ],
+          );
+        }
+      }
+    }
+
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec, registry: registry);
+      final graph = _analyzeSnapshot(snapshot);
       final resolved = resolveGlobalId(graph, args.positionals.single);
       if (!resolved.isOk) {
         return _errorResult(
@@ -1418,6 +1482,30 @@ class DandoriEngine {
         );
       }
 
+      for (final fieldName in kindSpec.importRequiredFields) {
+        final spec = workflow.evidenceFields[fieldName];
+        if (spec != null && spec.cliOption != null) {
+          final supplied = args.options[spec.cliOption!];
+          if (supplied == null || supplied.trim().isEmpty) {
+            return _errorResult(
+              code: 2,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: spec.cliOption,
+                  rule: 'cli.usage',
+                  reason:
+                      '${workflow.importAction} requires a nonblank --${spec.cliOption}.',
+                  repair:
+                      'Pass --${spec.cliOption} "<text>" to ${workflow.importAction}.',
+                ),
+              ],
+            );
+          }
+        }
+      }
+
       final actorError = checkActorRole(
         role: kindSpec.importActor!,
         actor: ActorPair(person, agent),
@@ -1451,7 +1539,8 @@ class DandoriEngine {
               field: 'seal',
               rule: 'seal.no_changes',
               reason: 'No changed sections found to import on "$id".',
-              repair: 'Edit a draft section before running import.',
+              repair:
+                  'Edit a draft section before running ${workflow.importAction}.',
             ),
           ],
         );
@@ -1473,10 +1562,20 @@ class DandoriEngine {
       };
       for (final fieldName in kindSpec.importRequiredFields) {
         final spec = workflow.evidenceFields[fieldName];
-        if (spec?.kind == EvidenceKind.nonblankText) {
-          event[fieldName] = reason;
-        } else if (spec?.kind == EvidenceKind.orderedSectionList) {
-          event[fieldName] = orderedChanged;
+        if (spec == null) continue;
+        switch (spec.kind) {
+          case EvidenceKind.nonblankText:
+            if (spec.cliOption != null) {
+              event[fieldName] = args.options[spec.cliOption!]!;
+            }
+          case EvidenceKind.constantString:
+            event[fieldName] = spec.constantValue!;
+          case EvidenceKind.orderedSectionList:
+            event[fieldName] = orderedChanged;
+          case EvidenceKind.passPosition:
+          case EvidenceKind.locksMap:
+          case EvidenceKind.editSectionTarget:
+            break;
         }
       }
 
@@ -1637,7 +1736,7 @@ class DandoriEngine {
 
     final precheck = await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec, registry: registry);
+      final graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return (
           error: _errorResult(
@@ -1863,7 +1962,7 @@ class DandoriEngine {
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = analyzeGraph(existingRecords, codec, registry: registry);
+      final graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -2326,6 +2425,15 @@ class DandoriEngine {
     }
     return copy;
   }
+
+  GraphSnapshot _analyzeSnapshot(Snapshot snapshot) => analyzeGraph(
+    snapshot.list(),
+    codec,
+    registry: registry,
+    extraDiagnostics: snapshot is DiagnosticSnapshot
+        ? snapshot.storeDiagnostics
+        : const [],
+  );
 
   Result _writeSuccessResult({
     required bool json,

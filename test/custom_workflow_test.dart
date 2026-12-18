@@ -324,6 +324,50 @@ None.
 
     String rev(String id) => store.get(id)!.revision;
 
+    // Exercise renamed import ('sync') with renamed evidence option ('--note').
+    final currentDraft = store.get(proposalId)!;
+    final editedDraft = (
+      fields: currentDraft.item.fields,
+      title: currentDraft.item.title,
+      sections: {...currentDraft.item.sections, 'Goal': 'Ship with sync.'},
+    );
+    store.rows[0] = (
+      item: editedDraft,
+      revision: codec.sha256Hex(codec.encode(editedDraft)),
+      changed: const ['Goal'],
+    );
+    final synced = await run([
+      'sync',
+      proposalId,
+      '--person',
+      'alex',
+      '--note',
+      'Imported hand edit',
+    ]);
+    expect(synced.code, 0, reason: synced.out);
+    final syncEvent =
+        (store.get(proposalId)!.item.fields['history'] as List).last
+            as Map<String, Object?>;
+    expect(syncEvent['action'], 'sync');
+    expect(syncEvent['note'], 'Imported hand edit');
+    expect(syncEvent['parts'], ['Goal']);
+
+    // Exercise replace trimming leading and trailing blank lines.
+    final patched = await run([
+      'replace',
+      proposalId,
+      '--person',
+      'alex',
+      '--revision',
+      rev(proposalId),
+      '--section',
+      'Log',
+      '--text-file',
+      '-',
+    ], text: '\n\nTrimmed note.\n\n');
+    expect(patched.code, 0, reason: patched.out);
+    expect(store.get(proposalId)!.item.sections['Log'], 'Trimmed note.');
+
     // Propose, approve, ratify (interactive), create unit, begin, complete unit, complete proposal.
     expect(
       (await run([
@@ -574,6 +618,66 @@ None.
     );
     expect(
       () => defaultCheckRegistry.validateWorkflow(shadowedWorkflow),
+      throwsFormatException,
+    );
+  });
+
+  test('workflow transition colliding with createAction is rejected', () {
+    const collidingWorkflow = Workflow(
+      formatVersion: 1,
+      summaryMaxScalarLength: 240,
+      summaryFieldName: 'summary',
+      fieldOrder: [
+        'format',
+        'id',
+        'kind',
+        'status',
+        'summary',
+        'owner',
+        'parent',
+        'depends',
+        'design',
+        'history',
+      ],
+      cliChannel: 'cli',
+      bootstrapChannel: 'bootstrap',
+      createAction: 'create',
+      editAction: 'edit',
+      editSectionField: 'section',
+      importAction: 'import',
+      lockExtraFields: ['title', 'summary', 'identity'],
+      identityLockFields: ['format', 'id', 'kind', 'owner'],
+      evidenceFields: {},
+      kinds: {
+        'plan': KindSpec(
+          name: 'plan',
+          prefix: 'p',
+          isRoot: true,
+          allowedChildren: {},
+          directoryName: null,
+          initialStatus: 'draft',
+          bootstrapInitialStatuses: {'draft'},
+          liveStatuses: {'draft'},
+          closedStatuses: {'done', 'dropped'},
+          doneStatus: 'done',
+          droppedStatus: 'dropped',
+          canHaveChildrenIn: {},
+          sections: [SectionSpec('Why', SectionShape.prose)],
+          hasOwner: true,
+          editRules: [],
+          transitions: {
+            'create': TransitionSpec(
+              action: 'create',
+              from: {'draft'},
+              to: 'done',
+              actor: ActorRole.author,
+            ),
+          },
+        ),
+      },
+    );
+    expect(
+      () => defaultCheckRegistry.validateWorkflow(collidingWorkflow),
       throwsFormatException,
     );
   });

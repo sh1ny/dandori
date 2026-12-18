@@ -4,6 +4,7 @@ library;
 import 'src/codec.dart';
 import 'src/engine.dart';
 import 'src/integrity.dart';
+import 'src/store.dart';
 import 'src/types.dart';
 import 'src/workflow.dart';
 
@@ -24,7 +25,7 @@ Stored decodeMarkdown(String text, {bool allowDraftEdits = false}) =>
 
 String encodeMarkdown(Item item) => _defaultCodec.encode(item);
 
-Store markdownStore(String root) => throw UnimplementedError();
+Store markdownStore(String root) => MarkdownStore(root, codec: _defaultCodec);
 
 /// A shell-free invocation. The host resolves --root before opening the store.
 Future<Result> runDandori(

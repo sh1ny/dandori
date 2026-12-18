@@ -1,0 +1,813 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'codec.dart';
+import 'integrity.dart';
+import 'types.dart';
+import 'workflow.dart';
+
+/// Storage-level failure mapped to exit code 3 by the engine.
+class StorageException implements Exception {
+  const StorageException(this.message, {this.location = 'store'});
+
+  final String location;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Optional interface implemented by file-backed [Snapshot] instances to
+/// surface path, casing, symlink, and decode diagnostics alongside records.
+abstract interface class DiagnosticSnapshot implements Snapshot {
+  List<Diagnostic> get storeDiagnostics;
+}
+
+/// Local filesystem store backed by a [DocumentCodec] and [Workflow].
+class MarkdownStore implements Store {
+  MarkdownStore(this.root, {required this.codec});
+
+  final String root;
+  final DocumentCodec codec;
+
+  static final Set<String> _inProcessLocks = <String>{};
+
+  Workflow get workflow => codec.workflow;
+
+  @override
+  Future<T> locked<T>(Future<T> Function(Snapshot) use) async {
+    final rootDir = Directory(root);
+    final rootPath = rootDir.absolute.path;
+    final dandoriDir = Directory(_join(rootPath, '.dandori'));
+
+    _assertNotLink(rootPath, 'store');
+    if (FileSystemEntity.typeSync(dandoriDir.path, followLinks: false) ==
+        FileSystemEntityType.link) {
+      throw const StorageException(
+        'Store directory ".dandori" must not be a symbolic link or junction.',
+      );
+    }
+
+    try {
+      if (!dandoriDir.existsSync()) {
+        dandoriDir.createSync(recursive: true);
+      }
+    } on FileSystemException catch (error) {
+      throw StorageException(
+        'Unable to prepare store directory "${dandoriDir.path}": ${error.message}',
+      );
+    }
+
+    final canonicalDandori = dandoriDir.resolveSymbolicLinksSync();
+    final lockPath = _join(canonicalDandori, '.lock');
+    _assertNotLink(lockPath, 'store.lock');
+
+    final lockKey = Platform.isWindows ? lockPath.toLowerCase() : lockPath;
+    if (!_inProcessLocks.add(lockKey)) {
+      throw StorageException(
+        'Project lock "$lockPath" is already held by this process (pid=$pid).',
+      );
+    }
+
+    RandomAccessFile? lockFile;
+    var osLocked = false;
+    try {
+      try {
+        lockFile = File(lockPath).openSync(mode: FileMode.append);
+        lockFile.lockSync(FileLock.exclusive, 1024, 2048);
+        osLocked = true;
+      } on FileSystemException catch (error) {
+        final holder = _readLockHolder(lockPath);
+        final holderText = holder == null ? '' : ' (held by $holder)';
+        throw StorageException(
+          'Project lock "$lockPath" is held by another process$holderText: ${error.message}',
+        );
+      }
+
+      try {
+        lockFile.setPositionSync(0);
+        final payload = utf8.encode('pid=$pid\n'.padRight(64));
+        lockFile.writeFromSync(payload);
+        lockFile.flushSync();
+      } on FileSystemException {
+        // Writing the advisory holder PID is best-effort once OS lock is held.
+      }
+
+      final snapshot = _MarkdownSnapshot.load(
+        rootDir: Directory(rootDir.resolveSymbolicLinksSync()),
+        dandoriDir: Directory(canonicalDandori),
+        codec: codec,
+      );
+      return await use(snapshot);
+    } finally {
+      if (lockFile != null) {
+        if (osLocked) {
+          try {
+            lockFile.unlockSync(1024, 2048);
+          } on FileSystemException {
+            // Best-effort unlock before closing handle.
+          }
+        }
+        try {
+          lockFile.closeSync();
+        } on FileSystemException {
+          // Best-effort close.
+        }
+      }
+      _inProcessLocks.remove(lockKey);
+    }
+  }
+
+  String? _readLockHolder(String lockPath) {
+    RandomAccessFile? reader;
+    try {
+      reader = File(lockPath).openSync(mode: FileMode.read);
+      final bytes = reader.readSync(64);
+      final text = utf8.decode(bytes, allowMalformed: true).trim();
+      return text.isEmpty ? null : text;
+    } on FileSystemException {
+      return null;
+    } finally {
+      try {
+        reader?.closeSync();
+      } on FileSystemException {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  void _assertNotLink(String path, String location) {
+    if (FileSystemEntity.typeSync(path, followLinks: false) ==
+        FileSystemEntityType.link) {
+      throw StorageException(
+        'Path "$path" must not be a symbolic link or junction.',
+        location: location,
+      );
+    }
+  }
+}
+
+class _MarkdownSnapshot implements DiagnosticSnapshot {
+  _MarkdownSnapshot({
+    required this.rootDir,
+    required this.plansDir,
+    required this.codec,
+    required this.rows,
+    required this.pathsById,
+    required this.storeDiagnostics,
+  });
+
+  final Directory rootDir;
+  final Directory plansDir;
+  final DocumentCodec codec;
+  final List<Stored> rows;
+  final Map<String, String> pathsById;
+
+  @override
+  final List<Diagnostic> storeDiagnostics;
+
+  Workflow get workflow => codec.workflow;
+
+  static _MarkdownSnapshot load({
+    required Directory rootDir,
+    required Directory dandoriDir,
+    required DocumentCodec codec,
+  }) {
+    final workflow = codec.workflow;
+    final rootKind = workflow.rootKind;
+    final rootFileName = '${rootKind.name}.md';
+    final kindByDirName = <String, KindSpec>{
+      for (final kind in workflow.kinds.values)
+        if (!kind.isRoot && kind.directoryName != null)
+          kind.directoryName!: kind,
+    };
+
+    final plansDir = Directory(_join(dandoriDir.path, 'plans'));
+    final rows = <Stored>[];
+    final pathsById = <String, String>{};
+    final diagnostics = <Diagnostic>[];
+    final rootCanonical = rootDir.path;
+
+    final plansType = FileSystemEntity.typeSync(
+      plansDir.path,
+      followLinks: false,
+    );
+    if (plansType == FileSystemEntityType.link) {
+      diagnostics.add(
+        Diagnostic(
+          location: plansDir.path,
+          rule: 'store.symlink',
+          reason:
+              'Plans directory "${plansDir.path}" must not be a symbolic link.',
+          repair: 'Replace the link with a real directory under .dandori.',
+        ),
+      );
+      return _MarkdownSnapshot(
+        rootDir: rootDir,
+        plansDir: plansDir,
+        codec: codec,
+        rows: rows,
+        pathsById: pathsById,
+        storeDiagnostics: diagnostics,
+      );
+    }
+    if (plansType == FileSystemEntityType.notFound) {
+      return _MarkdownSnapshot(
+        rootDir: rootDir,
+        plansDir: plansDir,
+        codec: codec,
+        rows: rows,
+        pathsById: pathsById,
+        storeDiagnostics: diagnostics,
+      );
+    }
+    if (plansType != FileSystemEntityType.directory) {
+      diagnostics.add(
+        Diagnostic(
+          location: plansDir.path,
+          rule: 'store.layout',
+          reason: '"${plansDir.path}" is not a directory.',
+          repair: 'Restore ".dandori/plans" as a directory.',
+        ),
+      );
+      return _MarkdownSnapshot(
+        rootDir: rootDir,
+        plansDir: plansDir,
+        codec: codec,
+        rows: rows,
+        pathsById: pathsById,
+        storeDiagnostics: diagnostics,
+      );
+    }
+
+    final planFolders = plansDir.listSync(recursive: false, followLinks: false)
+      ..sort((a, b) => a.path.compareTo(b.path));
+
+    for (final planEntry in planFolders) {
+      final planFolderName = _basename(planEntry.path);
+      final planEntryType = FileSystemEntity.typeSync(
+        planEntry.path,
+        followLinks: false,
+      );
+      if (planEntryType == FileSystemEntityType.link) {
+        diagnostics.add(
+          Diagnostic(
+            location: planFolderName,
+            rule: 'store.symlink',
+            reason: 'Store entry "${planEntry.path}" must not be a link.',
+            repair: 'Remove the link and store the plan directory directly.',
+          ),
+        );
+        continue;
+      }
+      if (planEntryType != FileSystemEntityType.directory) {
+        diagnostics.add(
+          Diagnostic(
+            location: planEntry.path,
+            rule: 'store.layout',
+            reason:
+                'Unexpected file "${planEntry.path}" inside .dandori/plans.',
+            repair: 'Remove unexpected files from .dandori/plans.',
+          ),
+        );
+        continue;
+      }
+      if (!_isWithin(
+        rootCanonical,
+        Directory(planEntry.path).resolveSymbolicLinksSync(),
+      )) {
+        diagnostics.add(
+          Diagnostic(
+            location: planFolderName,
+            rule: 'store.symlink',
+            reason:
+                'Directory "${planEntry.path}" resolves outside the store root.',
+            repair: 'Store all records inside the project root.',
+          ),
+        );
+        continue;
+      }
+
+      final folderMatch = fullIdPattern.firstMatch(planFolderName);
+      if (folderMatch == null || folderMatch.group(1) != rootKind.prefix) {
+        diagnostics.add(
+          Diagnostic(
+            location: planFolderName,
+            rule: 'store.casing',
+            reason:
+                'Plan folder "$planFolderName" does not match "${rootKind.prefix}-<32 lowercase hex>".',
+            repair: 'Rename the folder to the exact lowercase root ID.',
+          ),
+        );
+      }
+
+      final planChildren = Directory(planEntry.path).listSync(
+        recursive: false,
+        followLinks: false,
+      )..sort((a, b) => a.path.compareTo(b.path));
+
+      for (final child in planChildren) {
+        final childName = _basename(child.path);
+        final childType = FileSystemEntity.typeSync(
+          child.path,
+          followLinks: false,
+        );
+        if (childType == FileSystemEntityType.link) {
+          final loc = childName == rootFileName ? planFolderName : child.path;
+          diagnostics.add(
+            Diagnostic(
+              location: loc,
+              rule: 'store.symlink',
+              reason:
+                  'Record or directory "${child.path}" is a symbolic link and will not be read.',
+              repair: 'Replace the link with a real file inside the store.',
+            ),
+          );
+          continue;
+        }
+
+        if (childType == FileSystemEntityType.file) {
+          if (childName != rootFileName) {
+            diagnostics.add(
+              Diagnostic(
+                location: planFolderName,
+                rule: 'store.layout',
+                reason:
+                    'Unexpected file "$childName" in plan folder "$planFolderName"; expected "$rootFileName".',
+                repair: 'Rename or remove "$childName".',
+              ),
+            );
+            continue;
+          }
+          _readRecordFile(
+            filePath: child.path,
+            expectedPlanId: planFolderName,
+            expectedKind: rootKind,
+            expectedId: planFolderName,
+            codec: codec,
+            rows: rows,
+            pathsById: pathsById,
+            diagnostics: diagnostics,
+          );
+          continue;
+        }
+
+        if (childType == FileSystemEntityType.directory) {
+          final expectedKind = kindByDirName[childName];
+          if (expectedKind == null) {
+            diagnostics.add(
+              Diagnostic(
+                location: child.path,
+                rule: 'store.layout',
+                reason:
+                    'Unexpected directory "$childName" inside "$planFolderName".',
+                repair:
+                    'Use only workflow kind directories: ${kindByDirName.keys.join(', ')}.',
+              ),
+            );
+            continue;
+          }
+          if (!_isWithin(
+            rootCanonical,
+            Directory(child.path).resolveSymbolicLinksSync(),
+          )) {
+            diagnostics.add(
+              Diagnostic(
+                location: child.path,
+                rule: 'store.symlink',
+                reason:
+                    'Directory "${child.path}" resolves outside store root.',
+                repair: 'Store all records inside the project root.',
+              ),
+            );
+            continue;
+          }
+
+          final itemEntries = Directory(child.path).listSync(
+            recursive: false,
+            followLinks: false,
+          )..sort((a, b) => a.path.compareTo(b.path));
+
+          for (final itemEntry in itemEntries) {
+            final fileName = _basename(itemEntry.path);
+            final itemType = FileSystemEntity.typeSync(
+              itemEntry.path,
+              followLinks: false,
+            );
+            if (itemType == FileSystemEntityType.link) {
+              final stem = fileName.endsWith('.md')
+                  ? fileName.substring(0, fileName.length - 3)
+                  : fileName;
+              diagnostics.add(
+                Diagnostic(
+                  location: stem,
+                  rule: 'store.symlink',
+                  reason:
+                      'Record "${itemEntry.path}" is a symbolic link and will not be read.',
+                  repair: 'Replace the link with a real file inside the store.',
+                ),
+              );
+              continue;
+            }
+            if (itemType != FileSystemEntityType.file) {
+              diagnostics.add(
+                Diagnostic(
+                  location: itemEntry.path,
+                  rule: 'store.layout',
+                  reason:
+                      'Unexpected non-file entry "${itemEntry.path}" in "$childName".',
+                  repair: 'Remove unexpected directories from "$childName".',
+                ),
+              );
+              continue;
+            }
+            if (!fileName.endsWith('.md')) {
+              diagnostics.add(
+                Diagnostic(
+                  location: itemEntry.path,
+                  rule: 'store.layout',
+                  reason:
+                      'Unexpected file "$fileName" in "$childName"; expected "<id>.md".',
+                  repair: 'Remove non-Markdown files from "$childName".',
+                ),
+              );
+              continue;
+            }
+            final stem = fileName.substring(0, fileName.length - 3);
+            final idMatch = fullIdPattern.firstMatch(stem);
+            if (idMatch == null || idMatch.group(1) != expectedKind.prefix) {
+              diagnostics.add(
+                Diagnostic(
+                  location: stem,
+                  rule: 'store.casing',
+                  reason:
+                      'File "$fileName" in "$childName" does not match "${expectedKind.prefix}-<32 lowercase hex>.md".',
+                  repair:
+                      'Rename "$fileName" to match its exact lowercase ID and kind folder.',
+                ),
+              );
+            }
+            _readRecordFile(
+              filePath: itemEntry.path,
+              expectedPlanId: planFolderName,
+              expectedKind: expectedKind,
+              expectedId: stem,
+              codec: codec,
+              rows: rows,
+              pathsById: pathsById,
+              diagnostics: diagnostics,
+            );
+          }
+        }
+      }
+    }
+
+    return _MarkdownSnapshot(
+      rootDir: rootDir,
+      plansDir: plansDir,
+      codec: codec,
+      rows: rows,
+      pathsById: pathsById,
+      storeDiagnostics: diagnostics,
+    );
+  }
+
+  static void _readRecordFile({
+    required String filePath,
+    required String expectedPlanId,
+    required KindSpec expectedKind,
+    required String expectedId,
+    required DocumentCodec codec,
+    required List<Stored> rows,
+    required Map<String, String> pathsById,
+    required List<Diagnostic> diagnostics,
+  }) {
+    final List<int> bytes;
+    try {
+      bytes = File(filePath).readAsBytesSync();
+    } on FileSystemException catch (error) {
+      throw StorageException(
+        'Failed to read "$filePath": ${error.message}',
+        location: expectedId,
+      );
+    }
+
+    final String text;
+    try {
+      text = utf8.decode(bytes, allowMalformed: false);
+    } on FormatException catch (error) {
+      diagnostics.add(
+        Diagnostic(
+          location: expectedId,
+          rule: 'store.utf8',
+          reason: 'Invalid UTF-8 in "$filePath": ${error.message}',
+          repair: 'Restore "$filePath" as valid UTF-8.',
+        ),
+      );
+      return;
+    }
+
+    final Stored stored;
+    try {
+      stored = codec.decode(text, allowDraftEdits: true);
+    } on FormatException catch (error) {
+      diagnostics.add(
+        Diagnostic(
+          location: expectedId,
+          rule: 'store.decode',
+          reason: 'Failed to decode "$filePath": ${error.message}',
+          repair: 'Repair "$filePath" from a valid revision.',
+        ),
+      );
+      return;
+    }
+
+    final actualId = stored.item.fields['id'] as String;
+    final actualKind = stored.item.fields['kind'] as String;
+
+    if (actualKind != expectedKind.name) {
+      diagnostics.add(
+        Diagnostic(
+          location: actualId,
+          field: 'kind',
+          rule: 'store.misplaced',
+          reason:
+              'Record "$actualId" of kind "$actualKind" is stored under "${expectedKind.directoryName ?? expectedKind.name}" ("$filePath").',
+          repair: 'Move "$actualId" to the directory for kind "$actualKind".',
+        ),
+      );
+    }
+    if (actualId != expectedId) {
+      diagnostics.add(
+        Diagnostic(
+          location: actualId,
+          field: 'id',
+          rule: 'store.filename_mismatch',
+          reason:
+              'Record ID "$actualId" does not match path identifier "$expectedId" ("$filePath").',
+          repair: 'Rename the file to "$actualId.md".',
+        ),
+      );
+    }
+    if (expectedKind.isRoot && actualId != expectedPlanId) {
+      diagnostics.add(
+        Diagnostic(
+          location: actualId,
+          field: 'id',
+          rule: 'store.misplaced',
+          reason:
+              'Root record "$actualId" is placed in folder "$expectedPlanId".',
+          repair: 'Move the record into ".dandori/plans/$actualId/".',
+        ),
+      );
+    }
+
+    if (pathsById.containsKey(actualId)) {
+      diagnostics.add(
+        Diagnostic(
+          location: actualId,
+          field: 'id',
+          rule: 'graph.duplicate_id',
+          reason:
+              'Duplicate record "$actualId" found at both "${pathsById[actualId]}" and "$filePath".',
+          repair: 'Remove the duplicate file so "$actualId" exists only once.',
+        ),
+      );
+    } else {
+      pathsById[actualId] = filePath;
+    }
+
+    rows.add(stored);
+  }
+
+  @override
+  Iterable<Stored> list() => rows;
+
+  @override
+  Stored? get(String id) {
+    for (final row in rows) {
+      if (row.item.fields['id'] == id) return row;
+    }
+    return null;
+  }
+
+  @override
+  Future<Stored> create(Item item) async {
+    final id = item.fields['id'] as String;
+    final kindName = item.fields['kind'] as String;
+    final kindSpec = workflow.kinds[kindName]!;
+    if (pathsById.containsKey(id)) {
+      throw StorageException('Record "$id" already exists.', location: id);
+    }
+
+    final targetPath = _resolveTargetPath(item, kindSpec);
+    if (FileSystemEntity.typeSync(targetPath, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw StorageException(
+        'Target file "$targetPath" already exists.',
+        location: id,
+      );
+    }
+
+    final encoded = codec.encode(item);
+    final revision = codec.sha256Hex(encoded);
+    _writeAtomically(targetPath, utf8.encode(encoded), location: id);
+
+    final stored = (item: item, revision: revision, changed: const <String>[]);
+    rows.add(stored);
+    pathsById[id] = targetPath;
+    return stored;
+  }
+
+  @override
+  Future<Stored> replace(String id, String expectedRevision, Item item) async {
+    final targetPath = pathsById[id];
+    if (targetPath == null) {
+      throw StorageException(
+        'Record "$id" does not exist in store.',
+        location: id,
+      );
+    }
+    final existingIdx = rows.indexWhere((r) => r.item.fields['id'] == id);
+    if (existingIdx == -1) {
+      throw StorageException(
+        'Record "$id" is missing from snapshot.',
+        location: id,
+      );
+    }
+
+    // Recheck on-disk revision immediately before replacing.
+    final currentBytes = _readFileBytes(targetPath, id);
+    final currentText = utf8
+        .decode(currentBytes, allowMalformed: false)
+        .replaceAll('\r\n', '\n');
+    final actualRevision = codec.sha256Hex(currentText);
+    if (actualRevision != expectedRevision) {
+      throw FormatException(
+        'Stale revision for "$id": expected "$expectedRevision", found "$actualRevision".',
+      );
+    }
+
+    final encoded = codec.encode(item);
+    final newRevision = codec.sha256Hex(encoded);
+    _writeAtomically(targetPath, utf8.encode(encoded), location: id);
+
+    final stored = (
+      item: item,
+      revision: newRevision,
+      changed: const <String>[],
+    );
+    rows[existingIdx] = stored;
+    return stored;
+  }
+
+  String _resolveTargetPath(Item item, KindSpec kindSpec) {
+    final id = item.fields['id'] as String;
+    if (kindSpec.isRoot) {
+      return _join(_join(plansDir.path, id), '${kindSpec.name}.md');
+    }
+    final rootId = _findRootPlanId(item.fields['parent'] as String);
+    final dirName = kindSpec.directoryName!;
+    return _join(_join(_join(plansDir.path, rootId), dirName), '$id.md');
+  }
+
+  String _findRootPlanId(String parentId) {
+    var cursor = parentId;
+    final seen = <String>{};
+    while (seen.add(cursor)) {
+      final stored = get(cursor);
+      if (stored == null) {
+        throw StorageException(
+          'Parent "$cursor" not found while resolving storage path.',
+          location: parentId,
+        );
+      }
+      final kindName = stored.item.fields['kind'] as String;
+      final kindSpec = workflow.kinds[kindName]!;
+      if (kindSpec.isRoot) return cursor;
+      cursor = stored.item.fields['parent'] as String;
+    }
+    throw StorageException(
+      'Cyclic parent chain while resolving storage path.',
+      location: parentId,
+    );
+  }
+
+  List<int> _readFileBytes(String path, String location) {
+    try {
+      return File(path).readAsBytesSync();
+    } on FileSystemException catch (error) {
+      throw StorageException(
+        'Failed to read "$path": ${error.message}',
+        location: location,
+      );
+    }
+  }
+
+  void _writeAtomically(
+    String targetPath,
+    List<int> bytes, {
+    required String location,
+  }) {
+    final targetFile = File(targetPath);
+    final parentDir = targetFile.parent;
+    try {
+      if (!parentDir.existsSync()) {
+        parentDir.createSync(recursive: true);
+      }
+    } on FileSystemException catch (error) {
+      throw StorageException(
+        'Failed to create directory "${parentDir.path}": ${error.message}',
+        location: location,
+      );
+    }
+
+    final random = Random.secure();
+    final nonce = List.generate(
+      8,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final tempFile = File(_join(parentDir.path, '.dandori-tmp-$nonce.tmp'));
+
+    RandomAccessFile? handle;
+    try {
+      handle = tempFile.openSync(mode: FileMode.writeOnly);
+      handle.writeFromSync(bytes);
+      handle.flushSync();
+      handle.closeSync();
+      handle = null;
+
+      tempFile.renameSync(targetPath);
+    } on FileSystemException catch (error) {
+      if (handle != null) {
+        try {
+          handle.closeSync();
+        } on FileSystemException {
+          // Best-effort close.
+        }
+      }
+      _cleanupTempFile(tempFile);
+      final osCode = error.osError?.errorCode;
+      if (Platform.isWindows && (osCode == 32 || osCode == 5)) {
+        throw StorageException(
+          'Windows sharing violation replacing "$targetPath": ${error.message}',
+          location: location,
+        );
+      }
+      throw StorageException(
+        'Failed to replace "$targetPath": ${error.message}',
+        location: location,
+      );
+    } catch (error) {
+      if (handle != null) {
+        try {
+          handle.closeSync();
+        } on FileSystemException {
+          // Best-effort close.
+        }
+      }
+      _cleanupTempFile(tempFile);
+      rethrow;
+    }
+  }
+
+  void _cleanupTempFile(File tempFile) {
+    try {
+      if (tempFile.existsSync()) {
+        tempFile.deleteSync();
+      }
+    } on FileSystemException {
+      // Best-effort cleanup.
+    }
+  }
+}
+
+String _join(String a, String b) {
+  final sep = Platform.pathSeparator;
+  if (a.endsWith('/') || a.endsWith(r'\')) {
+    return '$a$b';
+  }
+  return '$a$sep$b';
+}
+
+String _basename(String path) {
+  var end = path.length;
+  while (end > 1 && (path[end - 1] == '/' || path[end - 1] == r'\')) {
+    end--;
+  }
+  final trimmed = path.substring(0, end);
+  final slash = trimmed.lastIndexOf('/');
+  final backslash = trimmed.lastIndexOf(r'\');
+  final idx = slash > backslash ? slash : backslash;
+  return idx == -1 ? trimmed : trimmed.substring(idx + 1);
+}
+
+bool _isWithin(String root, String candidate) {
+  final normRoot = Platform.isWindows ? root.toLowerCase() : root;
+  final normCand = Platform.isWindows ? candidate.toLowerCase() : candidate;
+  if (normCand == normRoot) return false;
+  final sep = Platform.pathSeparator;
+  final prefix = normRoot.endsWith(sep) ? normRoot : '$normRoot$sep';
+  return normCand.startsWith(prefix);
+}

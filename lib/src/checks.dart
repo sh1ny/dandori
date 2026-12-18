@@ -95,17 +95,25 @@ class CheckRegistry {
   };
 
   /// Verifies that every check name referenced by [workflow] is registered and
-  /// no workflow action name collides with a built-in CLI command.
+  /// no workflow action name collides with a built-in CLI command or with
+  /// create/edit/import actions.
   /// Throws a [FormatException] on the first violation.
   void validateWorkflow(Workflow workflow) {
-    for (final actionName in [
+    final specialActions = [
       workflow.createAction,
       workflow.editAction,
       workflow.importAction,
-    ]) {
+    ];
+    final seenSpecial = <String>{};
+    for (final actionName in specialActions) {
       if (reservedCommands.contains(actionName)) {
         throw FormatException(
           'Workflow action "$actionName" collides with a built-in CLI command.',
+        );
+      }
+      if (!seenSpecial.add(actionName)) {
+        throw FormatException(
+          'Workflow special action "$actionName" is duplicated across create/edit/import.',
         );
       }
     }
@@ -115,6 +123,12 @@ class CheckRegistry {
           throw FormatException(
             'Workflow kind "${kind.name}" transition "${transition.action}" '
             'collides with a built-in CLI command.',
+          );
+        }
+        if (seenSpecial.contains(transition.action)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'collides with workflow create/edit/import action.',
           );
         }
         for (final checkName in transition.checks) {

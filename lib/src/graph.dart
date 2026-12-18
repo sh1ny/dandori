@@ -160,6 +160,7 @@ GraphSnapshot analyzeGraph(
   Iterable<Stored> records,
   DocumentCodec codec, {
   CheckRegistry? registry,
+  List<Diagnostic> extraDiagnostics = const [],
 }) {
   final effectiveRegistry = registry ?? defaultCheckRegistry;
   final workflow = codec.workflow;
@@ -173,7 +174,7 @@ GraphSnapshot analyzeGraph(
   final kindCounts = <String, int>{
     for (final kind in workflow.kinds.keys) kind: 0,
   };
-  final diagnostics = <Diagnostic>[];
+  final diagnostics = <Diagnostic>[...extraDiagnostics];
 
   // Pass 1: collect records, detect duplicates and unimported draft edits.
   var index = 0;

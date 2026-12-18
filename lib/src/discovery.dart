@@ -675,7 +675,9 @@ String renderNoReadyPlain(Map<String, Object?> payload) {
           '  Command (unavailable until cleared): ${parent['command']}',
         );
       } else {
-        buffer.writeln('  Check Acceptance and run: ${parent['command']}');
+        buffer.writeln(
+          '  Check the acceptance criteria and run: ${parent['command']}',
+        );
       }
     }
   }
