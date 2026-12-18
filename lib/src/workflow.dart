@@ -358,7 +358,11 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
   sections: [
     SectionSpec('Why', SectionShape.prose),
     SectionSpec('What', SectionShape.prose),
-    SectionSpec('Risk', SectionShape.prose),
+    SectionSpec(
+      'Risk',
+      SectionShape.labeledFields,
+      requiredLabels: ['Users', 'Threats', 'Scale', 'Good enough'],
+    ),
     SectionSpec('Plan', SectionShape.prose),
     SectionSpec('Design', SectionShape.designBlocks),
     SectionSpec('Acceptance', SectionShape.bulletList),
