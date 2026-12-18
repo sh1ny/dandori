@@ -893,11 +893,31 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     );
   }
 
-  // Expand snapshot units for citation validation.
+  // Expand snapshot units and (for round >= 2) compute the diff against the
+  // last completed round for citation validation and changed-scope checks.
   final newUnits = expandSnapshotUnits(snapshot, kindSpec, codec);
   final newUnitLines = <String, List<String>>{
     for (final u in newUnits) u.name: u.lines,
   };
+  Map<String, List<String>> oldUnitLines = const {};
+  ReviewDiffResult? diffResult;
+  if (expectedRound >= 2) {
+    final prevSnapshot = priorState.lastSnapshot;
+    if (prevSnapshot == null) {
+      return (
+        diagnostic: fail(
+          'review.baseline_missing',
+          'Missing baseline snapshot from round ${expectedRound - 1}.',
+          'Restore the completed previous review round before submitting round $expectedRound.',
+        ),
+      );
+    }
+    final oldUnits = expandSnapshotUnits(prevSnapshot, kindSpec, codec);
+    oldUnitLines = <String, List<String>>{
+      for (final u in oldUnits) u.name: u.lines,
+    };
+    diffResult = diffReviewUnits(oldUnits, newUnits);
+  }
 
   // Validate decisions against currently open blockers.
   final openBefore = priorState.openBlockerIds;
@@ -1077,6 +1097,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
       );
     }
 
+    bool inChangedScope;
     if (expectedRound == 1) {
       if (side != 'new') {
         return (
@@ -1097,23 +1118,48 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
           ),
         );
       }
-    } else {
-      // Later rounds: checked in full once diff comparison is wired in Task 3/4.
-      final unitLines = newUnitLines[unit];
-      if (side == 'new' && (unitLines == null || line > unitLines.length)) {
+      inChangedScope = true;
+    } else if (side == 'old') {
+      final unitLines = oldUnitLines[unit];
+      if (unitLines == null || line > unitLines.length) {
         return (
           diagnostic: fail(
             'review.citation_bounds',
-            'Finding $findingId cites out-of-range $side $unit:$line.',
-            'Cite an existing unit and line within the reviewed snapshot.',
+            'Finding $findingId cites out-of-range old $unit:$line.',
+            'Cite a deleted line from the previous round snapshot.',
           ),
         );
       }
+      if (!diffResult!.deletedOldLines.contains((unit, line))) {
+        return (
+          diagnostic: fail(
+            'review.citation_old_unchanged',
+            'Finding $findingId cites unchanged old line $unit:$line; old citations are valid only for deletions.',
+            'Cite the corresponding line on side "new" or cite an actual deleted line on side "old".',
+          ),
+        );
+      }
+      inChangedScope = true;
+    } else {
+      final unitLines = newUnitLines[unit];
+      if (unitLines == null || line > unitLines.length) {
+        return (
+          diagnostic: fail(
+            'review.citation_bounds',
+            'Finding $findingId cites out-of-range new $unit:$line.',
+            'Cite an existing unit and line within the current snapshot.',
+          ),
+        );
+      }
+      inChangedScope = diffResult!.changedNewLines.contains((unit, line));
     }
 
+    final isBlockingClass = _blockingClasses.contains(findingClass);
     final blocks =
-        _blockingClasses.contains(findingClass) &&
-        _blockingSeverities.contains(severity);
+        isBlockingClass &&
+        (inChangedScope
+            ? _blockingSeverities.contains(severity)
+            : severity == 'critical');
 
     priorState.findingsById[findingId] = ReviewFindingRecord(
       id: findingId,
