@@ -2,7 +2,7 @@
 format: 1
 id: "p-65ad816e95fc4c97b4ab0269df528f39"
 kind: "plan"
-status: "review"
+status: "passed"
 summary: "Define how dandori stores a plan and its work, then build a local CLI that takes a proposal through review, human acceptance and task execution."
 owner: "sh1ny"
 parent: null
@@ -28,7 +28,9 @@ history:
   - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:04:17Z","section":"Design"}
   - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:04:17Z","section":"Acceptance"}
   - {"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:04:17Z"}
-seal: {"metadata":"8f3bd29a1ac1519287c58d337cac26a4aedb0119fcbe0d813bb27f3f5dd52b37","structure":"0e905b313e3fa2c4040e92a9a88b17078e74b91ac2594740ebd08a5874cd58f0","Why":"689df86429f22d1d732b5f04f1a131fcec5a91be6f838892d62de72a1eacbd79","What":"d4449f72171988bd387b2a6340da3c2eecea5cac15baa62b042596acf4d62564","Plan":"4b4b6833a48a60137462b4097d99ce33548515845a5ee703538f0d832d55972b","Design":"856fcfc7b26ae5a4e58cbe3cd4b06c3cb92883220e546247095ab83bb0a17260","Acceptance":"1bf3889dd8a45e7763e499bd2657e85d2324b2dcea1b91d61806dc923872ce9b","Open questions":"140ff6fbd47018a8896a04ab6222bda5ec7fae100b4d6a6de0cf1442ac583690","Notes":"489c9c80e66151292ead6fbd1809d4ea56970df3d872949da73ffdf0ed8deb68"}
+  - {"action":"pass","to":"passed","person":"sh1ny","agent":"Opus 5.5","channel":"bootstrap","at":"2026-12-18T15:07:33Z","review":"Orca round 3, msg_71ad64029f19 (ctx_814dd58ddb03), commit dae021c10263d4dfc3839f6fcab394b4a56db807","locks":{"Why":"689df86429f22d1d732b5f04f1a131fcec5a91be6f838892d62de72a1eacbd79","What":"d4449f72171988bd387b2a6340da3c2eecea5cac15baa62b042596acf4d62564","Plan":"4b4b6833a48a60137462b4097d99ce33548515845a5ee703538f0d832d55972b","Design":"856fcfc7b26ae5a4e58cbe3cd4b06c3cb92883220e546247095ab83bb0a17260","Acceptance":"1bf3889dd8a45e7763e499bd2657e85d2324b2dcea1b91d61806dc923872ce9b","Open questions":"140ff6fbd47018a8896a04ab6222bda5ec7fae100b4d6a6de0cf1442ac583690","title":"25656a4e104b37af61dad2264f99348ba007400aae2eb0af2bd85c6508987f6d","summary":"87c61d0395e118b69e196bcf0fe4457b84a9576ac3c29a7290910c549426e767","identity":"925cc775cae4b144649e7871f0fcebf9c600c001058e785d155530fadb220270"}}
+locks: {"Why":"689df86429f22d1d732b5f04f1a131fcec5a91be6f838892d62de72a1eacbd79","What":"d4449f72171988bd387b2a6340da3c2eecea5cac15baa62b042596acf4d62564","Plan":"4b4b6833a48a60137462b4097d99ce33548515845a5ee703538f0d832d55972b","Design":"856fcfc7b26ae5a4e58cbe3cd4b06c3cb92883220e546247095ab83bb0a17260","Acceptance":"1bf3889dd8a45e7763e499bd2657e85d2324b2dcea1b91d61806dc923872ce9b","Open questions":"140ff6fbd47018a8896a04ab6222bda5ec7fae100b4d6a6de0cf1442ac583690","title":"25656a4e104b37af61dad2264f99348ba007400aae2eb0af2bd85c6508987f6d","summary":"87c61d0395e118b69e196bcf0fe4457b84a9576ac3c29a7290910c549426e767","identity":"925cc775cae4b144649e7871f0fcebf9c600c001058e785d155530fadb220270"}
+seal: {"metadata":"6a22d24bc9c199587483e460f82fd71a33a26b7b511d940ad867b347a97cdd6d","structure":"0e905b313e3fa2c4040e92a9a88b17078e74b91ac2594740ebd08a5874cd58f0","Why":"689df86429f22d1d732b5f04f1a131fcec5a91be6f838892d62de72a1eacbd79","What":"d4449f72171988bd387b2a6340da3c2eecea5cac15baa62b042596acf4d62564","Plan":"4b4b6833a48a60137462b4097d99ce33548515845a5ee703538f0d832d55972b","Design":"856fcfc7b26ae5a4e58cbe3cd4b06c3cb92883220e546247095ab83bb0a17260","Acceptance":"1bf3889dd8a45e7763e499bd2657e85d2324b2dcea1b91d61806dc923872ce9b","Open questions":"140ff6fbd47018a8896a04ab6222bda5ec7fae100b4d6a6de0cf1442ac583690","Notes":"489c9c80e66151292ead6fbd1809d4ea56970df3d872949da73ffdf0ed8deb68"}
 ---
 # The plan format and the first local CLI
 
