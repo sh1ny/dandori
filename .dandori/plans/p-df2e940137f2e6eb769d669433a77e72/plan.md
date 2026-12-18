@@ -10,7 +10,11 @@ depends: []
 design: []
 history:
   - {"action":"create","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:35:48Z"}
-seal: {"metadata":"b0994c0012e9f94c479a74f26b15b16b90929873750a989e8e21158bac7feb25","structure":"bda58046d9a4d8bdb8fc91d24ab93b349add71a3354dd8ed58e4d5d15e5b9f99","Why":"82197a6329e3cfb24611386011e8cc0859e277491025a265138c2dbb4a440db4","What":"8dd33505a87ff21596c24b5e2238988799c33cca4ab41c92bc5a13ade45f4fd5","Plan":"0468e62423040d547a3d8f65fb58350b01f843918df8b099bf14d64e8862788e","Design":"126710f7335b34782fd8fa5ae07ca52f483c0e8ec86f597326c375495cc57f96","Acceptance":"ab3585a0b2dcb2fa83a4b6381669533f2d37f476266d2538f4e2b517f041a303","Open questions":"5da7ed7e0f73309c91f1dfc9f384d6f194a41e0d4ed8da1c0a33ef256060129f","Notes":"be13476adfe85e5ea05349c4d5695ea9cf5c94ea591d2f4da8ccfe0b1f887b2b"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Plan"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Design"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Acceptance"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"bootstrap","at":"2026-12-18T15:41:41Z","section":"Notes"}
+seal: {"metadata":"7a286bc32fc09bf3560411af5dddbe23f4cb00e28c52b80ae8e8a7abf56af391","structure":"bda58046d9a4d8bdb8fc91d24ab93b349add71a3354dd8ed58e4d5d15e5b9f99","Why":"82197a6329e3cfb24611386011e8cc0859e277491025a265138c2dbb4a440db4","What":"8dd33505a87ff21596c24b5e2238988799c33cca4ab41c92bc5a13ade45f4fd5","Plan":"0b5bf48424f17baf34ce4442233c19595f2a0c0b744090d45604bae252005149","Design":"a240614ae89ed92f3e53a48cf19c43df40e40c49bc469e6f319398e2c7bd9a77","Acceptance":"18acff2931c6a2c7267ee210ea0752c7fe7b6d180cd739bee57160970f06929d","Open questions":"5da7ed7e0f73309c91f1dfc9f384d6f194a41e0d4ed8da1c0a33ef256060129f","Notes":"08f48d159ea879f34a50b9cd3d2d44c78e2143a342cf68e8c0438cda8c08e830"}
 ---
 # Which findings can send a plan back to draft?
 
@@ -30,7 +34,9 @@ This change covers local plan review. It does not choose a model, dispatch an ag
 
 Review this proposal under format 1. Astra writes it by hand before the CLI exists. Opus 5.5 reviews it. Only the owner can accept a passing revision. Follow the first plan's bootstrap rules until the CLI exists, then use its commands for every change. Do not create work under this plan before acceptance.
 
-Start implementation after the first CLI's last task, `t-68bba2eb3aec4379a0e42bdb3b1fe613`, exercises the installed command. This is a sequencing requirement, not a cross-plan task dependency. Use that CLI to create the work and `next` to select it. Astra writes failing contracts for each change before Gemini 4 Neon implements it. Keep the first CLI's locked tests intact. Opus 5.5 reviews the code.
+Wait for the first CLI's last task, `t-68bba2eb3aec4379a0e42bdb3b1fe613`, to finish. Before starting implementation, check that `lib/dandori.dart` exports `Workflow`, `const Workflow defaultWorkflow`, `DocumentCodec` and `MarkdownCodec`. Verify that the generic engine reads the status rules, kinds and sections from `defaultWorkflow` and uses `MarkdownCodec` through `DocumentCodec`. If any check fails, stop and report the gap to the first CLI's implementer. That plan supplies these prerequisites. This plan cannot declare a cross-plan task dependency.
+
+Use that CLI to create the work and `next` to select it. Astra writes failing contracts for each change before Gemini 4 Neon implements it. Keep the first CLI's locked tests intact. Opus 5.5 reviews the code.
 
 Build the finding checks and round history first. Then derive the diff, check citations and settle previous blockers. Both need the first CLI's record codec, event replay, conditional writes and command output. Next add the risk section to the default plan and its locks. Finally write advice to Notes and extend the terminal prompt. Enable the new format for creation only when the whole path works.
 
@@ -38,7 +44,9 @@ Build the finding checks and round history first. Then derive the diff, check ci
 
 ### [workflow] Keep review policy in the default workflow
 
-The default workflow defines the plan sections, review commands, event fields, comparison rules and verdict checks below. It selects the checks for `request` and `pass` and supplies the extra text for `accept`. Keep the first CLI's state transitions, actor checks, exit codes and revision checks.
+Extend the first CLI's `const Workflow defaultWorkflow` with the plan sections, review commands, event fields and comparison rules below. The default workflow selects the verdict checks for `request` and `pass` and supplies the extra text for `accept`.
+
+The generic engine reads the selected `Workflow`. The CLI registers commands from its steps, so a workflow without a `review` step has no `review` command. Reject that invocation as an unknown command with exit 2. Keep the first CLI's `DocumentCodec` interface and `MarkdownCodec` implementation. Preserve the state transitions, actor checks, exit codes and revision checks.
 
 Let a workflow declare structured fields on an action and run a named check against the record, proposed input and snapshot revision. The check returns diagnostics or the event data and section edits for one conditional replacement. Replay uses the same rules on stored evidence. A read step can select which evidence to return. The engine runs these steps and enforces the declared transitions. It need not know what a finding is. Compare ordered lines without parsing Markdown in the engine. The codec handles encoding, section boundaries and seals. A workflow with no review step needs none of these review fields or checks.
 
@@ -46,19 +54,21 @@ Propose `format: 2` for new default plans. Format 1 rejects extra fields and hea
 
 ### [rounds] Save the revision the reviewer saw
 
-Add `dandori review ID` as a read command for a plan in `review`. Return the full ID, current opaque revision, one-based position of the current `submit` event, round number and review material. Plain text and `--json` under `data` carry the same facts. Give this output to the reviewer instead of `show`. The CLI controls the packet, not what a person can read elsewhere.
+Generate `dandori review ID` from the default workflow's read step for a format 2 plan in `review`. Return the full ID, current opaque revision, one-based position of the current `submit` event, round number and review material. Plain text and `--json` under `data` carry the same facts. Give this output to the reviewer instead of `show`. The CLI controls the packet, not what a person can read elsewhere.
 
 A round ends with one `request` or `pass`. Its number is one plus the count of earlier such events on this plan. A withdrawal discards an attempt. A later submission compares against the last completed round, even after `revise`, a reviewer change or several withdrawals. Never use a Git commit, the last edit or a timestamp as the baseline.
 
 Keep `request ID --reason TEXT` and `pass ID --review TEXT`. Require `--text-file FILE` or `--text-file -` on both for format 2, even for a clean pass. Read one UTF-8 JSON object with `id`, `revision`, `submit`, `round`, `findings` and `decisions`. The first four values must match the packet for the current snapshot. Require `--revision` to match too. Use the existing person and agent checks. Reject duplicate keys, extra or missing fields, wrong types and blank required strings throughout. Never treat a free-text reason as a finding.
 
-Add a `report` object to each request and pass event. Store the input above plus `snapshot`, which the CLI builds from the record under the project lock. Store the complete normalized title, summary and each section covered by the pass locks, in document order as name and text pairs. Use the same text boundaries as the digests. Identity comes from the immutable plan fields. Do not copy Notes, history, seals or earlier snapshots into a snapshot. Keeping one copy per round costs space but allows a local diff after a restart without Git or a second file.
+Add a `report` object to each request and pass event. Store the input above plus `snapshot`, which the CLI builds from the record under the project lock. Store the complete normalized title, summary and each section covered by the pass locks, in document order as name and text pairs. Use the same text boundaries as the digests. Identity comes from the immutable plan fields. Do not copy Notes, history, seals or earlier snapshots into a snapshot.
+
+Keep snapshots in the event so one atomic replacement commits the verdict and the exact text needed to replay it. A sidecar would require a recovery rule for a write that stops between files. At 20 KiB of reviewed text per round, 20 rounds add 400 KiB before JSON escaping and findings. Each event becomes a long line in front matter, and each write rewrites the accumulated history. Accept that cost for local plans with dozens of rounds. Use `review` to read the diff without loading that history into the reviewer's prompt.
 
 The metadata seal covers the event. On replay require the same plan ID, the active submit position, consecutive rounds and a nonblank revision. Validate each snapshot as reviewable content. Recompute diffs, decisions and verdicts in order. Match every pass's locks to its snapshot and enforce the existing current locks. An opaque past store revision is an attestation. Only the original conditional write can compare it to the live revision. Refuse missing or corrupt evidence rather than restarting at round one.
 
 ### [findings] Require an example of the failure
 
-`findings` is an ordered array of new issues. Identify each by its round and one-based array position, for example `2.3`. The CLI assigns these IDs. Each entry has these fields:
+`findings` is an ordered array of new issues. Identify each by its round and one-based array position, for example `2.3`. The CLI assigns these IDs. A scenario consists of `likelihood`, `trigger` and `effect`. Each entry has these fields:
 
 | Field | What the reviewer supplies |
 | --- | --- |
@@ -85,11 +95,13 @@ Reject a citation outside its side's snapshot. Round one allows only `new`. Late
 
 ### [verdict] Resolve previous blockers before passing
 
-For a new finding to block, it must belong to one of the four blocking classes and be `major` or `critical`. From round two, only `critical` can block on unchanged text. Route all other new findings to Notes. The reviewer supplies no blocking flag. For example, changing a retry count does not let a new major complaint about an unchanged filename stop a pass. A newly discovered way to overwrite another user's file on that same line can still stop it if critical.
+On 18 December 2026 the owner decided that only `major` or `critical` findings in one of the four blocking classes can block. A `moderate` finding cannot block, even in those classes. From round two, route new findings on unchanged text to Notes as advice unless they are `critical` and in a blocking class. Do not reject them for citing unchanged text. The reviewer supplies no blocking flag. For example, changing a retry count does not let a new major complaint about an unchanged filename stop a pass. A newly discovered way to overwrite another user's file on that same line can still stop it if critical.
 
 `decisions` is an array with exactly one entry per blocker still open from the previous round, empty if none. Each entry has the original `id`, a `result` of `open`, `resolved` or `advice`, and a nonblank `reason`. Keep the original finding and citation. An open decision means the same failure still occurs. A resolved decision explains why it no longer occurs. Advice withdraws the objection but keeps the concern for the owner. Never attach a different failure to an old ID. Reject unknown, duplicate, closed, advisory or missing IDs. A new failure needs a new finding. An unchanged outstanding blocker can stay open without becoming critical.
 
-Require `request` if any blocker remains and `pass` otherwise. Refuse the opposite command with the eligible IDs and the required action. A missing scenario invalidates the report, not just the finding. Keep the independent ban on passing with blocking questions. If only a blocking question remains, the author must withdraw and answer it before submitting again. A refusal or dry run records no round, Notes or status change.
+Require `request` if any blocker remains or Open questions contains a `[blocking]` entry. Require `pass` otherwise. Refuse the opposite command and show the open finding IDs, blocking questions and required action. A missing scenario invalidates the report. A refusal or dry run records no round, Notes or status change.
+
+Keep `submit` available for unresolved questions so the author can ask for review before deciding how to answer. If the question alone prevents a pass, accept `request` with no blocking findings. Record the round and its advice, return the plan to draft and let the author answer before resubmitting. The question is part of the snapshot, not a finding that needs a decision in the next report.
 
 ### [risk] State what counts as good enough
 
@@ -101,7 +113,7 @@ For this proposal the users are local authors, reviewers and the accepting owner
 
 When writing `request` or `pass`, append new non-blockers and findings first reclassified as advice to Notes. Sort that batch by original ID. Replace a lone `None.` when adding the first entry. Preserve other text. Write each entry as one indented line with its ID and JSON-escaped finding and decision details. Never interpret reviewer text as headings, fences or terminal commands. The review event authorizes that Notes edit without a second event. Recompute the seal once. The pass remains the last event and Notes stay outside the locks.
 
-At `accept`, derive the complete advice list from history, not editable Notes. Before asking for confirmation on stderr, show each ID once in order, its round, citation, class, severity, likelihood, scenario and any reclassification reason. Escape control characters in displayed values. Show when the list is empty. Include the same list in the dry-run preview and successful JSON data as `advice`. Preserve the existing prompt details, typed confirmation, attestation warning and fresh checks after relocking. A later Notes edit cannot remove advice from the review record.
+At `accept`, derive the complete advice list from history, not editable Notes. Before asking for confirmation on stderr, show each ID once in order with its round, citation, class, severity, scenario and any reclassification reason. Escape control characters in displayed values. Show when the list is empty. Include the same list in the dry-run preview and successful JSON data as `advice`. Preserve the existing prompt details, typed confirmation, attestation warning and fresh checks after relocking. A later Notes edit cannot remove advice from the review record.
 
 After acceptance the owner can choose which entries merit tasks. Use ordinary `create --kind task` with the plan as parent and cite the finding ID in Work. Never create a child during review or require the owner to schedule advice to accept the plan.
 
@@ -115,9 +127,11 @@ Run `mise run test` locally with one file, name filter or tag. Run `mise run tes
 
 ## Acceptance
 
-- A format 1 plan completes under its original rules alongside a new format 2 plan. Both can own format 1 tasks. A workflow without review needs no report or Risk section.
+- Before implementation, the first CLI's last task is done and `lib/dandori.dart` exports `Workflow`, `const Workflow defaultWorkflow`, `DocumentCodec` and `MarkdownCodec`. The generic engine reads the default rules, kinds and sections from that value and uses `MarkdownCodec` through `DocumentCodec`.
+- A format 1 plan completes under its original rules alongside a new format 2 plan. Both can own format 1 tasks. A workflow without review needs no report or Risk section and rejects `review` as an unknown command with exit 2.
 - Missing or blank scenario fields, invalid classes, malformed citations, duplicate keys, stale packets and self-review fail without writing. Free text alone cannot pass or return a format 2 plan.
 - Each eligible class can stop a pass. Moderate findings, suggestions and other classes cannot justify a request. A mixed report records both the blockers and the advice.
+- With one blocking question and only advice, `submit` succeeds, `pass` fails and `request` returns the plan to draft with the advice in Notes. After the author answers and resubmits, a clean report can pass without a decision on the question.
 - After a restart, withdrawal or revision of a pass, the packet compares with the last completed review. It includes prior findings and decisions but no unchanged body text. Missing evidence fails replay.
 - CRLF, repeated lines, moved blocks, a deletion, an edit within one paragraph and a Notes-only change produce the specified addresses and scope. A new major finding on an unchanged line goes to Notes. A critical one in a blocking class can stop the pass.
 - An outstanding major blocker survives an empty diff. A pass requires a decision for each previous blocker and no open blocker or blocking question. An unrelated new finding cannot use a closed ID.
@@ -133,4 +147,4 @@ Run `mise run test` locally with one file, name filter or tag. Run `mise run tes
 
 ## Notes
 
-The owner chose these four changes on 18 December 2026 and moved them to a second plan in item 531 because the first plan was already accepted. The owner also placed review policy in the optional default workflow. The version boundary, severity names, comparison algorithm and command details here are proposals for review.
+The owner chose these four changes on 18 December 2026 and moved them to a second plan in item 531 because the first plan was already accepted. The owner also placed review policy in the optional default workflow and set the severity threshold for blockers. The version boundary, comparison algorithm and command details here are proposals for review.
