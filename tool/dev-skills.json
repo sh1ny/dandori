@@ -1,0 +1,10 @@
+{
+  "source": "https://github.com/dart-lang/skills",
+  "commit": "f8b0bb938461e87c0fd0bd440f9777b7febc6c76",
+  "skills": [
+    "dart-build-cli-app",
+    "dart-add-unit-test",
+    "dart-run-static-analysis",
+    "dart-use-path-package"
+  ]
+}
