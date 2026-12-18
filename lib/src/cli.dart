@@ -9,7 +9,8 @@ class StdioTerminal implements Terminal {
   const StdioTerminal();
 
   @override
-  bool get interactive => stdin.hasTerminal && stdout.hasTerminal;
+  bool get interactive =>
+      stdin.hasTerminal && stdout.hasTerminal && stderr.hasTerminal;
 
   @override
   Future<String?> confirm(String prompt) async {
@@ -31,7 +32,7 @@ Future<int> runCli(
   final cwd = (workingDirectory ?? Directory.current).absolute;
   final jsonRequested = arguments.contains('--json');
 
-  final extracted = _extractRootFlag(arguments);
+  final extracted = extractRootFlag(arguments, workflow: defaultWorkflow);
   if (extracted.error != null) {
     final result = _cliError(
       code: 2,
@@ -60,8 +61,7 @@ Future<int> runCli(
 
   final String rootPath;
   if (extracted.root != null) {
-    final candidate = _resolveAgainstCwd(cwd, extracted.root!);
-    rootPath = candidate;
+    rootPath = _resolveAgainstCwd(cwd, extracted.root!);
   } else {
     final discovered = findNearestStoreRoot(cwd);
     if (discovered == null) {
@@ -112,9 +112,32 @@ Directory? findNearestStoreRoot(Directory start) {
   }
 }
 
-({String? root, List<String>? forwarded, Diagnostic? error}) _extractRootFlag(
-  List<String> args,
-) {
+/// Extracts `--root <dir>` when it appears in option position, without
+/// consuming `--root` when it is the argument value of another value-taking
+/// option (such as `--summary --root` or `--reason --root`).
+({String? root, List<String>? forwarded, Diagnostic? error}) extractRootFlag(
+  List<String> args, {
+  Workflow workflow = defaultWorkflow,
+}) {
+  final valueOptions = <String>{
+    'kind',
+    'status',
+    'plan',
+    'match',
+    'person',
+    'agent',
+    'revision',
+    'section',
+    'summary',
+    'text-file',
+    'parent',
+    'assignee',
+    'design',
+    'depends',
+    for (final spec in workflow.evidenceFields.values)
+      if (spec.cliOption != null) spec.cliOption!,
+  };
+
   String? root;
   final forwarded = <String>[];
   var i = 0;
@@ -165,7 +188,16 @@ Directory? findNearestStoreRoot(Directory start) {
       i += 2;
       continue;
     }
+
     forwarded.add(token);
+    if (token.startsWith('--') &&
+        token.length > 2 &&
+        valueOptions.contains(token.substring(2)) &&
+        i + 1 < args.length) {
+      forwarded.add(args[i + 1]);
+      i += 2;
+      continue;
+    }
     i++;
   }
   return (root: root, forwarded: forwarded, error: null);

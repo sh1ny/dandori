@@ -127,13 +127,13 @@ class DandoriEngine {
           ),
         ],
       );
-    } on FormatException catch (error) {
+    } on StaleRevisionException catch (error) {
       return _errorResult(
         code: 1,
         json: parsed.json,
         diagnostics: [
           Diagnostic(
-            location: 'store',
+            location: error.location,
             rule: 'store.stale_revision',
             reason: error.message,
             repair: 'Re-read the item and retry with its latest revision.',
@@ -275,6 +275,10 @@ class DandoriEngine {
     final graph = await store.locked((snapshot) async {
       return _analyzeSnapshot(snapshot);
     });
+    final missingStore = _missingStoreDiagnostics(graph);
+    if (missingStore.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: missingStore);
+    }
 
     String? resolvedPlanId;
     final rawPlan = args.options['plan'];
@@ -363,6 +367,10 @@ class DandoriEngine {
     final graph = await store.locked((snapshot) async {
       return _analyzeSnapshot(snapshot);
     });
+    final missingStore = _missingStoreDiagnostics(graph);
+    if (missingStore.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: missingStore);
+    }
 
     final target = args.positionals.single;
     if (target.contains('#')) {
@@ -748,7 +756,10 @@ class DandoriEngine {
 
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
-      final graph = _analyzeSnapshot(snapshot);
+      final graph = _analyzeSnapshot(
+        snapshot,
+        requireStoreExists: !kindSpec.isRoot,
+      );
       if (!graph.isValid) {
         return _errorResult(
           code: 1,
@@ -1438,6 +1449,14 @@ class DandoriEngine {
     return await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
       final graph = _analyzeSnapshot(snapshot);
+      final missingStore = _missingStoreDiagnostics(graph);
+      if (missingStore.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: missingStore,
+        );
+      }
       final resolved = resolveGlobalId(graph, args.positionals.single);
       if (!resolved.isOk) {
         return _errorResult(
@@ -2426,14 +2445,37 @@ class DandoriEngine {
     return copy;
   }
 
-  GraphSnapshot _analyzeSnapshot(Snapshot snapshot) => analyzeGraph(
-    snapshot.list(),
-    codec,
-    registry: registry,
-    extraDiagnostics: snapshot is DiagnosticSnapshot
-        ? snapshot.storeDiagnostics
-        : const [],
-  );
+  List<Diagnostic> _missingStoreDiagnostics(GraphSnapshot graph) => [
+    for (final d in graph.diagnostics)
+      if (d.rule == 'store.not_found') d,
+  ];
+
+  GraphSnapshot _analyzeSnapshot(
+    Snapshot snapshot, {
+    bool requireStoreExists = true,
+  }) {
+    final extra = <Diagnostic>[];
+    if (snapshot is DiagnosticSnapshot) {
+      if (requireStoreExists && !snapshot.storeExists) {
+        extra.add(
+          Diagnostic(
+            location: snapshot.storeRoot,
+            rule: 'store.not_found',
+            reason: 'No ".dandori" store exists under "${snapshot.storeRoot}".',
+            repair:
+                'Check the --root path or run "${workflow.createAction}" with --root to initialize a new store.',
+          ),
+        );
+      }
+      extra.addAll(snapshot.storeDiagnostics);
+    }
+    return analyzeGraph(
+      snapshot.list(),
+      codec,
+      registry: registry,
+      extraDiagnostics: extra,
+    );
+  }
 
   Result _writeSuccessResult({
     required bool json,

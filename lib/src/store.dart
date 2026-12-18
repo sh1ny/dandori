@@ -7,6 +7,8 @@ import 'integrity.dart';
 import 'types.dart';
 import 'workflow.dart';
 
+final RegExp _tempFilePattern = RegExp(r'^\.dandori-tmp-[0-9a-f]{16}\.tmp$');
+
 /// Storage-level failure mapped to exit code 3 by the engine.
 class StorageException implements Exception {
   const StorageException(this.message, {this.location = 'store'});
@@ -18,9 +20,22 @@ class StorageException implements Exception {
   String toString() => message;
 }
 
+/// Conditional-write revision mismatch mapped to exit code 1 by the engine.
+class StaleRevisionException implements Exception {
+  const StaleRevisionException(this.message, {this.location = 'store'});
+
+  final String location;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// Optional interface implemented by file-backed [Snapshot] instances to
-/// surface path, casing, symlink, and decode diagnostics alongside records.
+/// surface store existence plus path, casing, symlink, and decode diagnostics.
 abstract interface class DiagnosticSnapshot implements Snapshot {
+  bool get storeExists;
+  String get storeRoot;
   List<Diagnostic> get storeDiagnostics;
 }
 
@@ -42,81 +57,124 @@ class MarkdownStore implements Store {
     final dandoriDir = Directory(_join(rootPath, '.dandori'));
 
     _assertNotLink(rootPath, 'store');
-    if (FileSystemEntity.typeSync(dandoriDir.path, followLinks: false) ==
-        FileSystemEntityType.link) {
+    final dandoriType = FileSystemEntity.typeSync(
+      dandoriDir.path,
+      followLinks: false,
+    );
+    if (dandoriType == FileSystemEntityType.link) {
       throw const StorageException(
         'Store directory ".dandori" must not be a symbolic link or junction.',
       );
     }
 
+    final lockHandle = _LockHandle();
+    try {
+      if (dandoriType == FileSystemEntityType.notFound) {
+        // Do not create .dandori or missing parent folders on read commands;
+        // initialize and lock lazily only if snapshot.create() is invoked.
+        final snapshot = _MarkdownSnapshot.uncreated(
+          rootPath: rootPath,
+          dandoriDir: dandoriDir,
+          codec: codec,
+          ensureLockedStore: () =>
+              _ensureAndLock(rootDir, dandoriDir, lockHandle),
+        );
+        return await use(snapshot);
+      }
+
+      if (dandoriType != FileSystemEntityType.directory) {
+        throw StorageException(
+          'Store path "${dandoriDir.path}" exists and is not a directory.',
+        );
+      }
+
+      final canonical = _acquireLock(rootDir, dandoriDir, lockHandle);
+      final snapshot = _MarkdownSnapshot.load(
+        rootDir: canonical.rootDir,
+        dandoriDir: canonical.dandoriDir,
+        codec: codec,
+      );
+      return await use(snapshot);
+    } finally {
+      lockHandle.release();
+    }
+  }
+
+  ({Directory rootDir, Directory dandoriDir}) _ensureAndLock(
+    Directory rootDir,
+    Directory dandoriDir,
+    _LockHandle lockHandle,
+  ) {
+    if (lockHandle.isHeld) {
+      return (
+        rootDir: Directory(rootDir.resolveSymbolicLinksSync()),
+        dandoriDir: Directory(dandoriDir.resolveSymbolicLinksSync()),
+      );
+    }
     try {
       if (!dandoriDir.existsSync()) {
         dandoriDir.createSync(recursive: true);
       }
+      final gitignore = File(_join(dandoriDir.path, '.gitignore'));
+      if (FileSystemEntity.typeSync(gitignore.path, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        gitignore.writeAsStringSync('.lock\n', flush: true);
+      }
     } on FileSystemException catch (error) {
       throw StorageException(
-        'Unable to prepare store directory "${dandoriDir.path}": ${error.message}',
+        'Unable to initialize store directory "${dandoriDir.path}": ${error.message}',
       );
     }
+    return _acquireLock(rootDir, dandoriDir, lockHandle);
+  }
 
+  ({Directory rootDir, Directory dandoriDir}) _acquireLock(
+    Directory rootDir,
+    Directory dandoriDir,
+    _LockHandle lockHandle,
+  ) {
     final canonicalDandori = dandoriDir.resolveSymbolicLinksSync();
     final lockPath = _join(canonicalDandori, '.lock');
     _assertNotLink(lockPath, 'store.lock');
 
-    final lockKey = Platform.isWindows ? lockPath.toLowerCase() : lockPath;
+    // Normalize case on Windows and macOS because their default filesystems
+    // are case-insensitive.
+    final lockKey = (Platform.isWindows || Platform.isMacOS)
+        ? lockPath.toLowerCase()
+        : lockPath;
     if (!_inProcessLocks.add(lockKey)) {
       throw StorageException(
         'Project lock "$lockPath" is already held by this process (pid=$pid).',
       );
     }
+    lockHandle.inProcessKey = lockKey;
 
-    RandomAccessFile? lockFile;
-    var osLocked = false;
     try {
-      try {
-        lockFile = File(lockPath).openSync(mode: FileMode.append);
-        lockFile.lockSync(FileLock.exclusive, 1024, 2048);
-        osLocked = true;
-      } on FileSystemException catch (error) {
-        final holder = _readLockHolder(lockPath);
-        final holderText = holder == null ? '' : ' (held by $holder)';
-        throw StorageException(
-          'Project lock "$lockPath" is held by another process$holderText: ${error.message}',
-        );
-      }
-
-      try {
-        lockFile.setPositionSync(0);
-        final payload = utf8.encode('pid=$pid\n'.padRight(64));
-        lockFile.writeFromSync(payload);
-        lockFile.flushSync();
-      } on FileSystemException {
-        // Writing the advisory holder PID is best-effort once OS lock is held.
-      }
-
-      final snapshot = _MarkdownSnapshot.load(
-        rootDir: Directory(rootDir.resolveSymbolicLinksSync()),
-        dandoriDir: Directory(canonicalDandori),
-        codec: codec,
+      final file = File(lockPath).openSync(mode: FileMode.append);
+      lockHandle.file = file;
+      file.lockSync(FileLock.exclusive, 1024, 2048);
+      lockHandle.osLocked = true;
+    } on FileSystemException catch (error) {
+      final holder = _readLockHolder(lockPath);
+      final holderText = holder == null ? '' : ' (held by $holder)';
+      throw StorageException(
+        'Project lock "$lockPath" is held by another process$holderText: ${error.message}',
       );
-      return await use(snapshot);
-    } finally {
-      if (lockFile != null) {
-        if (osLocked) {
-          try {
-            lockFile.unlockSync(1024, 2048);
-          } on FileSystemException {
-            // Best-effort unlock before closing handle.
-          }
-        }
-        try {
-          lockFile.closeSync();
-        } on FileSystemException {
-          // Best-effort close.
-        }
-      }
-      _inProcessLocks.remove(lockKey);
     }
+
+    try {
+      lockHandle.file!.setPositionSync(0);
+      final payload = utf8.encode('pid=$pid\n'.padRight(64));
+      lockHandle.file!.writeFromSync(payload);
+      lockHandle.file!.flushSync();
+    } on FileSystemException {
+      // Writing the advisory holder PID is best-effort once OS lock is held.
+    }
+
+    return (
+      rootDir: Directory(rootDir.resolveSymbolicLinksSync()),
+      dandoriDir: Directory(canonicalDandori),
+    );
   }
 
   String? _readLockHolder(String lockPath) {
@@ -148,26 +206,86 @@ class MarkdownStore implements Store {
   }
 }
 
+class _LockHandle {
+  String? inProcessKey;
+  RandomAccessFile? file;
+  bool osLocked = false;
+
+  bool get isHeld => osLocked;
+
+  void release() {
+    if (file != null) {
+      if (osLocked) {
+        try {
+          file!.unlockSync(1024, 2048);
+        } on FileSystemException {
+          // Best-effort unlock before closing handle.
+        }
+        osLocked = false;
+      }
+      try {
+        file!.closeSync();
+      } on FileSystemException {
+        // Best-effort close.
+      }
+      file = null;
+    }
+    if (inProcessKey != null) {
+      MarkdownStore._inProcessLocks.remove(inProcessKey);
+      inProcessKey = null;
+    }
+  }
+}
+
 class _MarkdownSnapshot implements DiagnosticSnapshot {
   _MarkdownSnapshot({
-    required this.rootDir,
-    required this.plansDir,
+    required this.storeRoot,
+    required Directory? plansDir,
     required this.codec,
     required this.rows,
     required this.pathsById,
     required this.storeDiagnostics,
-  });
+    required bool storeExists,
+    this.ensureLockedStore,
+  }) : _plansDir = plansDir,
+       _storeExists = storeExists;
 
-  final Directory rootDir;
-  final Directory plansDir;
+  @override
+  final String storeRoot;
+
+  Directory? _plansDir;
+  bool _storeExists;
+  final ({Directory rootDir, Directory dandoriDir}) Function()?
+  ensureLockedStore;
+
   final DocumentCodec codec;
   final List<Stored> rows;
   final Map<String, String> pathsById;
 
   @override
+  bool get storeExists => _storeExists;
+
+  @override
   final List<Diagnostic> storeDiagnostics;
 
   Workflow get workflow => codec.workflow;
+
+  static _MarkdownSnapshot uncreated({
+    required String rootPath,
+    required Directory dandoriDir,
+    required DocumentCodec codec,
+    required ({Directory rootDir, Directory dandoriDir}) Function()
+    ensureLockedStore,
+  }) => _MarkdownSnapshot(
+    storeRoot: rootPath,
+    plansDir: null,
+    codec: codec,
+    rows: <Stored>[],
+    pathsById: <String, String>{},
+    storeDiagnostics: const <Diagnostic>[],
+    storeExists: false,
+    ensureLockedStore: ensureLockedStore,
+  );
 
   static _MarkdownSnapshot load({
     required Directory rootDir,
@@ -204,22 +322,24 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         ),
       );
       return _MarkdownSnapshot(
-        rootDir: rootDir,
+        storeRoot: rootDir.path,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
         pathsById: pathsById,
         storeDiagnostics: diagnostics,
+        storeExists: true,
       );
     }
     if (plansType == FileSystemEntityType.notFound) {
       return _MarkdownSnapshot(
-        rootDir: rootDir,
+        storeRoot: rootDir.path,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
         pathsById: pathsById,
         storeDiagnostics: diagnostics,
+        storeExists: true,
       );
     }
     if (plansType != FileSystemEntityType.directory) {
@@ -232,12 +352,13 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         ),
       );
       return _MarkdownSnapshot(
-        rootDir: rootDir,
+        storeRoot: rootDir.path,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
         pathsById: pathsById,
         storeDiagnostics: diagnostics,
+        storeExists: true,
       );
     }
 
@@ -328,6 +449,12 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         }
 
         if (childType == FileSystemEntityType.file) {
+          // Safe to sweep stale temp files left by a crashed writer because
+          // we hold the exclusive project lock.
+          if (_tempFilePattern.hasMatch(childName)) {
+            _deleteStaleTempFile(child.path);
+            continue;
+          }
           if (childName != rootFileName) {
             diagnostics.add(
               Diagnostic(
@@ -422,6 +549,10 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
               );
               continue;
             }
+            if (_tempFilePattern.hasMatch(fileName)) {
+              _deleteStaleTempFile(itemEntry.path);
+              continue;
+            }
             if (!fileName.endsWith('.md')) {
               diagnostics.add(
                 Diagnostic(
@@ -464,13 +595,25 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     }
 
     return _MarkdownSnapshot(
-      rootDir: rootDir,
+      storeRoot: rootDir.path,
       plansDir: plansDir,
       codec: codec,
       rows: rows,
       pathsById: pathsById,
       storeDiagnostics: diagnostics,
+      storeExists: true,
     );
+  }
+
+  static void _deleteStaleTempFile(String path) {
+    try {
+      File(path).deleteSync();
+    } on FileSystemException catch (error) {
+      throw StorageException(
+        'Failed to remove stale temporary file "$path": ${error.message}',
+        location: path,
+      );
+    }
   }
 
   static void _readRecordFile({
@@ -594,6 +737,12 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
 
   @override
   Future<Stored> create(Item item) async {
+    if (!_storeExists) {
+      final initialized = ensureLockedStore!();
+      _plansDir = Directory(_join(initialized.dandoriDir.path, 'plans'));
+      _storeExists = true;
+    }
+
     final id = item.fields['id'] as String;
     final kindName = item.fields['kind'] as String;
     final kindSpec = workflow.kinds[kindName]!;
@@ -644,8 +793,9 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         .replaceAll('\r\n', '\n');
     final actualRevision = codec.sha256Hex(currentText);
     if (actualRevision != expectedRevision) {
-      throw FormatException(
+      throw StaleRevisionException(
         'Stale revision for "$id": expected "$expectedRevision", found "$actualRevision".',
+        location: id,
       );
     }
 
@@ -664,12 +814,13 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
 
   String _resolveTargetPath(Item item, KindSpec kindSpec) {
     final id = item.fields['id'] as String;
+    final plansPath = _plansDir!.path;
     if (kindSpec.isRoot) {
-      return _join(_join(plansDir.path, id), '${kindSpec.name}.md');
+      return _join(_join(plansPath, id), '${kindSpec.name}.md');
     }
     final rootId = _findRootPlanId(item.fields['parent'] as String);
     final dirName = kindSpec.directoryName!;
-    return _join(_join(_join(plansDir.path, rootId), dirName), '$id.md');
+    return _join(_join(_join(plansPath, rootId), dirName), '$id.md');
   }
 
   String _findRootPlanId(String parentId) {
@@ -804,8 +955,12 @@ String _basename(String path) {
 }
 
 bool _isWithin(String root, String candidate) {
-  final normRoot = Platform.isWindows ? root.toLowerCase() : root;
-  final normCand = Platform.isWindows ? candidate.toLowerCase() : candidate;
+  final normRoot = (Platform.isWindows || Platform.isMacOS)
+      ? root.toLowerCase()
+      : root;
+  final normCand = (Platform.isWindows || Platform.isMacOS)
+      ? candidate.toLowerCase()
+      : candidate;
   if (normCand == normRoot) return false;
   final sep = Platform.pathSeparator;
   final prefix = normRoot.endsWith(sep) ? normRoot : '$normRoot$sep';
