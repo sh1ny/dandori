@@ -1,0 +1,1100 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../dandori.dart';
+import 'json_strict.dart';
+import 'workflow.dart';
+
+final RegExp designKeyPattern = RegExp(r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$');
+final RegExp digestHexPattern = RegExp(r'^[0-9a-f]{64}$');
+final RegExp fullIdPattern = RegExp(r'^([a-z])-([0-9a-f]{32})$');
+final RegExp _fenceOpenPattern = RegExp(r'^(`{3,}|~{3,})(.*)$');
+final RegExp _structuralHeadingPattern = RegExp(r'^(#{1,3})(?: (.*))?$');
+final RegExp _designHeadingPattern = RegExp(
+  r'^### \[([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\] (.+)$',
+);
+
+class DesignBlock {
+  const DesignBlock({
+    required this.key,
+    required this.heading,
+    required this.title,
+    required this.body,
+  });
+
+  final String key;
+  final String heading;
+  final String title;
+  final String body;
+}
+
+class ParsedBody {
+  const ParsedBody({
+    required this.title,
+    required this.sections,
+    required this.rawSections,
+    required this.structuralHeadings,
+  });
+
+  final String title;
+  final Map<String, String> sections;
+  final Map<String, String> rawSections;
+  final List<String> structuralHeadings;
+}
+
+/// Format codec abstraction so alternative document formats can be swapped in
+/// without changing the engine or store contracts.
+abstract interface class DocumentCodec {
+  Workflow get workflow;
+
+  Stored decode(String text, {bool allowDraftEdits = false});
+
+  String encode(Item item);
+
+  Map<String, String> computeLocks(Item item);
+
+  ParsedBody parseBody(String kind, String text);
+
+  List<DesignBlock> parseDesignBlocks(String designBody);
+
+  String renderDesignBlocks(List<DesignBlock> blocks);
+
+  String renderBody(Item item);
+
+  String sha256Hex(String value);
+}
+
+/// Record validator hook invoked by the codec after structural decoding.
+typedef RecordValidator = void Function(
+  Item item,
+  DocumentCodec codec, {
+  String? planOwner,
+});
+
+class MarkdownCodec implements DocumentCodec {
+  const MarkdownCodec({this.workflow = defaultWorkflow, this.validateRecord});
+
+  @override
+  final Workflow workflow;
+
+  final RecordValidator? validateRecord;
+
+  @override
+  String sha256Hex(String value) =>
+      sha256.convert(utf8.encode(value)).toString();
+
+  @override
+  Stored decode(String text, {bool allowDraftEdits = false}) {
+    final normalized = _normalizeText(text);
+    final lines = normalized.split('\n');
+    // normalized ends with '\n', so the last split entry is empty.
+    lines.removeLast();
+
+    if (lines.isEmpty || lines.first != '---') {
+      throw const FormatException(
+        'Document must start with "---" front matter.',
+      );
+    }
+
+    final fmEnd = _findClosingFrontMatter(lines);
+    final frontMatterLines = lines.sublist(1, fmEnd);
+    final parsedFront = _parseFrontMatter(frontMatterLines);
+    final fields = parsedFront.fields;
+    final seal = parsedFront.seal;
+
+    final kindName = fields['kind'];
+    if (kindName is! String || !workflow.kinds.containsKey(kindName)) {
+      throw FormatException('Unknown or invalid kind "$kindName".');
+    }
+    final kindSpec = workflow.kinds[kindName]!;
+
+    final bodyLines = lines.sublist(fmEnd + 1);
+    final parsedBody = _parseBodyLines(kindSpec, bodyLines);
+
+    final item = (
+      fields: fields,
+      title: parsedBody.title,
+      sections: parsedBody.sections,
+    );
+
+    _validateSeal(
+      seal: seal,
+      kindSpec: kindSpec,
+      status: fields['status'],
+      hasLocks: fields.containsKey('locks'),
+      metadataText: parsedFront.metadataForHash,
+      structuralHeadings: parsedBody.structuralHeadings,
+      rawSections: parsedBody.rawSections,
+      allowDraftEdits: allowDraftEdits,
+    );
+
+    final changed = _changedSections(
+      seal: seal,
+      kindSpec: kindSpec,
+      rawSections: parsedBody.rawSections,
+    );
+
+    // Validate basic fields and section shapes even before full replay.
+    validateRecordFieldsAndShapes(item, this);
+    validateRecord?.call(item, this);
+
+    return (
+      item: item,
+      revision: sha256Hex(normalized),
+      changed: List<String>.unmodifiable(changed),
+    );
+  }
+
+  @override
+  String encode(Item item) {
+    validateRecordFieldsAndShapes(item, this);
+    final kindSpec = workflow.kinds[item.fields['kind'] as String]!;
+
+    final front = StringBuffer('---\n');
+    for (final key in workflow.fieldOrder) {
+      if (!item.fields.containsKey(key)) continue;
+      final value = item.fields[key];
+      if (key == 'history') {
+        front.writeln('history:');
+        for (final event in value as List) {
+          front.writeln('  - ${jsonEncode(event)}');
+        }
+      } else {
+        front.writeln('$key: ${jsonEncode(value)}');
+      }
+    }
+
+    final renderedBody = renderBody(item);
+    final parsedBody = parseBody(kindSpec.name, renderedBody);
+    final structureText = '${parsedBody.structuralHeadings.join('\n')}\n';
+
+    final seal = <String, String>{
+      'metadata': sha256Hex('$front---\n'),
+      'structure': sha256Hex(structureText),
+      for (final section in kindSpec.sections)
+        section.name: sha256Hex(parsedBody.rawSections[section.name]!),
+    };
+
+    return '${front}seal: ${jsonEncode(seal)}\n---\n$renderedBody';
+  }
+
+  @override
+  Map<String, String> computeLocks(Item item) {
+    final kindName = item.fields['kind'];
+    if (kindName is! String || !workflow.kinds.containsKey(kindName)) {
+      throw FormatException('Invalid kind "$kindName" for lock calculation.');
+    }
+    final kindSpec = workflow.kinds[kindName]!;
+    final rawSections = _renderRawSections(kindSpec, item.sections);
+    final identityValues = [
+      item.fields['format'],
+      item.fields['id'],
+      item.fields['kind'],
+      item.fields['owner'],
+    ].map((v) => '$v').join('\n');
+
+    return <String, String>{
+      for (final section in kindSpec.sections)
+        if (kindSpec.lockedSections.contains(section.name))
+          section.name: sha256Hex(rawSections[section.name]!),
+      'title': sha256Hex(item.title),
+      'summary': sha256Hex(item.fields['summary'] as String),
+      'identity': sha256Hex(identityValues),
+    };
+  }
+
+  @override
+  ParsedBody parseBody(String kind, String text) {
+    final kindSpec = workflow.kinds[kind];
+    if (kindSpec == null) {
+      throw FormatException('Unknown kind "$kind".');
+    }
+    final normalized = _normalizeText(text, requireTrailingNewline: false);
+    final lines = normalized.split('\n');
+    if (lines.isNotEmpty && lines.last.isEmpty && normalized.endsWith('\n')) {
+      lines.removeLast();
+    }
+    return _parseBodyLines(kindSpec, lines);
+  }
+
+  @override
+  String renderBody(Item item) {
+    final kindSpec = workflow.kinds[item.fields['kind'] as String]!;
+    final rawSections = _renderRawSections(kindSpec, item.sections);
+    final buffer = StringBuffer('# ${item.title}\n\n');
+    for (final section in kindSpec.sections) {
+      buffer.write(rawSections[section.name]!);
+    }
+    return buffer.toString();
+  }
+
+  @override
+  List<DesignBlock> parseDesignBlocks(String designBody) {
+    final normalized = _normalizeText(
+      designBody,
+      requireTrailingNewline: false,
+    );
+    final lines = normalized.split('\n');
+    final blocks = <DesignBlock>[];
+    final seenKeys = <String>{};
+
+    String? currentKey;
+    String? currentHeading;
+    String? currentTitle;
+    var blockBodyLines = <String>[];
+    String? fenceChar;
+    int fenceLength = 0;
+
+    void finishBlock() {
+      if (currentKey == null) return;
+      if (blockBodyLines.isEmpty || blockBodyLines.first.isNotEmpty) {
+        throw FormatException(
+          'Design block "$currentKey" must separate its heading and body with a blank line.',
+        );
+      }
+      final contentLines = blockBodyLines.sublist(1);
+      while (contentLines.isNotEmpty && contentLines.last.isEmpty) {
+        contentLines.removeLast();
+      }
+      final body = contentLines.join('\n');
+      if (body.trim().isEmpty) {
+        throw FormatException('Design block "$currentKey" has an empty body.');
+      }
+      blocks.add(
+        DesignBlock(
+          key: currentKey,
+          heading: currentHeading!,
+          title: currentTitle!,
+          body: body,
+        ),
+      );
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (fenceChar != null) {
+        if (_closesFence(line, fenceChar, fenceLength)) {
+          fenceChar = null;
+          fenceLength = 0;
+        }
+        if (currentKey == null) {
+          throw const FormatException(
+            'Design section cannot have a preamble before the first block.',
+          );
+        }
+        blockBodyLines.add(line);
+        continue;
+      }
+
+      final opened = _matchFenceOpen(line);
+      if (opened != null) {
+        if (currentKey == null) {
+          throw const FormatException(
+            'Design section cannot have a preamble before the first block.',
+          );
+        }
+        fenceChar = opened.$1;
+        fenceLength = opened.$2;
+        blockBodyLines.add(line);
+        continue;
+      }
+
+      final headingMatch = _structuralHeadingPattern.firstMatch(line);
+      if (headingMatch != null) {
+        final hashes = headingMatch.group(1)!;
+        if (hashes != '###') {
+          throw FormatException(
+            'Unexpected heading "$line" inside Design section.',
+          );
+        }
+        final designMatch = _designHeadingPattern.firstMatch(line);
+        if (designMatch == null) {
+          throw FormatException(
+            'Invalid Design block heading "$line"; expected "### [key] Title".',
+          );
+        }
+        final key = designMatch.group(1)!;
+        final title = designMatch.group(2)!;
+        if (title.trim().isEmpty) {
+          throw FormatException(
+            'Design block "$key" must have a nonblank title.',
+          );
+        }
+        if (!seenKeys.add(key)) {
+          throw FormatException('Duplicate Design block key "$key".');
+        }
+        if (currentKey != null) {
+          if (blockBodyLines.isEmpty || blockBodyLines.last.isNotEmpty) {
+            throw FormatException(
+              'Design block "$currentKey" must end with a blank separator line before "$key".',
+            );
+          }
+          blockBodyLines.removeLast();
+          finishBlock();
+        }
+        currentKey = key;
+        currentHeading = line;
+        currentTitle = title;
+        blockBodyLines = <String>[];
+        continue;
+      }
+
+      if (currentKey == null) {
+        throw const FormatException(
+          'Design section must start directly with a "### [key] Title" heading.',
+        );
+      }
+      blockBodyLines.add(line);
+    }
+
+    if (fenceChar != null) {
+      throw const FormatException('Unclosed code fence inside Design section.');
+    }
+    if (currentKey == null) {
+      throw const FormatException(
+        'Design section must contain at least one block.',
+      );
+    }
+    finishBlock();
+    return blocks;
+  }
+
+  @override
+  String renderDesignBlocks(List<DesignBlock> blocks) {
+    if (blocks.isEmpty) {
+      throw const FormatException(
+        'Design section must contain at least one block.',
+      );
+    }
+    return [for (final block in blocks) '${block.heading}\n\n${block.body}']
+        .join('\n\n');
+  }
+
+  Map<String, String> _renderRawSections(
+    KindSpec kindSpec,
+    Map<String, String> sections,
+  ) {
+    final result = <String, String>{};
+    for (var i = 0; i < kindSpec.sections.length; i++) {
+      final name = kindSpec.sections[i].name;
+      final value = sections[name];
+      if (value == null) {
+        throw FormatException('Missing required section "$name".');
+      }
+      final isLast = i == kindSpec.sections.length - 1;
+      result[name] = '## $name\n\n$value\n${isLast ? '' : '\n'}';
+    }
+    return result;
+  }
+
+  String _normalizeText(String text, {bool requireTrailingNewline = true}) {
+    if (text.startsWith('\uFEFF')) {
+      throw const FormatException('UTF-8 BOM is not allowed.');
+    }
+    if (text.contains('\x00')) {
+      throw const FormatException('NUL byte is not allowed.');
+    }
+    final normalized = text.replaceAll('\r\n', '\n');
+    if (normalized.contains('\r')) {
+      throw const FormatException('Bare carriage return is not allowed.');
+    }
+    if (requireTrailingNewline && !normalized.endsWith('\n')) {
+      throw const FormatException('Document must end with a final newline.');
+    }
+    return normalized;
+  }
+
+  int _findClosingFrontMatter(List<String> lines) {
+    for (var i = 1; i < lines.length; i++) {
+      if (lines[i] == '---') {
+        return i;
+      }
+    }
+    throw const FormatException(
+      'Unterminated front matter; missing closing "---".',
+    );
+  }
+
+  ({Fields fields, Map<String, String> seal, String metadataForHash})
+  _parseFrontMatter(List<String> frontLines) {
+    final fields = <String, Object?>{};
+    Map<String, String>? seal;
+    final metadataBuffer = StringBuffer('---\n');
+    final allowedOrder = [...workflow.fieldOrder, 'seal'];
+    var lastOrderIndex = -1;
+
+    var i = 0;
+    while (i < frontLines.length) {
+      final line = frontLines[i];
+      if (line.isEmpty) {
+        throw FormatException(
+          'Blank line inside front matter at line ${i + 2}.',
+        );
+      }
+      if (line.startsWith('  - ')) {
+        throw FormatException(
+          'Unexpected history list item outside "history:" at line ${i + 2}.',
+        );
+      }
+
+      if (line == 'history:') {
+        final orderIndex = allowedOrder.indexOf('history');
+        if (fields.containsKey('history')) {
+          throw const FormatException('Duplicate front matter key "history".');
+        }
+        if (orderIndex < lastOrderIndex) {
+          throw const FormatException(
+            'Front matter key "history" is out of order.',
+          );
+        }
+        lastOrderIndex = orderIndex;
+        metadataBuffer.writeln(line);
+        i++;
+
+        final events = <Fields>[];
+        while (i < frontLines.length && frontLines[i].startsWith('  - ')) {
+          final eventLine = frontLines[i];
+          final rawEvent = eventLine.substring(4);
+          final decoded = strictJsonDecode(rawEvent);
+          if (decoded is! Map<String, Object?>) {
+            throw FormatException(
+              'History event at line ${i + 2} must be a JSON object.',
+            );
+          }
+          events.add(decoded);
+          metadataBuffer.writeln(eventLine);
+          i++;
+        }
+        fields['history'] = events;
+        continue;
+      }
+
+      final colon = line.indexOf(': ');
+      if (colon <= 0) {
+        throw FormatException(
+          'Invalid front matter line ${i + 2}: expected "key: value".',
+        );
+      }
+      final key = line.substring(0, colon);
+      final rawValue = line.substring(colon + 2);
+      final orderIndex = allowedOrder.indexOf(key);
+      if (orderIndex == -1) {
+        throw FormatException('Unknown front matter key "$key".');
+      }
+      if (key == 'seal') {
+        if (seal != null) {
+          throw const FormatException('Duplicate front matter key "seal".');
+        }
+      } else if (fields.containsKey(key)) {
+        throw FormatException('Duplicate front matter key "$key".');
+      }
+      if (orderIndex < lastOrderIndex) {
+        throw FormatException('Front matter key "$key" is out of order.');
+      }
+      lastOrderIndex = orderIndex;
+
+      final decoded = strictJsonDecode(rawValue);
+      if (key == 'seal') {
+        if (decoded is! Map<String, Object?>) {
+          throw const FormatException(
+            'Front matter "seal" must be a JSON object.',
+          );
+        }
+        final sealMap = <String, String>{};
+        for (final entry in decoded.entries) {
+          final value = entry.value;
+          if (value is! String || !digestHexPattern.hasMatch(value)) {
+            throw FormatException('Invalid seal digest for "${entry.key}".');
+          }
+          sealMap[entry.key] = value;
+        }
+        seal = sealMap;
+      } else {
+        fields[key] = decoded;
+        metadataBuffer.writeln(line);
+      }
+      i++;
+    }
+
+    if (seal == null) {
+      throw const FormatException(
+        'Missing required "seal" field in front matter.',
+      );
+    }
+    metadataBuffer.writeln('---');
+    return (
+      fields: fields,
+      seal: seal,
+      metadataForHash: metadataBuffer.toString(),
+    );
+  }
+
+  ParsedBody _parseBodyLines(KindSpec kindSpec, List<String> lines) {
+    if (lines.length < 3) {
+      throw const FormatException('Document body is incomplete.');
+    }
+    final titleLine = lines[0];
+    if (!titleLine.startsWith('# ')) {
+      throw const FormatException('Document body must start with "# <title>".');
+    }
+    final title = titleLine.substring(2);
+    if (title.trim().isEmpty) {
+      throw const FormatException('Document title must be nonblank.');
+    }
+    if (lines[1].isNotEmpty) {
+      throw const FormatException(
+        'Require exactly one empty line after the title before the first section.',
+      );
+    }
+
+    final expectedNames = kindSpec.sectionNames;
+    final structuralHeadings = <String>[titleLine];
+    final sectionSlices = <String, List<String>>{};
+    final encounteredOrder = <String>[];
+
+    String? currentSection;
+    var currentLines = <String>[];
+    String? fenceChar;
+    int fenceLength = 0;
+
+    for (var i = 2; i < lines.length; i++) {
+      final line = lines[i];
+      if (fenceChar != null) {
+        if (_closesFence(line, fenceChar, fenceLength)) {
+          fenceChar = null;
+          fenceLength = 0;
+        }
+        currentLines.add(line);
+        continue;
+      }
+
+      final opened = _matchFenceOpen(line);
+      if (opened != null) {
+        if (currentSection == null) {
+          throw const FormatException(
+            'Document body must begin with its first "## " heading after the title.',
+          );
+        }
+        fenceChar = opened.$1;
+        fenceLength = opened.$2;
+        currentLines.add(line);
+        continue;
+      }
+
+      final headingMatch = _structuralHeadingPattern.firstMatch(line);
+      if (headingMatch != null) {
+        final hashes = headingMatch.group(1)!;
+        final headingText = headingMatch.group(2);
+        if (hashes == '#') {
+          throw FormatException('Unexpected level-1 heading "$line" in body.');
+        }
+        if (hashes == '##') {
+          if (headingText == null || headingText.isEmpty) {
+            throw const FormatException('Empty level-2 heading.');
+          }
+          if (currentSection != null) {
+            sectionSlices[currentSection] = currentLines;
+          }
+          if (sectionSlices.containsKey(headingText)) {
+            throw FormatException(
+              'Duplicate section heading "## $headingText".',
+            );
+          }
+          currentSection = headingText;
+          encounteredOrder.add(headingText);
+          structuralHeadings.add(line);
+          currentLines = <String>[line];
+          continue;
+        }
+        if (hashes == '###') {
+          if (currentSection == null) {
+            throw FormatException(
+              'Unexpected level-3 heading "$line" before any section.',
+            );
+          }
+          final sectionSpec = kindSpec.sectionByName(currentSection);
+          if (sectionSpec == null ||
+              sectionSpec.shape != SectionShape.designBlocks) {
+            throw FormatException(
+              'Unexpected level-3 heading "$line" inside section "$currentSection".',
+            );
+          }
+          structuralHeadings.add(line);
+          currentLines.add(line);
+          continue;
+        }
+      }
+
+      if (currentSection == null) {
+        throw const FormatException(
+          'Expected first section heading immediately after the blank line following title.',
+        );
+      }
+      currentLines.add(line);
+    }
+
+    if (fenceChar != null) {
+      throw const FormatException('Unclosed code fence in document body.');
+    }
+    if (currentSection != null) {
+      sectionSlices[currentSection] = currentLines;
+    }
+
+    if (encounteredOrder.length != expectedNames.length) {
+      throw FormatException(
+        'Expected sections ${expectedNames.join(', ')}, found ${encounteredOrder.join(', ')}.',
+      );
+    }
+    for (var i = 0; i < expectedNames.length; i++) {
+      if (encounteredOrder[i] != expectedNames[i]) {
+        throw FormatException(
+          'Expected section "${expectedNames[i]}" at position ${i + 1}, found "${encounteredOrder[i]}".',
+        );
+      }
+    }
+
+    final sections = <String, String>{};
+    final rawSections = <String, String>{};
+
+    for (var i = 0; i < expectedNames.length; i++) {
+      final name = expectedNames[i];
+      final slice = sectionSlices[name]!;
+      final isLast = i == expectedNames.length - 1;
+      rawSections[name] = '${slice.join('\n')}\n';
+
+      if (slice.length < 3 || slice[1].isNotEmpty) {
+        throw FormatException(
+          'Section "$name" must have a blank line after its heading and a nonblank body.',
+        );
+      }
+      List<String> bodySlice;
+      if (isLast) {
+        bodySlice = slice.sublist(2);
+      } else {
+        if (slice.last.isNotEmpty) {
+          throw FormatException(
+            'Section "$name" must be separated from the next heading by a blank line.',
+          );
+        }
+        bodySlice = slice.sublist(2, slice.length - 1);
+      }
+      final bodyText = bodySlice.join('\n');
+      if (bodyText.trim().isEmpty) {
+        throw FormatException('Section "$name" body must be nonblank.');
+      }
+      sections[name] = bodyText;
+    }
+
+    return ParsedBody(
+      title: title,
+      sections: sections,
+      rawSections: rawSections,
+      structuralHeadings: structuralHeadings,
+    );
+  }
+
+  void _validateSeal({
+    required Map<String, String> seal,
+    required KindSpec kindSpec,
+    required Object? status,
+    required bool hasLocks,
+    required String metadataText,
+    required List<String> structuralHeadings,
+    required Map<String, String> rawSections,
+    required bool allowDraftEdits,
+  }) {
+    final expectedKeys = <String>{
+      'metadata',
+      'structure',
+      ...kindSpec.sectionNames,
+    };
+    if (seal.length != expectedKeys.length ||
+        !seal.keys.every(expectedKeys.contains)) {
+      throw FormatException(
+        'Seal keys ${seal.keys.toList()} do not match expected ${expectedKeys.toList()}.',
+      );
+    }
+
+    final actualMetadata = sha256Hex(metadataText);
+    if (seal['metadata'] != actualMetadata) {
+      throw const FormatException('Front matter metadata does not match seal.');
+    }
+
+    final actualStructure = sha256Hex('${structuralHeadings.join('\n')}\n');
+    if (seal['structure'] != actualStructure) {
+      throw const FormatException(
+        'Document heading structure does not match seal.',
+      );
+    }
+
+    final changed = _changedSections(
+      seal: seal,
+      kindSpec: kindSpec,
+      rawSections: rawSections,
+    );
+    if (changed.isEmpty) {
+      return;
+    }
+
+    if (!allowDraftEdits) {
+      throw FormatException(
+        'Section seal mismatch for: ${changed.join(', ')}.',
+      );
+    }
+    if (status is! String || !kindSpec.importableStatuses.contains(status)) {
+      throw FormatException(
+        'Cannot recover edits in status "$status"; only draft plans may be imported.',
+      );
+    }
+    if (hasLocks) {
+      throw const FormatException('Cannot import edits on a locked plan.');
+    }
+  }
+
+  List<String> _changedSections({
+    required Map<String, String> seal,
+    required KindSpec kindSpec,
+    required Map<String, String> rawSections,
+  }) {
+    final changed = <String>[];
+    for (final section in kindSpec.sections) {
+      final expected = seal[section.name];
+      final actual = sha256Hex(rawSections[section.name]!);
+      if (expected != actual) {
+        changed.add(section.name);
+      }
+    }
+    return changed;
+  }
+
+  (String, int)? _matchFenceOpen(String line) {
+    final match = _fenceOpenPattern.firstMatch(line);
+    if (match == null) return null;
+    final run = match.group(1)!;
+    final info = match.group(2)!;
+    final ch = run[0];
+    if (ch == '`' && info.contains('`')) {
+      return null;
+    }
+    return (ch, run.length);
+  }
+
+  bool _closesFence(String line, String fenceChar, int minLength) {
+    if (line.length < minLength) return false;
+    var count = 0;
+    while (count < line.length && line[count] == fenceChar) {
+      count++;
+    }
+    if (count < minLength) return false;
+    for (var i = count; i < line.length; i++) {
+      if (line[i] != ' ') return false;
+    }
+    return true;
+  }
+}
+
+/// Validates field types, constraints, and section body shapes against the
+/// codec's workflow specification.
+void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
+  final workflow = codec.workflow;
+  final fields = item.fields;
+
+  final format = fields['format'];
+  if (format is! int || format != workflow.formatVersion) {
+    throw FormatException(
+      'Unsupported or invalid format version "$format"; expected integer ${workflow.formatVersion}.',
+    );
+  }
+
+  final kindName = fields['kind'];
+  if (kindName is! String || !workflow.kinds.containsKey(kindName)) {
+    throw FormatException('Invalid kind "$kindName".');
+  }
+  final kindSpec = workflow.kinds[kindName]!;
+
+  final id = fields['id'];
+  if (id is! String) {
+    throw const FormatException('Field "id" must be a string.');
+  }
+  final idMatch = fullIdPattern.firstMatch(id);
+  if (idMatch == null || idMatch.group(1) != kindSpec.prefix) {
+    throw FormatException(
+      'Field "id" ("$id") must match "${kindSpec.prefix}-<32 lowercase hex digits>".',
+    );
+  }
+
+  final status = fields['status'];
+  if (status is! String || !kindSpec.allStatuses.contains(status)) {
+    throw FormatException('Invalid status "$status" for kind "$kindName".');
+  }
+
+  final summary = fields['summary'];
+  if (summary is! String ||
+      summary.trim().isEmpty ||
+      summary.contains('\n') ||
+      summary.contains('\r')) {
+    throw const FormatException(
+      'Field "summary" must be a nonblank single-line string.',
+    );
+  }
+  if (summary.runes.length > workflow.summaryMaxScalarLength) {
+    throw FormatException(
+      'Field "summary" exceeds ${workflow.summaryMaxScalarLength} Unicode scalar values.',
+    );
+  }
+
+  if (kindSpec.hasOwner) {
+    final owner = fields['owner'];
+    if (owner is! String || owner.trim().isEmpty) {
+      throw const FormatException('Field "owner" must be a nonblank string.');
+    }
+  } else if (fields.containsKey('owner')) {
+    throw FormatException('Field "owner" is not allowed on kind "$kindName".');
+  }
+
+  if (fields.containsKey('assignee')) {
+    if (!kindSpec.allowsAssignee) {
+      throw FormatException(
+        'Field "assignee" is not allowed on kind "$kindName".',
+      );
+    }
+    final assignee = fields['assignee'];
+    if (assignee is! String || assignee.trim().isEmpty) {
+      throw const FormatException(
+        'Field "assignee" must be a nonblank string when present.',
+      );
+    }
+  }
+
+  if (!fields.containsKey('parent')) {
+    throw const FormatException('Missing required field "parent".');
+  }
+  final parent = fields['parent'];
+  if (kindSpec.isRoot) {
+    if (parent != null) {
+      throw FormatException('Field "parent" must be null on kind "$kindName".');
+    }
+  } else {
+    if (parent is! String || !fullIdPattern.hasMatch(parent)) {
+      throw FormatException(
+        'Field "parent" must be a full item ID on kind "$kindName".',
+      );
+    }
+  }
+
+  final depends = fields['depends'];
+  if (depends is! List) {
+    throw const FormatException('Field "depends" must be a list of task IDs.');
+  }
+  if (!kindSpec.allowsDepends && depends.isNotEmpty) {
+    throw FormatException('Field "depends" must be empty on kind "$kindName".');
+  }
+  for (final dep in depends) {
+    if (dep is! String || !fullIdPattern.hasMatch(dep)) {
+      throw FormatException('Invalid dependency ID "$dep".');
+    }
+  }
+
+  final design = fields['design'];
+  if (design is! List) {
+    throw const FormatException(
+      'Field "design" must be a list of design references.',
+    );
+  }
+  if (!kindSpec.allowsDesignRefs && design.isNotEmpty) {
+    throw FormatException('Field "design" must be empty on kind "$kindName".');
+  }
+  for (final ref in design) {
+    if (ref is! String || !_isValidDesignReferenceSyntax(ref, workflow)) {
+      throw FormatException('Invalid design reference "$ref".');
+    }
+  }
+
+  final history = fields['history'];
+  if (history is! List || history.isEmpty) {
+    throw const FormatException(
+      'Field "history" must be a nonempty list of events.',
+    );
+  }
+  for (final entry in history) {
+    if (entry is! Map<String, Object?>) {
+      throw const FormatException('Each history entry must be an object.');
+    }
+  }
+  final lastEvent = history.last as Map<String, Object?>;
+  if (lastEvent['to'] != status) {
+    throw FormatException(
+      'Field "status" ("$status") does not match last history event "to" ("${lastEvent['to']}").',
+    );
+  }
+
+  for (final key in fields.keys) {
+    if (!workflow.fieldOrder.contains(key)) {
+      throw FormatException('Unknown field "$key".');
+    }
+  }
+
+  if (item.title.trim().isEmpty ||
+      item.title.contains('\n') ||
+      item.title.contains('\r')) {
+    throw const FormatException('Title must be a nonblank single line.');
+  }
+
+  final expectedSectionNames = kindSpec.sectionNames;
+  if (item.sections.length != expectedSectionNames.length) {
+    throw FormatException(
+      'Sections must match ${expectedSectionNames.join(', ')}.',
+    );
+  }
+  final actualNames = item.sections.keys.toList();
+  for (var i = 0; i < expectedSectionNames.length; i++) {
+    if (actualNames[i] != expectedSectionNames[i]) {
+      throw FormatException(
+        'Expected section "${expectedSectionNames[i]}" at position ${i + 1}, got "${actualNames[i]}".',
+      );
+    }
+  }
+
+  for (final spec in kindSpec.sections) {
+    final body = item.sections[spec.name]!;
+    validateSectionBody(spec, body, codec);
+  }
+}
+
+void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
+  if (body.trim().isEmpty) {
+    throw FormatException('Section "${spec.name}" must be nonblank.');
+  }
+  if (body.contains('\x00') || body.contains('\r')) {
+    throw FormatException(
+      'Section "${spec.name}" contains invalid control characters.',
+    );
+  }
+  switch (spec.shape) {
+    case SectionShape.prose:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
+    case SectionShape.designBlocks:
+      codec.parseDesignBlocks(body);
+    case SectionShape.bulletList:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
+      _validateBulletList(body, spec.name);
+    case SectionShape.openQuestions:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
+      validateOpenQuestions(body);
+  }
+}
+
+void _validateFencesAndNoStructuralHeadings(String body, String sectionName) {
+  final lines = body.split('\n');
+  String? fenceChar;
+  int fenceLength = 0;
+  for (final line in lines) {
+    if (fenceChar != null) {
+      if (_closesFenceLine(line, fenceChar, fenceLength)) {
+        fenceChar = null;
+        fenceLength = 0;
+      }
+      continue;
+    }
+    final open = _fenceOpenPattern.firstMatch(line);
+    if (open != null) {
+      final run = open.group(1)!;
+      final info = open.group(2)!;
+      if (run[0] != '`' || !info.contains('`')) {
+        fenceChar = run[0];
+        fenceLength = run.length;
+        continue;
+      }
+    }
+    if (_structuralHeadingPattern.hasMatch(line)) {
+      throw FormatException(
+        'Unexpected structural heading "$line" in section "$sectionName".',
+      );
+    }
+  }
+  if (fenceChar != null) {
+    throw FormatException('Unclosed code fence in section "$sectionName".');
+  }
+}
+
+bool _closesFenceLine(String line, String fenceChar, int minLength) {
+  if (line.length < minLength) return false;
+  var count = 0;
+  while (count < line.length && line[count] == fenceChar) {
+    count++;
+  }
+  if (count < minLength) return false;
+  for (var i = count; i < line.length; i++) {
+    if (line[i] != ' ') return false;
+  }
+  return true;
+}
+
+void _validateBulletList(String body, String sectionName) {
+  var count = 0;
+  for (final line in body.split('\n')) {
+    if (line.isEmpty) continue;
+    if (!line.startsWith('- ') || line.substring(2).trim().isEmpty) {
+      throw FormatException(
+        'Invalid line "$line" in "$sectionName"; expected "- <criterion>".',
+      );
+    }
+    count++;
+  }
+  if (count == 0) {
+    throw FormatException(
+      'Section "$sectionName" must contain at least one "- " item.',
+    );
+  }
+}
+
+/// Parses Open questions and returns whether any blocking question exists.
+bool validateOpenQuestions(String body) {
+  if (body == 'None.') {
+    return false;
+  }
+  var count = 0;
+  var hasBlocking = false;
+  for (final line in body.split('\n')) {
+    if (line.isEmpty) continue;
+    if (line.startsWith('- [blocking] ')) {
+      if (line.substring('- [blocking] '.length).trim().isEmpty) {
+        throw const FormatException('Blocking question text must be nonblank.');
+      }
+      hasBlocking = true;
+      count++;
+    } else if (line.startsWith('- [nonblocking] ')) {
+      if (line.substring('- [nonblocking] '.length).trim().isEmpty) {
+        throw const FormatException(
+          'Nonblocking question text must be nonblank.',
+        );
+      }
+      count++;
+    } else {
+      throw FormatException(
+        'Invalid Open questions line "$line"; expected "None.", "- [blocking] ...", or "- [nonblocking] ...".',
+      );
+    }
+  }
+  if (count == 0) {
+    throw const FormatException(
+      'Open questions must be "None." or list one or more questions.',
+    );
+  }
+  return hasBlocking;
+}
+
+bool _isValidDesignReferenceSyntax(String ref, Workflow workflow) {
+  final hash = ref.indexOf('#');
+  if (hash <= 0 || hash != ref.lastIndexOf('#')) {
+    return false;
+  }
+  final targetId = ref.substring(0, hash);
+  final key = ref.substring(hash + 1);
+  final idMatch = fullIdPattern.firstMatch(targetId);
+  if (idMatch == null || idMatch.group(1) != workflow.rootKind.prefix) {
+    return false;
+  }
+  return designKeyPattern.hasMatch(key);
+}

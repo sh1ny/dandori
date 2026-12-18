@@ -1,6 +1,9 @@
 /// Public contracts for the local workflow and its storage adapters.
 library;
 
+import 'src/codec.dart';
+import 'src/workflow.dart';
+
 typedef Fields = Map<String, Object?>;
 typedef Item = ({Fields fields, String title, Map<String, String> sections});
 typedef Stored = ({Item item, String revision, List<String> changed});
@@ -22,12 +25,14 @@ abstract interface class Snapshot {
   Future<Stored> replace(String id, String expectedRevision, Item item);
 }
 
+const DocumentCodec _defaultCodec = MarkdownCodec(workflow: defaultWorkflow);
+
 /// Bodies exclude their heading and separator lines. Invalid input throws
 /// FormatException. Only otherwise valid draft body edits may be recovered.
 Stored decodeMarkdown(String text, {bool allowDraftEdits = false}) =>
-    throw UnimplementedError();
+    _defaultCodec.decode(text, allowDraftEdits: allowDraftEdits);
 
-String encodeMarkdown(Item item) => throw UnimplementedError();
+String encodeMarkdown(Item item) => _defaultCodec.encode(item);
 
 Store markdownStore(String root) => throw UnimplementedError();
 
