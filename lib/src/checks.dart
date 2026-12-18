@@ -17,6 +17,12 @@ class ReplayCheckContext {
     required this.latestPassPosition,
     required this.latestPassLocks,
     required this.workflow,
+    required this.item,
+    required this.codec,
+    required this.kindSpec,
+    required this.transition,
+    required this.statusEntryPosition,
+    required this.state,
   });
 
   final String id;
@@ -29,6 +35,12 @@ class ReplayCheckContext {
   final int? latestPassPosition;
   final Map<String, String>? latestPassLocks;
   final Workflow workflow;
+  final Item item;
+  final DocumentCodec codec;
+  final KindSpec kindSpec;
+  final TransitionSpec transition;
+  final int? statusEntryPosition;
+  final Map<String, Object?> state;
 }
 
 class SnapshotCheckContext {
@@ -47,24 +59,79 @@ class SnapshotCheckContext {
   final Terminal? terminal;
 }
 
+class TransitionPrepareContext {
+  const TransitionPrepareContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+    required this.actor,
+    required this.cliOptions,
+    required this.rawInput,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+  final ActorPair actor;
+  final Map<String, String> cliOptions;
+  final String? rawInput;
+}
+
+typedef TransitionPrepareResult = ({
+  Map<String, Object?> eventFields,
+  Map<String, String> sectionEdits,
+  Map<String, Object?> extraResultData,
+  List<Diagnostic> diagnostics,
+});
+
+class PromptAugmentContext {
+  const PromptAugmentContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+}
+
+typedef PromptAugmentResult = ({
+  String? promptSection,
+  Map<String, Object?> extraResultData,
+});
+
 typedef ReplayCheckFn = Diagnostic? Function(ReplayCheckContext ctx);
 typedef SnapshotCheckFn = Diagnostic? Function(SnapshotCheckContext ctx);
+typedef TransitionPrepareFn = TransitionPrepareResult Function(
+  TransitionPrepareContext ctx,
+);
+typedef PromptAugmentFn = PromptAugmentResult Function(
+  PromptAugmentContext ctx,
+);
 
 /// A named workflow check registered with the engine.
 ///
 /// [replay] runs during history replay of each event.
 /// [snapshot] runs against a full [GraphSnapshot] during live transitions,
 /// readiness checks, and (when [stateInvariant] is true) graph validation.
+/// [prepare] validates structured transition inputs and produces extra event
+/// fields and section edits for one atomic replacement.
+/// [augmentPrompt] supplies extra confirmation text and result metadata.
 class RegisteredCheck {
   const RegisteredCheck({
     this.replay,
     this.snapshot,
+    this.prepare,
+    this.augmentPrompt,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
   });
 
   final ReplayCheckFn? replay;
   final SnapshotCheckFn? snapshot;
+  final TransitionPrepareFn? prepare;
+  final PromptAugmentFn? augmentPrompt;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
 }
@@ -519,6 +586,10 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
         }
         return null;
       },
+    ),
+    'reviewVerdict': RegisteredCheck(
+      replay: replayReviewVerdict,
+      prepare: prepareReviewVerdict,
     ),
   },
   readSteps: {

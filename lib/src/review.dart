@@ -5,8 +5,54 @@ library;
 import 'checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
+import 'json_strict.dart';
 import 'types.dart';
 import 'workflow.dart';
+
+const String reviewStateKey = 'review';
+
+const Set<String> _validSeverities = {
+  'critical',
+  'major',
+  'moderate',
+  'suggestion',
+};
+const Set<String> _blockingSeverities = {'critical', 'major'};
+const Set<String> _validClasses = {
+  'behavior',
+  'security',
+  'criterion',
+  'contradiction',
+  'other',
+};
+const Set<String> _blockingClasses = {
+  'behavior',
+  'security',
+  'criterion',
+  'contradiction',
+};
+const Set<String> _validDecisionResults = {'open', 'resolved', 'advice'};
+
+const Set<String> _reportInputKeys = {
+  'id',
+  'revision',
+  'submit',
+  'round',
+  'findings',
+  'decisions',
+};
+const Set<String> _reportStoredKeys = {..._reportInputKeys, 'snapshot'};
+const Set<String> _findingKeys = {
+  'severity',
+  'class',
+  'likelihood',
+  'trigger',
+  'effect',
+  'at',
+};
+const Set<String> _citationKeys = {'side', 'unit', 'line'};
+const Set<String> _decisionKeys = {'id', 'result', 'reason'};
+const Set<String> _snapshotPairKeys = {'name', 'text'};
 
 /// Splits normalized text into lines without creating a phantom empty line
 /// after a trailing newline.
@@ -92,6 +138,112 @@ List<ReviewUnit> expandSnapshotUnits(
   return units;
 }
 
+class ReviewFindingRecord {
+  ReviewFindingRecord({
+    required this.id,
+    required this.round,
+    required this.position,
+    required this.severity,
+    required this.findingClass,
+    required this.likelihood,
+    required this.trigger,
+    required this.effect,
+    required this.at,
+    required this.disposition,
+    List<Map<String, Object?>>? decisions,
+    this.adviceReason,
+  }) : decisions = decisions ?? <Map<String, Object?>>[];
+
+  final String id;
+  final int round;
+  final int position;
+  final String severity;
+  final String findingClass;
+  final String likelihood;
+  final String trigger;
+  final String effect;
+  final Map<String, Object?> at;
+  String disposition;
+  final List<Map<String, Object?>> decisions;
+  String? adviceReason;
+
+  ReviewFindingRecord copy() => ReviewFindingRecord(
+    id: id,
+    round: round,
+    position: position,
+    severity: severity,
+    findingClass: findingClass,
+    likelihood: likelihood,
+    trigger: trigger,
+    effect: effect,
+    at: Map<String, Object?>.from(at),
+    disposition: disposition,
+    decisions: [for (final d in decisions) Map<String, Object?>.from(d)],
+    adviceReason: adviceReason,
+  );
+
+  Map<String, Object?> toPacketJson() => {
+    'id': id,
+    'round': round,
+    'severity': severity,
+    'class': findingClass,
+    'likelihood': likelihood,
+    'trigger': trigger,
+    'effect': effect,
+    'at': Map<String, Object?>.from(at),
+    'disposition': disposition,
+    'decisions': [for (final d in decisions) Map<String, Object?>.from(d)],
+  };
+}
+
+class ReviewHistoryState {
+  ReviewHistoryState({
+    this.completedRounds = 0,
+    this.lastSnapshot,
+    Map<String, ReviewFindingRecord>? findingsById,
+  }) : findingsById = findingsById ?? <String, ReviewFindingRecord>{};
+
+  int completedRounds;
+  List<Map<String, String>>? lastSnapshot;
+  final Map<String, ReviewFindingRecord> findingsById;
+
+  ReviewHistoryState copy() => ReviewHistoryState(
+    completedRounds: completedRounds,
+    lastSnapshot: lastSnapshot == null
+        ? null
+        : [for (final pair in lastSnapshot!) Map<String, String>.from(pair)],
+    findingsById: {
+      for (final entry in findingsById.entries) entry.key: entry.value.copy(),
+    },
+  );
+
+  Set<String> get openBlockerIds => {
+    for (final f in findingsById.values)
+      if (f.disposition == 'open') f.id,
+  };
+
+  List<ReviewFindingRecord> sortedFindings() {
+    final list = findingsById.values.toList();
+    list.sort(_compareFindings);
+    return list;
+  }
+
+  List<ReviewFindingRecord> sortedAdvice() {
+    final list = [
+      for (final f in findingsById.values)
+        if (f.disposition == 'advice') f,
+    ];
+    list.sort(_compareFindings);
+    return list;
+  }
+}
+
+int _compareFindings(ReviewFindingRecord a, ReviewFindingRecord b) {
+  final byRound = a.round.compareTo(b.round);
+  if (byRound != 0) return byRound;
+  return a.position.compareTo(b.position);
+}
+
 /// Registered read step `reviewPacket` for the default workflow.
 ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
   final stored = ctx.graph.byId[ctx.id]!;
@@ -133,8 +285,13 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
     );
   }
 
-  final rawHistory = (stored.item.fields['history'] as List).cast<Fields>();
-  final submitPosition = _activeSubmitPosition(rawHistory, status);
+  final replay = ctx.graph.replays[ctx.id];
+  final submitPosition =
+      replay?.currentStatusPosition ??
+      _activeSubmitPosition(
+        (stored.item.fields['history'] as List).cast<Fields>(),
+        status,
+      );
   if (submitPosition == null) {
     return (
       data: null,
@@ -153,6 +310,10 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
     );
   }
 
+  final prior =
+      (replay?.state[reviewStateKey] as ReviewHistoryState?) ??
+      ReviewHistoryState();
+  final round = prior.completedRounds + 1;
   final snapshot = buildReviewSnapshot(stored.item, ctx.graph.codec);
   final units = expandSnapshotUnits(snapshot, kindSpec, ctx.graph.codec);
 
@@ -166,16 +327,16 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
     'id': ctx.id,
     'revision': stored.revision,
     'submit': submitPosition,
-    'round': 1,
+    'round': round,
     'lines': linesPayload,
-    'findings': const <Map<String, Object?>>[],
+    'findings': [for (final f in prior.sortedFindings()) f.toPacketJson()],
   };
 
   final buffer = StringBuffer()
     ..writeln('ID: ${ctx.id}')
     ..writeln('Revision: ${stored.revision}')
     ..writeln('Submit: $submitPosition')
-    ..writeln('Round: 1')
+    ..writeln('Round: $round')
     ..writeln()
     ..writeln('Lines:');
   for (final row in linesPayload) {
@@ -192,6 +353,837 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
   );
 }
 
+/// Live transition check `reviewVerdict`: validates report JSON from
+/// `--text-file`, enforces verdict selection, and attaches the stored report
+/// (including snapshot) to the event.
+TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
+  TransitionPrepareResult fail(
+    String rule,
+    String reason,
+    String repair, {
+    String? field,
+  }) => (
+    eventFields: const {},
+    sectionEdits: const {},
+    extraResultData: const {},
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: field,
+        rule: rule,
+        reason: reason,
+        repair: repair,
+      ),
+    ],
+  );
+
+  final rawInput = ctx.rawInput;
+  if (rawInput == null) {
+    return fail(
+      'review.report_missing',
+      'Missing structured review report input.',
+      'Supply a JSON review report via --text-file.',
+      field: 'text-file',
+    );
+  }
+
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(rawInput);
+  } on FormatException catch (error) {
+    return fail(
+      'review.report_json',
+      'Invalid review report JSON: ${error.message}',
+      'Provide one valid UTF-8 JSON object without duplicate keys.',
+      field: 'text-file',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    return fail(
+      'review.report_shape',
+      'Review report must be a JSON object.',
+      'Provide a JSON object with id, revision, submit, round, findings, and decisions.',
+      field: 'text-file',
+    );
+  }
+
+  final stored = ctx.graph.byId[ctx.id]!;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  final replay = ctx.graph.replays[ctx.id]!;
+  final submitPosition = replay.currentStatusPosition;
+  if (submitPosition == null) {
+    return fail(
+      'review.submit_missing',
+      'Cannot locate active submission position for "${ctx.id}".',
+      'Submit the record before recording a verdict.',
+      field: 'history',
+    );
+  }
+
+  final priorState =
+      ((replay.state[reviewStateKey] as ReviewHistoryState?) ??
+              ReviewHistoryState())
+          .copy();
+  final snapshot = buildReviewSnapshot(stored.item, ctx.graph.codec);
+
+  final evaluated = _evaluateReport(
+    reportObj: decoded,
+    isReplay: false,
+    id: ctx.id,
+    expectedRevision: stored.revision,
+    expectedSubmit: submitPosition,
+    priorState: priorState,
+    snapshot: snapshot,
+    item: stored.item,
+    codec: ctx.graph.codec,
+    kindSpec: kindSpec,
+    transition: ctx.transition,
+    fieldLabel: 'report',
+  );
+  if (evaluated.diagnostic != null) {
+    return (
+      eventFields: const {},
+      sectionEdits: const {},
+      extraResultData: const {},
+      diagnostics: [evaluated.diagnostic!],
+    );
+  }
+
+  final storedReport = <String, Object?>{
+    'id': decoded['id'],
+    'revision': decoded['revision'],
+    'submit': decoded['submit'],
+    'round': decoded['round'],
+    'findings': decoded['findings'],
+    'decisions': decoded['decisions'],
+    'snapshot': snapshot,
+  };
+
+  return (
+    eventFields: {'report': storedReport},
+    sectionEdits: const {},
+    extraResultData: const {},
+    diagnostics: const [],
+  );
+}
+
+/// Replay check `reviewVerdict`: validates each stored review event's `report`,
+/// snapshot, findings, decisions, verdict, and (for passes) snapshot locks.
+Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
+  final rawReport = ctx.event['report'];
+  if (rawReport is! Map<String, Object?>) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.report_missing',
+      reason: 'Event ${ctx.position} is missing a valid "report" object.',
+      repair: 'Restore the structured review report for event ${ctx.position}.',
+    );
+  }
+
+  final submitPosition = ctx.statusEntryPosition;
+  if (submitPosition == null) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.submit_missing',
+      reason:
+          'Event ${ctx.position} has no active submission position during replay.',
+      repair: 'Restore the preceding submission event in history.',
+    );
+  }
+
+  final validatedSnapshot = _validateStoredSnapshot(
+    rawSnapshot: rawReport['snapshot'],
+    id: ctx.id,
+    fieldLabel: ctx.fieldLabel,
+    position: ctx.position,
+    kindSpec: ctx.kindSpec,
+    codec: ctx.codec,
+  );
+  if (validatedSnapshot.diagnostic != null) {
+    return validatedSnapshot.diagnostic!;
+  }
+  final snapshot = validatedSnapshot.snapshot!;
+
+  final priorState =
+      (ctx.state[reviewStateKey] as ReviewHistoryState?) ??
+      ReviewHistoryState();
+  final workingState = priorState.copy();
+
+  final evaluated = _evaluateReport(
+    reportObj: rawReport,
+    isReplay: true,
+    id: ctx.id,
+    expectedRevision: null,
+    expectedSubmit: submitPosition,
+    priorState: workingState,
+    snapshot: snapshot,
+    item: ctx.item,
+    codec: ctx.codec,
+    kindSpec: ctx.kindSpec,
+    transition: ctx.transition,
+    fieldLabel: ctx.fieldLabel,
+  );
+  if (evaluated.diagnostic != null) {
+    return evaluated.diagnostic!;
+  }
+
+  // On a pass event, verify that the event's recorded locks match this round's
+  // stored snapshot and immutable identity fields.
+  if (ctx.transition.lockEffect == LockEffect.computeAndSet) {
+    final locksFieldName = _locksFieldName(ctx.workflow, ctx.transition);
+    final eventLocks = locksFieldName == null
+        ? null
+        : parseLocksMap(ctx.event[locksFieldName], ctx.kindSpec, ctx.workflow);
+    final expectedLocks = _computeSnapshotLocks(
+      snapshot: snapshot,
+      item: ctx.item,
+      kindSpec: ctx.kindSpec,
+      codec: ctx.codec,
+    );
+    if (eventLocks == null || !lockMapsEqual(eventLocks, expectedLocks)) {
+      return Diagnostic(
+        location: ctx.id,
+        field: ctx.fieldLabel,
+        rule: 'review.snapshot_locks_mismatch',
+        reason:
+            'Pass event ${ctx.position} locks do not match its recorded review snapshot.',
+        repair: 'Restore the pass event locks or snapshot from a valid review.',
+      );
+    }
+  }
+
+  ctx.state[reviewStateKey] = workingState;
+  return null;
+}
+
+({Diagnostic? diagnostic}) _evaluateReport({
+  required Map<String, Object?> reportObj,
+  required bool isReplay,
+  required String id,
+  required String? expectedRevision,
+  required int expectedSubmit,
+  required ReviewHistoryState priorState,
+  required List<Map<String, String>> snapshot,
+  required Item item,
+  required DocumentCodec codec,
+  required KindSpec kindSpec,
+  required TransitionSpec transition,
+  required String fieldLabel,
+}) {
+  Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
+    location: id,
+    field: fieldLabel,
+    rule: rule,
+    reason: reason,
+    repair: repair,
+  );
+
+  final expectedKeys = isReplay ? _reportStoredKeys : _reportInputKeys;
+  if (!_hasExactKeys(reportObj, expectedKeys)) {
+    return (
+      diagnostic: fail(
+        'review.report_keys',
+        'Review report keys do not match expected ${expectedKeys.toList()}.',
+        'Include exactly the required report fields with no extra or missing keys.',
+      ),
+    );
+  }
+
+  final reportId = reportObj['id'];
+  if (reportId is! String || reportId != id) {
+    return (
+      diagnostic: fail(
+        'review.report_id',
+        'Report id "$reportId" does not match target "$id".',
+        'Regenerate the review packet for "$id" and submit a matching report.',
+      ),
+    );
+  }
+
+  final reportRev = reportObj['revision'];
+  if (reportRev is! String || reportRev.trim().isEmpty) {
+    return (
+      diagnostic: fail(
+        'review.report_revision',
+        'Report revision must be a nonblank string.',
+        'Copy the exact revision from the current review packet.',
+      ),
+    );
+  }
+  if (expectedRevision != null && reportRev != expectedRevision) {
+    return (
+      diagnostic: fail(
+        'review.report_stale_revision',
+        'Report revision "$reportRev" does not match current revision "$expectedRevision".',
+        'Regenerate the review packet and submit against the current revision.',
+      ),
+    );
+  }
+
+  final reportSubmit = reportObj['submit'];
+  if (reportSubmit is! int || reportSubmit != expectedSubmit) {
+    return (
+      diagnostic: fail(
+        'review.report_submit',
+        'Report submit position "$reportSubmit" does not match active submission $expectedSubmit.',
+        'Regenerate the review packet for the current submission.',
+      ),
+    );
+  }
+
+  final expectedRound = priorState.completedRounds + 1;
+  final reportRound = reportObj['round'];
+  if (reportRound is! int || reportRound != expectedRound) {
+    return (
+      diagnostic: fail(
+        'review.report_round',
+        'Report round "$reportRound" does not match expected round $expectedRound.',
+        'Submit the report for round $expectedRound.',
+      ),
+    );
+  }
+
+  final rawFindings = reportObj['findings'];
+  if (rawFindings is! List) {
+    return (
+      diagnostic: fail(
+        'review.report_findings',
+        'Report "findings" must be a JSON array.',
+        'Provide a list of findings (or [] when none).',
+      ),
+    );
+  }
+
+  final rawDecisions = reportObj['decisions'];
+  if (rawDecisions is! List) {
+    return (
+      diagnostic: fail(
+        'review.report_decisions',
+        'Report "decisions" must be a JSON array.',
+        'Provide a list of decisions (or [] when no earlier blockers are open).',
+      ),
+    );
+  }
+
+  // Expand snapshot units for citation validation.
+  final newUnits = expandSnapshotUnits(snapshot, kindSpec, codec);
+  final newUnitLines = <String, List<String>>{
+    for (final u in newUnits) u.name: u.lines,
+  };
+
+  // Validate decisions against currently open blockers.
+  final openBefore = priorState.openBlockerIds;
+  final seenDecisionIds = <String>{};
+  final parsedDecisions = <({String id, String result, String reason})>[];
+  for (var i = 0; i < rawDecisions.length; i++) {
+    final entry = rawDecisions[i];
+    if (entry is! Map<String, Object?> ||
+        !_hasExactKeys(entry, _decisionKeys)) {
+      return (
+        diagnostic: fail(
+          'review.decision_shape',
+          'Decision ${i + 1} must be an object with id, result, and reason.',
+          'Supply exact keys id, result, and reason for every decision.',
+        ),
+      );
+    }
+    final targetId = entry['id'];
+    final result = entry['result'];
+    final reason = entry['reason'];
+    if (targetId is! String || targetId.trim().isEmpty) {
+      return (
+        diagnostic: fail(
+          'review.decision_id',
+          'Decision ${i + 1} must have a nonblank string id.',
+          'Reference an open finding ID string such as "1.1".',
+        ),
+      );
+    }
+    if (result is! String || !_validDecisionResults.contains(result)) {
+      return (
+        diagnostic: fail(
+          'review.decision_result',
+          'Decision for "$targetId" has invalid result "$result".',
+          'Use one of: open, resolved, advice.',
+        ),
+      );
+    }
+    if (reason is! String || reason.trim().isEmpty) {
+      return (
+        diagnostic: fail(
+          'review.decision_reason',
+          'Decision for "$targetId" must have a nonblank reason.',
+          'Explain why "$targetId" is $result.',
+        ),
+      );
+    }
+    if (!seenDecisionIds.add(targetId)) {
+      return (
+        diagnostic: fail(
+          'review.decision_duplicate',
+          'Duplicate decision for finding "$targetId".',
+          'Include each open blocker ID at most once.',
+        ),
+      );
+    }
+    if (!openBefore.contains(targetId)) {
+      return (
+        diagnostic: fail(
+          'review.decision_target',
+          'Decision target "$targetId" is not an open blocker from the previous round.',
+          'Decide only currently open blockers; open a new finding for a new issue.',
+        ),
+      );
+    }
+    parsedDecisions.add((id: targetId, result: result, reason: reason));
+  }
+
+  final missingDecisions =
+      openBefore.where((id) => !seenDecisionIds.contains(id)).toList()..sort();
+  if (missingDecisions.isNotEmpty) {
+    return (
+      diagnostic: fail(
+        'review.decision_missing',
+        'Missing decisions for open blockers: ${missingDecisions.join(', ')}.',
+        'Supply an open, resolved, or advice decision for every open blocker.',
+      ),
+    );
+  }
+
+  for (final decision in parsedDecisions) {
+    final existing = priorState.findingsById[decision.id]!;
+    existing.decisions.add({
+      'round': expectedRound,
+      'result': decision.result,
+      'reason': decision.reason,
+    });
+    existing.disposition = decision.result;
+    if (decision.result == 'advice') {
+      existing.adviceReason = decision.reason;
+    }
+  }
+
+  // Validate new findings.
+  for (var i = 0; i < rawFindings.length; i++) {
+    final entry = rawFindings[i];
+    final findingId = '$expectedRound.${i + 1}';
+    if (entry is! Map<String, Object?> || !_hasExactKeys(entry, _findingKeys)) {
+      return (
+        diagnostic: fail(
+          'review.finding_shape',
+          'Finding $findingId must be an object with severity, class, likelihood, trigger, effect, and at.',
+          'Provide all six required fields and no extra keys for finding $findingId.',
+        ),
+      );
+    }
+    final severity = entry['severity'];
+    if (severity is! String || !_validSeverities.contains(severity)) {
+      return (
+        diagnostic: fail(
+          'review.finding_severity',
+          'Finding $findingId has invalid severity "$severity".',
+          'Use one of: critical, major, moderate, suggestion.',
+        ),
+      );
+    }
+    final findingClass = entry['class'];
+    if (findingClass is! String || !_validClasses.contains(findingClass)) {
+      return (
+        diagnostic: fail(
+          'review.finding_class',
+          'Finding $findingId has invalid class "$findingClass".',
+          'Use one of: behavior, security, criterion, contradiction, other.',
+        ),
+      );
+    }
+    for (final key in const ['likelihood', 'trigger', 'effect']) {
+      final text = entry[key];
+      if (text is! String || text.trim().isEmpty) {
+        return (
+          diagnostic: fail(
+            'review.finding_$key',
+            'Finding $findingId requires a nonblank string for "$key".',
+            'Describe a concrete "$key" for finding $findingId.',
+          ),
+        );
+      }
+    }
+    final at = entry['at'];
+    if (at is! Map<String, Object?> || !_hasExactKeys(at, _citationKeys)) {
+      return (
+        diagnostic: fail(
+          'review.citation_shape',
+          'Finding $findingId citation "at" must have side, unit, and line.',
+          'Supply exact keys side, unit, and line for "at".',
+        ),
+      );
+    }
+    final side = at['side'];
+    final unit = at['unit'];
+    final line = at['line'];
+    if (side is! String || (side != 'old' && side != 'new')) {
+      return (
+        diagnostic: fail(
+          'review.citation_side',
+          'Finding $findingId citation side "$side" must be "old" or "new".',
+          'Cite a valid line on side "new" (or a deleted "old" line from round 2).',
+        ),
+      );
+    }
+    if (unit is! String || unit.trim().isEmpty) {
+      return (
+        diagnostic: fail(
+          'review.citation_unit',
+          'Finding $findingId citation unit must be a nonblank string.',
+          'Cite a valid comparison unit from the review packet.',
+        ),
+      );
+    }
+    if (line is! int || line < 1) {
+      return (
+        diagnostic: fail(
+          'review.citation_line',
+          'Finding $findingId citation line "$line" must be a positive integer.',
+          'Use a one-based positive line integer from the review packet.',
+        ),
+      );
+    }
+
+    if (expectedRound == 1) {
+      if (side != 'new') {
+        return (
+          diagnostic: fail(
+            'review.citation_round_one_side',
+            'Round 1 finding $findingId cannot cite side "$side"; only "new" is valid.',
+            'Cite a line on side "new" in round 1.',
+          ),
+        );
+      }
+      final unitLines = newUnitLines[unit];
+      if (unitLines == null || line > unitLines.length) {
+        return (
+          diagnostic: fail(
+            'review.citation_bounds',
+            'Finding $findingId cites out-of-range $side $unit:$line.',
+            'Cite an existing unit and line within the reviewed snapshot.',
+          ),
+        );
+      }
+    } else {
+      // Later rounds: checked in full once diff comparison is wired in Task 3/4.
+      final unitLines = newUnitLines[unit];
+      if (side == 'new' && (unitLines == null || line > unitLines.length)) {
+        return (
+          diagnostic: fail(
+            'review.citation_bounds',
+            'Finding $findingId cites out-of-range $side $unit:$line.',
+            'Cite an existing unit and line within the reviewed snapshot.',
+          ),
+        );
+      }
+    }
+
+    final blocks =
+        _blockingClasses.contains(findingClass) &&
+        _blockingSeverities.contains(severity);
+
+    priorState.findingsById[findingId] = ReviewFindingRecord(
+      id: findingId,
+      round: expectedRound,
+      position: i + 1,
+      severity: severity,
+      findingClass: findingClass,
+      likelihood: entry['likelihood'] as String,
+      trigger: entry['trigger'] as String,
+      effect: entry['effect'] as String,
+      at: {'side': side, 'unit': unit, 'line': line},
+      disposition: blocks ? 'open' : 'advice',
+    );
+  }
+
+  // Check whether blocking open questions exist in this round's snapshot.
+  final hasBlockingQuestions = _snapshotHasBlockingQuestions(
+    snapshot: snapshot,
+    kindSpec: kindSpec,
+  );
+
+  final remainingBlockers = priorState
+      .sortedFindings()
+      .where((f) => f.disposition == 'open')
+      .toList();
+  final mustRequest = remainingBlockers.isNotEmpty || hasBlockingQuestions;
+  final isPassTransition = transition.lockEffect == LockEffect.computeAndSet;
+
+  if (mustRequest && isPassTransition) {
+    final requestAction = _siblingReviewAction(kindSpec, passTransition: false);
+    final reasons = <String>[
+      if (remainingBlockers.isNotEmpty)
+        'open blockers: ${remainingBlockers.map((f) => f.id).join(', ')}',
+      if (hasBlockingQuestions) 'blocking open questions remain',
+    ];
+    return (
+      diagnostic: fail(
+        'review.verdict_mismatch',
+        'Cannot run "${transition.action}" while ${reasons.join(' and ')}; required action is "$requestAction".',
+        'Run "$requestAction" with this report instead of "${transition.action}".',
+      ),
+    );
+  }
+
+  if (!mustRequest && !isPassTransition) {
+    final passAction = _siblingReviewAction(kindSpec, passTransition: true);
+    return (
+      diagnostic: fail(
+        'review.verdict_mismatch',
+        'Cannot run "${transition.action}" when no open blockers or blocking open questions remain; required action is "$passAction".',
+        'Run "$passAction" with this report instead of "${transition.action}".',
+      ),
+    );
+  }
+
+  priorState.completedRounds = expectedRound;
+  priorState.lastSnapshot = snapshot;
+  return (diagnostic: null);
+}
+
+({List<Map<String, String>>? snapshot, Diagnostic? diagnostic})
+_validateStoredSnapshot({
+  required Object? rawSnapshot,
+  required String id,
+  required String fieldLabel,
+  required int position,
+  required KindSpec kindSpec,
+  required DocumentCodec codec,
+}) {
+  final workflow = codec.workflow;
+  Diagnostic fail(String rule, String reason) => Diagnostic(
+    location: id,
+    field: fieldLabel,
+    rule: rule,
+    reason: 'Event $position: $reason',
+    repair: 'Restore a valid review snapshot for event $position.',
+  );
+
+  if (rawSnapshot is! List) {
+    return (
+      snapshot: null,
+      diagnostic: fail(
+        'review.snapshot_shape',
+        'Report snapshot must be a list of name/text pairs.',
+      ),
+    );
+  }
+
+  final expectedNames = <String>[
+    workflow.titleLockKey,
+    workflow.summaryFieldName,
+    for (final s in kindSpec.sections)
+      if (kindSpec.lockedSections.contains(s.name)) s.name,
+  ];
+  if (rawSnapshot.length != expectedNames.length) {
+    return (
+      snapshot: null,
+      diagnostic: fail(
+        'review.snapshot_sections',
+        'Report snapshot must list ${expectedNames.join(', ')} in order.',
+      ),
+    );
+  }
+
+  final lastSectionName = kindSpec.sections.isEmpty
+      ? null
+      : kindSpec.sections.last.name;
+  final validated = <Map<String, String>>[];
+
+  for (var i = 0; i < expectedNames.length; i++) {
+    final entry = rawSnapshot[i];
+    if (entry is! Map<String, Object?> ||
+        !_hasExactKeys(entry, _snapshotPairKeys)) {
+      return (
+        snapshot: null,
+        diagnostic: fail(
+          'review.snapshot_entry',
+          'Snapshot entry ${i + 1} must be an object with name and text.',
+        ),
+      );
+    }
+    final name = entry['name'];
+    final text = entry['text'];
+    if (name is! String || text is! String) {
+      return (
+        snapshot: null,
+        diagnostic: fail(
+          'review.snapshot_entry',
+          'Snapshot entry ${i + 1} name and text must be strings.',
+        ),
+      );
+    }
+    if (name != expectedNames[i]) {
+      return (
+        snapshot: null,
+        diagnostic: fail(
+          'review.snapshot_order',
+          'Snapshot entry ${i + 1} expected "${expectedNames[i]}", found "$name".',
+        ),
+      );
+    }
+
+    if (name == workflow.titleLockKey) {
+      if (text.trim().isEmpty ||
+          text.contains('\n') ||
+          text.contains('\r') ||
+          text.contains('\x00')) {
+        return (
+          snapshot: null,
+          diagnostic: fail(
+            'review.snapshot_title',
+            'Snapshot title must be a nonblank single line.',
+          ),
+        );
+      }
+    } else if (name == workflow.summaryFieldName) {
+      if (text.trim().isEmpty ||
+          text.contains('\n') ||
+          text.contains('\r') ||
+          text.contains('\x00') ||
+          text.runes.length > workflow.summaryMaxScalarLength) {
+        return (
+          snapshot: null,
+          diagnostic: fail(
+            'review.snapshot_summary',
+            'Snapshot summary is invalid.',
+          ),
+        );
+      }
+    } else {
+      final sectionSpec = kindSpec.sectionByName(name)!;
+      final body = _extractRawSectionBody(
+        name: name,
+        rawText: text,
+        isLastSection: name == lastSectionName,
+      );
+      if (body == null) {
+        return (
+          snapshot: null,
+          diagnostic: fail(
+            'review.snapshot_section',
+            'Snapshot section "$name" has invalid heading or separator boundaries.',
+          ),
+        );
+      }
+      try {
+        validateSectionBody(sectionSpec, body, codec);
+      } on FormatException catch (error) {
+        return (
+          snapshot: null,
+          diagnostic: fail(
+            'review.snapshot_section',
+            'Snapshot section "$name" is invalid: ${error.message}',
+          ),
+        );
+      }
+    }
+
+    validated.add({'name': name, 'text': text});
+  }
+
+  return (snapshot: validated, diagnostic: null);
+}
+
+String? _extractRawSectionBody({
+  required String name,
+  required String rawText,
+  required bool isLastSection,
+}) {
+  if (rawText.startsWith('\uFEFF') ||
+      rawText.contains('\x00') ||
+      rawText.contains('\r')) {
+    return null;
+  }
+  final prefix = '## $name\n\n';
+  final suffix = isLastSection ? '\n' : '\n\n';
+  if (!rawText.startsWith(prefix) || !rawText.endsWith(suffix)) {
+    return null;
+  }
+  final bodyEnd = rawText.length - suffix.length;
+  if (bodyEnd < prefix.length) return null;
+  return rawText.substring(prefix.length, bodyEnd);
+}
+
+bool _snapshotHasBlockingQuestions({
+  required List<Map<String, String>> snapshot,
+  required KindSpec kindSpec,
+}) {
+  final qSpec = kindSpec.openQuestionsSection;
+  if (qSpec == null) return false;
+  final lastSectionName = kindSpec.sections.isEmpty
+      ? null
+      : kindSpec.sections.last.name;
+  for (final pair in snapshot) {
+    if (pair['name'] == qSpec.name) {
+      final body = _extractRawSectionBody(
+        name: qSpec.name,
+        rawText: pair['text']!,
+        isLastSection: qSpec.name == lastSectionName,
+      );
+      if (body == null) return false;
+      return validateOpenQuestions(body);
+    }
+  }
+  return false;
+}
+
+Map<String, String> _computeSnapshotLocks({
+  required List<Map<String, String>> snapshot,
+  required Item item,
+  required KindSpec kindSpec,
+  required DocumentCodec codec,
+}) {
+  final workflow = codec.workflow;
+  final byName = {for (final pair in snapshot) pair['name']!: pair['text']!};
+  final identityValues = [
+    for (final key in workflow.identityLockFields) '${item.fields[key]}',
+  ].join('\n');
+
+  final result = <String, String>{
+    for (final section in kindSpec.sections)
+      if (kindSpec.lockedSections.contains(section.name))
+        section.name: codec.sha256Hex(byName[section.name]!),
+  };
+  for (final extra in workflow.lockExtraFields) {
+    if (extra == workflow.titleLockKey) {
+      result[extra] = codec.sha256Hex(byName[workflow.titleLockKey]!);
+    } else if (extra == workflow.identityLockKey) {
+      result[extra] = codec.sha256Hex(identityValues);
+    } else if (byName.containsKey(extra)) {
+      result[extra] = codec.sha256Hex(byName[extra]!);
+    } else {
+      result[extra] = codec.sha256Hex('${item.fields[extra]}');
+    }
+  }
+  return result;
+}
+
+String? _locksFieldName(Workflow workflow, TransitionSpec transition) {
+  for (final fieldName in transition.requiredFields) {
+    if (workflow.evidenceFields[fieldName]?.kind == EvidenceKind.locksMap) {
+      return fieldName;
+    }
+  }
+  return null;
+}
+
+String _siblingReviewAction(KindSpec kindSpec, {required bool passTransition}) {
+  for (final t in kindSpec.transitions.values) {
+    if (!t.checks.contains('reviewVerdict')) continue;
+    final isPass = t.lockEffect == LockEffect.computeAndSet;
+    if (isPass == passTransition) return t.action;
+  }
+  return passTransition ? 'pass' : 'request';
+}
+
 int? _activeSubmitPosition(List<Fields> history, String activeStatus) {
   for (var i = history.length - 1; i >= 0; i--) {
     final eventTo = history[i]['to'];
@@ -202,3 +1194,6 @@ int? _activeSubmitPosition(List<Fields> history, String activeStatus) {
   }
   return null;
 }
+
+bool _hasExactKeys(Map<String, Object?> map, Set<String> expected) =>
+    map.length == expected.length && map.keys.every(expected.contains);

@@ -421,17 +421,17 @@ const KindSpec _defaultPlanFormat2 = KindSpec(
       to: 'draft',
       suggest: false,
       actor: ActorRole.reviewer,
-      requiredFields: {'reason'},
-      checks: ['distinctReviewer'],
+      requiredFields: {'reason', 'report'},
+      checks: ['distinctReviewer', 'reviewVerdict'],
     ),
     'pass': TransitionSpec(
       action: 'pass',
       from: {'review'},
       to: 'passed',
       actor: ActorRole.reviewer,
-      requiredFields: {'review', 'locks'},
+      requiredFields: {'review', 'locks', 'report'},
       lockEffect: LockEffect.computeAndSet,
-      checks: ['noBlockingQuestions', 'distinctReviewer'],
+      checks: ['distinctReviewer', 'reviewVerdict', 'noBlockingQuestions'],
     ),
     'revise': TransitionSpec(
       action: 'revise',
@@ -524,6 +524,11 @@ const Workflow defaultWorkflow = Workflow(
     'locks': EvidenceFieldSpec(kind: EvidenceKind.locksMap),
     'section': EvidenceFieldSpec(kind: EvidenceKind.editSectionTarget),
     'sections': EvidenceFieldSpec(kind: EvidenceKind.orderedSectionList),
+    'report': EvidenceFieldSpec(
+      kind: EvidenceKind.structuredJson,
+      cliOption: 'text-file',
+      placeholder: 'FILE',
+    ),
   },
   kinds: {
     'plan': KindSpec(

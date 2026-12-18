@@ -146,7 +146,14 @@ class DandoriEngine {
         return await _runReadStep(cmd, readStepName, parsed, store);
       }
       if (workflow.transitionActions.contains(cmd)) {
-        return await _runTransition(cmd, parsed, store, now, terminal);
+        return await _runTransition(
+          cmd,
+          parsed,
+          store,
+          now,
+          terminal,
+          readText,
+        );
       }
       return _errorResult(
         code: 2,
@@ -1690,6 +1697,7 @@ class DandoriEngine {
     Store store,
     DateTime Function() now,
     Terminal terminal,
+    Future<List<int>> Function(String path) readText,
   ) async {
     final cliEvidenceOptions = <String>{
       for (final spec in workflow.evidenceFields.values)
@@ -1845,7 +1853,7 @@ class DandoriEngine {
         );
       }
 
-      final checkError = _checkTransitionPreconditions(
+      final checkError = await _checkTransitionPreconditions(
         graph: graph,
         id: id,
         expectedRevision: expectedRevision,
@@ -1853,17 +1861,37 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         terminal: terminal,
+        readText: readText,
       );
-      if (checkError != null) {
+      if (checkError.error != null) {
         return (
           error: _errorResult(
-            code: checkError.code,
+            code: checkError.error!.code,
             json: args.json,
-            diagnostics: checkError.diagnostics,
+            diagnostics: checkError.error!.diagnostics,
           ),
           prompt: null,
           applied: null,
         );
+      }
+
+      final extraEventFields = checkError.eventFields;
+      final sectionEdits = checkError.sectionEdits;
+      final extraResultData = Map<String, Object?>.from(
+        checkError.extraResultData,
+      );
+      final promptSections = <String>[];
+      for (final checkName in transition.checks) {
+        final registered = registry.lookup(checkName);
+        if (registered.augmentPrompt != null) {
+          final aug = registered.augmentPrompt!(
+            PromptAugmentContext(graph: graph, id: id, transition: transition),
+          );
+          if (aug.promptSection != null && aug.promptSection!.isNotEmpty) {
+            promptSections.add(aug.promptSection!);
+          }
+          extraResultData.addAll(aug.extraResultData);
+        }
       }
 
       final needsInteractivePrompt = transition.checks.any(
@@ -1879,6 +1907,8 @@ class DandoriEngine {
             actor: actor,
             cliOptions: args.options,
             timestamp: formatUtcTimestamp(now()),
+            extraEventFields: extraEventFields,
+            sectionEdits: sectionEdits,
           );
           final validation = _validateCandidateInGraph(
             candidate: candidate.item,
@@ -1906,17 +1936,31 @@ class DandoriEngine {
               revision: validation.revision!,
               preview: true,
               note: transition.successNote,
+              extraData: extraResultData,
+              extraPlain: promptSections.join('\n'),
             ),
           );
         }
 
         final replay = graph.replays[id]!;
-        final promptText =
-            'Confirm $action of "${stored.item.title}" ($id)\n'
-            'Revision: ${stored.revision}\n'
-            'Review: ${replay.latestPassReview}\n'
-            'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ';
-        return (error: null, prompt: (id: id, text: promptText), applied: null);
+        final promptBuffer = StringBuffer()
+          ..writeln('Confirm $action of "${stored.item.title}" ($id)')
+          ..writeln('Revision: ${stored.revision}')
+          ..writeln('Review: ${replay.latestPassReview}');
+        for (final section in promptSections) {
+          promptBuffer.write(section);
+          if (!section.endsWith('\n')) {
+            promptBuffer.writeln();
+          }
+        }
+        promptBuffer.write(
+          'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
+        );
+        return (
+          error: null,
+          prompt: (id: id, text: promptBuffer.toString()),
+          applied: null,
+        );
       }
 
       final candidate = _buildTransitionCandidate(
@@ -1926,6 +1970,8 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
+        extraEventFields: extraEventFields,
+        sectionEdits: sectionEdits,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -1955,6 +2001,7 @@ class DandoriEngine {
             revision: validation.revision!,
             preview: true,
             note: transition.successNote,
+            extraData: extraResultData,
           ),
         );
       }
@@ -1974,6 +2021,7 @@ class DandoriEngine {
           revision: saved.revision,
           preview: false,
           note: transition.successNote,
+          extraData: extraResultData,
         ),
       );
     });
@@ -2058,7 +2106,7 @@ class DandoriEngine {
       final id = promptInfo.id;
       final kindSpec = graph.kindOf(id);
       final transition = kindSpec.transitions[action]!;
-      final recheckError = _checkTransitionPreconditions(
+      final recheckError = await _checkTransitionPreconditions(
         graph: graph,
         id: id,
         expectedRevision: expectedRevision,
@@ -2066,13 +2114,27 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         terminal: terminal,
+        readText: readText,
       );
-      if (recheckError != null) {
+      if (recheckError.error != null) {
         return _errorResult(
-          code: recheckError.code,
+          code: recheckError.error!.code,
           json: args.json,
-          diagnostics: recheckError.diagnostics,
+          diagnostics: recheckError.error!.diagnostics,
         );
+      }
+
+      final extraResultData = Map<String, Object?>.from(
+        recheckError.extraResultData,
+      );
+      for (final checkName in transition.checks) {
+        final registered = registry.lookup(checkName);
+        if (registered.augmentPrompt != null) {
+          final aug = registered.augmentPrompt!(
+            PromptAugmentContext(graph: graph, id: id, transition: transition),
+          );
+          extraResultData.addAll(aug.extraResultData);
+        }
       }
 
       final candidate = _buildTransitionCandidate(
@@ -2082,6 +2144,8 @@ class DandoriEngine {
         actor: actor,
         cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
+        extraEventFields: recheckError.eventFields,
+        sectionEdits: recheckError.sectionEdits,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -2108,11 +2172,20 @@ class DandoriEngine {
         revision: saved.revision,
         preview: false,
         note: transition.successNote,
+        extraData: extraResultData,
       );
     });
   }
 
-  ({int code, List<Diagnostic> diagnostics})? _checkTransitionPreconditions({
+  Future<
+    ({
+      ({int code, List<Diagnostic> diagnostics})? error,
+      Map<String, Object?> eventFields,
+      Map<String, String> sectionEdits,
+      Map<String, Object?> extraResultData,
+    })
+  >
+  _checkTransitionPreconditions({
     required GraphSnapshot graph,
     required String id,
     required String expectedRevision,
@@ -2120,22 +2193,33 @@ class DandoriEngine {
     required ActorPair actor,
     required Map<String, String> cliOptions,
     required Terminal terminal,
-  }) {
+    required Future<List<int>> Function(String path) readText,
+  }) async {
+    ({
+      ({int code, List<Diagnostic> diagnostics})? error,
+      Map<String, Object?> eventFields,
+      Map<String, String> sectionEdits,
+      Map<String, Object?> extraResultData,
+    })
+    fail(int code, List<Diagnostic> diagnostics) => (
+      error: (code: code, diagnostics: diagnostics),
+      eventFields: const {},
+      sectionEdits: const {},
+      extraResultData: const {},
+    );
+
     final stored = graph.byId[id]!;
     if (stored.revision != expectedRevision) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'revision',
-            rule: 'store.stale_revision',
-            reason:
-                'Expected revision "$expectedRevision" does not match current revision "${stored.revision}".',
-            repair: 'Re-read the item and retry with its current revision.',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'revision',
+          rule: 'store.stale_revision',
+          reason:
+              'Expected revision "$expectedRevision" does not match current revision "${stored.revision}".',
+          repair: 'Re-read the item and retry with its current revision.',
+        ),
+      ]);
     }
 
     final kindSpec = graph.kindOf(id);
@@ -2143,36 +2227,30 @@ class DandoriEngine {
     final replay = graph.replays[id]!;
 
     if (!transition.from.contains(status)) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'status',
-            rule: 'states.transition',
-            reason:
-                'Action "${transition.action}" is not allowed on "${kindSpec.name}" "$id" in status "$status".',
-            repair:
-                'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'status',
+          rule: 'states.transition',
+          reason:
+              'Action "${transition.action}" is not allowed on "${kindSpec.name}" "$id" in status "$status".',
+          repair:
+              'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
+        ),
+      ]);
     }
 
     if (transition.restoreBeforeBlock &&
         replay.statusBeforeLatestBlock == null) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'history',
-            rule: 'states.resume',
-            reason: 'No prior block event found to restore status for "$id".',
-            repair: 'Inspect history for "$id".',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'history',
+          rule: 'states.resume',
+          reason: 'No prior block event found to restore status for "$id".',
+          repair: 'Inspect history for "$id".',
+        ),
+      ]);
     }
 
     final actorError = checkActorRole(
@@ -2183,41 +2261,56 @@ class DandoriEngine {
       effectiveAssignee: graph.effectiveAssigneeOf(id),
     );
     if (actorError != null) {
-      return (
-        code: 1,
-        diagnostics: [
-          Diagnostic(
-            location: id,
-            field: 'person',
-            rule: 'states.actor',
-            reason: 'Unauthorized "${transition.action}": $actorError',
-            repair: 'Run "${transition.action}" as an authorized actor.',
-          ),
-        ],
-      );
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'person',
+          rule: 'states.actor',
+          reason: 'Unauthorized "${transition.action}": $actorError',
+          repair: 'Run "${transition.action}" as an authorized actor.',
+        ),
+      ]);
     }
 
+    String? structuredInputOption;
     for (final fieldName in transition.requiredFields) {
       final spec = workflow.evidenceFields[fieldName];
       if (spec != null && spec.cliOption != null) {
         final supplied = cliOptions[spec.cliOption!];
         if (supplied == null || supplied.trim().isEmpty) {
-          return (
-            code: 2,
-            diagnostics: [
-              Diagnostic(
-                location: id,
-                field: spec.cliOption,
-                rule: 'cli.usage',
-                reason:
-                    '"${transition.action}" requires a nonblank --${spec.cliOption}.',
-                repair: 'Supply --${spec.cliOption} "<value>".',
-              ),
-            ],
-          );
+          return fail(2, [
+            Diagnostic(
+              location: id,
+              field: spec.cliOption,
+              rule: 'cli.usage',
+              reason:
+                  '"${transition.action}" requires a nonblank --${spec.cliOption}.',
+              repair: 'Supply --${spec.cliOption} "<value>".',
+            ),
+          ]);
+        }
+        if (spec.kind == EvidenceKind.structuredJson) {
+          structuredInputOption = spec.cliOption!;
         }
       }
     }
+
+    String? rawInput;
+    if (structuredInputOption != null) {
+      final readRes = await _readUtf8Text(
+        cliOptions[structuredInputOption]!,
+        readText,
+        location: transition.action,
+      );
+      if (readRes.error != null) {
+        return fail(1, [readRes.error!]);
+      }
+      rawInput = readRes.text!;
+    }
+
+    final eventFields = <String, Object?>{};
+    final sectionEdits = <String, String>{};
+    final extraResultData = <String, Object?>{};
 
     for (final checkName in transition.checks) {
       final registered = registry.lookup(checkName);
@@ -2232,12 +2325,35 @@ class DandoriEngine {
           ),
         );
         if (diag != null) {
-          return (code: 1, diagnostics: [diag]);
+          return fail(1, [diag]);
         }
+      }
+      if (registered.prepare != null) {
+        final prepared = registered.prepare!(
+          TransitionPrepareContext(
+            graph: graph,
+            id: id,
+            transition: transition,
+            actor: actor,
+            cliOptions: cliOptions,
+            rawInput: rawInput,
+          ),
+        );
+        if (prepared.diagnostics.isNotEmpty) {
+          return fail(1, prepared.diagnostics);
+        }
+        eventFields.addAll(prepared.eventFields);
+        sectionEdits.addAll(prepared.sectionEdits);
+        extraResultData.addAll(prepared.extraResultData);
       }
     }
 
-    return null;
+    return (
+      error: null,
+      eventFields: eventFields,
+      sectionEdits: sectionEdits,
+      extraResultData: extraResultData,
+    );
   }
 
   ({Item item, String targetStatus}) _buildTransitionCandidate({
@@ -2247,6 +2363,8 @@ class DandoriEngine {
     required ActorPair actor,
     required Map<String, String> cliOptions,
     required String timestamp,
+    Map<String, Object?> extraEventFields = const {},
+    Map<String, String> sectionEdits = const {},
   }) {
     final stored = graph.byId[id]!;
     final replay = graph.replays[id]!;
@@ -2287,6 +2405,7 @@ class DandoriEngine {
           break;
       }
     }
+    event.addAll(extraEventFields);
 
     switch (transition.lockEffect) {
       case LockEffect.computeAndSet:
@@ -2308,10 +2427,12 @@ class DandoriEngine {
     final events = (newFields['history'] as List).cast<Fields>();
     events.add(event);
 
+    final newSections = Map<String, String>.from(stored.item.sections)
+      ..addAll(sectionEdits);
     final Item candidate = (
       fields: newFields,
       title: stored.item.title,
-      sections: Map<String, String>.from(stored.item.sections),
+      sections: newSections,
     );
     return (item: candidate, targetStatus: targetStatus);
   }
@@ -2604,6 +2725,8 @@ class DandoriEngine {
     required String revision,
     required bool preview,
     String? note,
+    Map<String, Object?> extraData = const {},
+    String? extraPlain,
   }) {
     if (json) {
       return _okJson({
@@ -2612,6 +2735,7 @@ class DandoriEngine {
         'revision': revision,
         if (preview) 'preview': true,
         if (note != null) 'note': note,
+        ...extraData,
       });
     }
     final buffer = StringBuffer();
@@ -2621,6 +2745,12 @@ class DandoriEngine {
     buffer.writeln('ID: $id');
     buffer.writeln('Status: $status');
     buffer.writeln('Revision: $revision');
+    if (extraPlain != null && extraPlain.isNotEmpty) {
+      buffer.write(extraPlain);
+      if (!extraPlain.endsWith('\n')) {
+        buffer.writeln();
+      }
+    }
     if (note != null) {
       buffer.writeln(note);
     }

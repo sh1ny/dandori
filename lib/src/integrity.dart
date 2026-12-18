@@ -63,6 +63,8 @@ class ReplayResult {
     required this.hasGrantedChildren,
     required this.statusBeforeLatestBlock,
     required this.diagnostics,
+    this.currentStatusPosition,
+    this.state = const {},
   });
 
   final String status;
@@ -76,6 +78,8 @@ class ReplayResult {
   final bool hasGrantedChildren;
   final String? statusBeforeLatestBlock;
   final List<Diagnostic> diagnostics;
+  final int? currentStatusPosition;
+  final Map<String, Object?> state;
 }
 
 /// Validates record fields, section shapes, history replay, and locks,
@@ -174,6 +178,7 @@ ReplayResult replayRecordHistory(
   final rawHistory = (item.fields['history'] as List).cast<Fields>();
 
   String? currentStatus;
+  int? currentStatusPosition;
   ActorPair? createAuthor;
   ActorPair? lastAuthor;
   var hasActiveLocks = false;
@@ -184,6 +189,7 @@ ReplayResult replayRecordHistory(
   var hasGrantedChildren = false;
   String? statusBeforeLatestBlock;
   var seenNonBootstrapChannel = false;
+  final replayState = <String, Object?>{};
 
   void fail(String rule, String reason, String repair, {String? field}) {
     diagnostics.add(
@@ -322,6 +328,7 @@ ReplayResult replayRecordHistory(
         break;
       }
       currentStatus = to;
+      currentStatusPosition = pos;
       createAuthor = actor;
       lastAuthor = actor;
       if (kindSpec.isRoot && kindSpec.canHaveChildrenIn.contains(to)) {
@@ -595,6 +602,12 @@ ReplayResult replayRecordHistory(
             latestPassPosition: latestPassPosition,
             latestPassLocks: latestPassLocks,
             workflow: workflow,
+            item: item,
+            codec: codec,
+            kindSpec: kindSpec,
+            transition: transition,
+            statusEntryPosition: currentStatusPosition,
+            state: replayState,
           ),
         );
         if (diag != null) {
@@ -635,6 +648,9 @@ ReplayResult replayRecordHistory(
         break;
     }
 
+    if (to != currentStatus) {
+      currentStatusPosition = pos;
+    }
     currentStatus = to;
   }
 
@@ -731,6 +747,8 @@ ReplayResult replayRecordHistory(
     hasGrantedChildren: hasGrantedChildren,
     statusBeforeLatestBlock: statusBeforeLatestBlock,
     diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
+    currentStatusPosition: currentStatusPosition,
+    state: Map<String, Object?>.unmodifiable(replayState),
   );
 }
 
