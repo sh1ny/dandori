@@ -103,6 +103,118 @@ class GraphSnapshot {
     return false;
   }
 
+  /// Shared child completion check used by both graph validation, finish, and
+  /// next guidance. Returns null if [id] satisfies parent completion rules, or
+  /// a [Diagnostic] explaining the unmet prerequisite.
+  Diagnostic? checkParentChildrenComplete(String id) {
+    final kindSpec = kindOf(id);
+    if (kindSpec.allowedChildren.isEmpty) return null;
+    final children = childrenByParent[id] ?? const <String>[];
+    if (children.isEmpty) {
+      return Diagnostic(
+        location: id,
+        field: 'status',
+        rule: 'graph.no_done_child',
+        reason:
+            '"${kindSpec.name}" "$id" has no children; finish requires at least one done child.',
+        repair: 'Create and finish at least one child under "$id", or drop it.',
+      );
+    }
+    var doneCount = 0;
+    for (final childId in children) {
+      final childKind = kindOf(childId);
+      final childStatus = statusOf(childId);
+      if (childKind.isLive(childStatus)) {
+        return Diagnostic(
+          location: id,
+          field: 'status',
+          rule: 'graph.live_child',
+          reason:
+              '"${kindSpec.name}" "$id" still has live child "$childId" (status "$childStatus").',
+          repair:
+              'Finish or drop live child "$childId" before finishing "$id".',
+        );
+      }
+      if (childStatus == childKind.doneStatus) {
+        doneCount++;
+      }
+    }
+    if (doneCount == 0) {
+      return Diagnostic(
+        location: id,
+        field: 'status',
+        rule: 'graph.no_done_child',
+        reason:
+            'Every child of "${kindSpec.name}" "$id" was dropped; finish requires at least one done child.',
+        repair: 'Add and finish a child under "$id", or drop "$id".',
+      );
+    }
+    return null;
+  }
+
+  /// Shared check ensuring [id] has no live children before dropping.
+  Diagnostic? checkNoLiveChildren(String id) {
+    final kindSpec = kindOf(id);
+    if (kindSpec.allowedChildren.isEmpty) return null;
+    for (final childId in childrenByParent[id] ?? const <String>[]) {
+      final childKind = kindOf(childId);
+      final childStatus = statusOf(childId);
+      if (childKind.isLive(childStatus)) {
+        return Diagnostic(
+          location: id,
+          field: 'status',
+          rule: 'graph.live_child',
+          reason:
+              '"${kindSpec.name}" "$id" still has live child "$childId" (status "$childStatus").',
+          repair: 'Finish or drop live child "$childId" before dropping "$id".',
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Shared check ensuring all dependencies of [id] are done before starting.
+  Diagnostic? checkAllDependenciesDone(String id) {
+    final deps = (byId[id]!.item.fields['depends'] as List).cast<String>();
+    for (final depId in deps) {
+      final depKind = kindOf(depId);
+      final depStatus = statusOf(depId);
+      if (depStatus != depKind.doneStatus) {
+        return Diagnostic(
+          location: id,
+          field: 'depends',
+          rule: 'graph.unfinished_dependency',
+          reason:
+              'Item "$id" depends on "$depId" which is "$depStatus", not "${depKind.doneStatus}".',
+          repair: 'Finish "$depId" before starting "$id".',
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Shared check ensuring no live task depends on [id] before dropping.
+  Diagnostic? checkNoLiveDependants(String id) {
+    final sortedIds = byId.keys.toList()..sort();
+    for (final otherId in sortedIds) {
+      if (otherId == id) continue;
+      final otherKind = kindOf(otherId);
+      if (!otherKind.isLive(statusOf(otherId))) continue;
+      final deps = (byId[otherId]!.item.fields['depends'] as List)
+          .cast<String>();
+      if (deps.contains(id)) {
+        return Diagnostic(
+          location: id,
+          field: 'depends',
+          rule: 'graph.live_dependant',
+          reason: 'Live item "$otherId" still depends on "$id".',
+          repair: 'Drop or finish "$otherId" before dropping "$id".',
+        );
+      }
+    }
+    return null;
+  }
+
   bool isInPlanSubtree(String id, String planId) =>
       id == planId || rootPlanById[id] == planId;
 

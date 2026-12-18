@@ -985,6 +985,20 @@ void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
   }
 }
 
+/// Validates a replacement body for a single Design block: nonblank, no control
+/// characters, balanced fences, and no structural level 1-3 headings.
+void validateDesignBlockBody(String blockKey, String body) {
+  if (body.trim().isEmpty) {
+    throw FormatException('Design block "$blockKey" body must be nonblank.');
+  }
+  if (body.contains('\x00') || body.contains('\r')) {
+    throw FormatException(
+      'Design block "$blockKey" contains invalid control characters.',
+    );
+  }
+  _validateFencesAndNoStructuralHeadings(body, 'Design#$blockKey');
+}
+
 void _validateFencesAndNoStructuralHeadings(String body, String sectionName) {
   final lines = body.split('\n');
   String? fenceChar;
