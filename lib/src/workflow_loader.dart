@@ -2028,6 +2028,17 @@ class _WorkflowCompiler {
               );
             }
             for (final prev in sources) {
+              // Ensure restoreBeforeBlock cannot collide on replay with an
+              // explicit edge destination from the same (fromStep, command).
+              for (final other in t.spec.edges) {
+                if (identical(other, e)) continue;
+                if (other.fromStep == e.fromStep && other.toStep == prev) {
+                  _fail(
+                    enode,
+                    'restoreBeforeBlock edge "${e.id}" from "${e.fromStep}" collides with explicit destination "$prev" on edge "${other.id}".',
+                  );
+                }
+              }
               allDirected.add((
                 from: e.fromStep,
                 to: prev,
