@@ -34,6 +34,8 @@ Future<void> withCheckout({
       workingDirectory: root.path,
       environment: env,
       includeParentEnvironment: false,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
     );
     expect(result.exitCode, 0, reason: result.stderr.toString());
     return result.stdout.toString().trim();

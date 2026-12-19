@@ -971,3 +971,289 @@ Diagnostic? checkTestLocked(SnapshotCheckContext ctx) {
     repair: repairCmd,
   );
 }
+
+const Set<String> _proofKeys = {
+  'manifestPosition',
+  'manifestDigest',
+  'commit',
+  'requirePendingRemoved',
+  'files',
+  'proofDigest',
+};
+
+const Set<String> _proofFileKeys = {'path', 'mode', 'blob', 'sha256', 'match'};
+
+/// Verifies every locked file in [manifest] against [commit] through
+/// [comparison], checking exact path, regular mode, and raw blob SHA-256
+/// digest (allowing the exact computed pending-line deletion, and requiring
+/// removal when [requirePendingRemoved] is true).
+Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
+  required String id,
+  required ComparisonSource comparison,
+  required String commit,
+  required int manifestPosition,
+  required String manifestDigest,
+  required Fields manifest,
+  required bool requirePendingRemoved,
+  Map<String, ({List<int> bytes, String sha256})>? blobCache,
+}) async {
+  ({Fields? proof, List<Diagnostic> diagnostics}) fail(
+    String rule,
+    String reason,
+    String repair,
+  ) => (
+    proof: null,
+    diagnostics: [
+      Diagnostic(
+        location: id,
+        field: 'testLock',
+        rule: rule,
+        reason: reason,
+        repair: repair,
+      ),
+    ],
+  );
+
+  final Map<String, TreeEntry> tree;
+  try {
+    tree = await comparison.tree(commit);
+  } catch (e) {
+    return fail(
+      'test_lock.commit_unreadable',
+      'Unable to read Git tree for commit "$commit": $e',
+      'Ensure commit "$commit" exists in the local Git repository.',
+    );
+  }
+
+  final cache = blobCache ?? <String, ({List<int> bytes, String sha256})>{};
+  final rawFiles = (manifest['files'] as List).cast<Fields>();
+  final proofFiles = <Fields>[];
+
+  for (final entry in rawFiles) {
+    final path = entry['path'] as String;
+    final expectedMode = entry['mode'] as String;
+    final expectedSha256 = entry['sha256'] as String;
+    final pendingLine = entry['pendingLine'] as int?;
+    final strippedSha256 = entry['strippedSha256'] as String?;
+
+    final treeEntry = tree[path];
+    if (treeEntry == null) {
+      return fail(
+        'test_lock.file_missing',
+        'Locked file "$path" is missing from commit "$commit" (expected mode $expectedMode, digest $expectedSha256).',
+        'Restore "$path" to the locked revision or obtain an owner-approved replacement.',
+      );
+    }
+    if (treeEntry.mode != expectedMode) {
+      return fail(
+        'test_lock.mode_changed',
+        'Locked file "$path" in commit "$commit" has mode "${treeEntry.mode}", expected "$expectedMode".',
+        'Restore the Git file mode of "$path" to "$expectedMode".',
+      );
+    }
+
+    var cached = cache[treeEntry.object];
+    if (cached == null) {
+      final List<int> bytes;
+      try {
+        bytes = await comparison.blob(treeEntry.object);
+      } catch (e) {
+        return fail(
+          'test_lock.blob_unreadable',
+          'Unable to read blob "${treeEntry.object}" for locked file "$path" in commit "$commit": $e',
+          'Ensure all blobs for "$commit" are available in Git.',
+        );
+      }
+      cached = (bytes: bytes, sha256: _sha256Bytes(bytes));
+      cache[treeEntry.object] = cached;
+    }
+
+    final observedSha256 = cached.sha256;
+    final String matchKind;
+    if (strippedSha256 != null) {
+      if (observedSha256 == strippedSha256) {
+        matchKind = 'markerRemoved';
+      } else if (observedSha256 == expectedSha256) {
+        if (requirePendingRemoved) {
+          return fail(
+            'test_lock.pending_marker_remaining',
+            'Locked file "$path" in commit "$commit" still contains its declared pending marker at line $pendingLine (digest $observedSha256); remove it before passing or closing.',
+            'Remove the declared pending marker line in "$path" and resubmit.',
+          );
+        }
+        matchKind = 'originalWithPending';
+      } else {
+        return fail(
+          'test_lock.digest_mismatch',
+          'Locked file "$path" in commit "$commit" has digest "$observedSha256", expected "$expectedSha256" (or "$strippedSha256" with declared pending line removed).',
+          'Restore "$path" or obtain an owner-approved test replacement.',
+        );
+      }
+    } else if (observedSha256 == expectedSha256) {
+      matchKind = 'exact';
+    } else {
+      return fail(
+        'test_lock.digest_mismatch',
+        'Locked file "$path" in commit "$commit" has digest "$observedSha256", expected "$expectedSha256".',
+        'Restore "$path" or obtain an owner-approved test replacement.',
+      );
+    }
+
+    proofFiles.add({
+      'path': path,
+      'mode': expectedMode,
+      'blob': treeEntry.object,
+      'sha256': observedSha256,
+      'match': matchKind,
+    });
+  }
+
+  final proofBody = <String, Object?>{
+    'manifestPosition': manifestPosition,
+    'manifestDigest': manifestDigest,
+    'commit': commit,
+    'requirePendingRemoved': requirePendingRemoved,
+    'files': proofFiles,
+  };
+  final proofDigest = computeManifestDigest(proofBody);
+  return (
+    proof: <String, Object?>{...proofBody, 'proofDigest': proofDigest},
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Offline replay verification of a sealed `testLock` proof recorded on a
+/// `submit-code`, `pass-code`, or `finish` event.
+Diagnostic? replayTestLockProof({
+  required ReplayCheckContext ctx,
+  required Object? rawProof,
+  required String expectedCommit,
+  required bool requirePendingRemoved,
+  String label = 'testLock',
+}) {
+  Diagnostic bad(String reason) => Diagnostic(
+    location: ctx.id,
+    field: '${ctx.fieldLabel}.$label',
+    rule: 'test_lock.proof_replay',
+    reason: reason,
+    repair: 'Restore the unmodified test-lock comparison proof.',
+  );
+
+  if (ctx.kindSpec.testLock == null) return null;
+  final state = _stateFor(ctx.state);
+  final manifest = state.manifest;
+  if (manifest == null ||
+      state.manifestPosition == null ||
+      state.manifestDigest == null) {
+    return bad(
+      '"${ctx.action}" requires a sealed test-lock manifest before event ${ctx.position}.',
+    );
+  }
+  if (rawProof is! Map<String, Object?>) {
+    return bad('Event "${ctx.action}" is missing its "$label" proof.');
+  }
+  for (final key in rawProof.keys) {
+    if (!_proofKeys.contains(key)) {
+      return bad('Test-lock proof contains unknown key "$key".');
+    }
+  }
+  if (rawProof['manifestPosition'] != state.manifestPosition) {
+    return bad(
+      'Test-lock proof manifestPosition ${rawProof['manifestPosition']} does not match ${state.manifestPosition}.',
+    );
+  }
+  if (rawProof['manifestDigest'] != state.manifestDigest) {
+    return bad(
+      'Test-lock proof manifestDigest does not match sealed manifest.',
+    );
+  }
+  if (rawProof['commit'] != expectedCommit) {
+    return bad(
+      'Test-lock proof commit "${rawProof['commit']}" does not match "$expectedCommit".',
+    );
+  }
+  if (rawProof['requirePendingRemoved'] != requirePendingRemoved) {
+    return bad(
+      'Test-lock proof requirePendingRemoved must be $requirePendingRemoved.',
+    );
+  }
+
+  final rawProofFiles = rawProof['files'];
+  final manifestFiles = (manifest['files'] as List).cast<Fields>();
+  if (rawProofFiles is! List || rawProofFiles.length != manifestFiles.length) {
+    return bad('Test-lock proof file count does not match sealed manifest.');
+  }
+
+  for (var i = 0; i < manifestFiles.length; i++) {
+    final mf = manifestFiles[i];
+    final pf = rawProofFiles[i];
+    if (pf is! Map<String, Object?>) {
+      return bad('Test-lock proof files[$i] must be an object.');
+    }
+    for (final key in pf.keys) {
+      if (!_proofFileKeys.contains(key)) {
+        return bad('Test-lock proof files[$i] contains unknown key "$key".');
+      }
+    }
+    final expectedPath = mf['path'] as String;
+    final expectedMode = mf['mode'] as String;
+    final expectedSha = mf['sha256'] as String;
+    final strippedSha = mf['strippedSha256'] as String?;
+
+    if (pf['path'] != expectedPath) {
+      return bad(
+        'Test-lock proof files[$i] path does not match "$expectedPath".',
+      );
+    }
+    if (pf['mode'] != expectedMode) {
+      return bad(
+        'Test-lock proof "$expectedPath" mode does not match "$expectedMode".',
+      );
+    }
+    final blob = pf['blob'];
+    if (blob is! String || !_blobIdPattern.hasMatch(blob)) {
+      return bad('Test-lock proof "$expectedPath" has invalid blob ID.');
+    }
+    final sha = pf['sha256'];
+    final match = pf['match'];
+    if (sha is! String || !_sha256HexPattern.hasMatch(sha)) {
+      return bad('Test-lock proof "$expectedPath" has invalid sha256.');
+    }
+    if (strippedSha != null) {
+      if (requirePendingRemoved) {
+        if (sha != strippedSha || match != 'markerRemoved') {
+          return bad(
+            'Test-lock proof "$expectedPath" must show removed pending marker.',
+          );
+        }
+      } else {
+        final okRemoved = sha == strippedSha && match == 'markerRemoved';
+        final okOriginal = sha == expectedSha && match == 'originalWithPending';
+        if (!okRemoved && !okOriginal) {
+          return bad(
+            'Test-lock proof "$expectedPath" digest does not match locked file or declared deletion.',
+          );
+        }
+      }
+    } else {
+      if (sha != expectedSha || match != 'exact') {
+        return bad(
+          'Test-lock proof "$expectedPath" digest does not match locked file.',
+        );
+      }
+    }
+  }
+
+  final recordedDigest = rawProof['proofDigest'];
+  if (recordedDigest is! String ||
+      !_sha256HexPattern.hasMatch(recordedDigest)) {
+    return bad('Test-lock proof is missing valid "proofDigest".');
+  }
+  final bodyWithoutDigest = Map<String, Object?>.from(rawProof)
+    ..remove('proofDigest');
+  final expectedDigest = computeManifestDigest(bodyWithoutDigest);
+  if (recordedDigest != expectedDigest) {
+    return bad('Test-lock proof digest mismatch.');
+  }
+  return null;
+}

@@ -263,7 +263,7 @@ kinds:
     root: false
     directory: stories
     children: [task]
-    createFormat: 2
+    createFormat: 3
     formats:
       - id: story-v1
         format: 1

@@ -14,6 +14,7 @@ import 'integrity.dart';
 import 'json_strict.dart';
 import 'review.dart';
 import 'store.dart' show storeDirName, storeLockFileName, storePlansDirName;
+import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -1225,6 +1226,38 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       ? 1
       : (prev.batchRound == 0 ? 1 : prev.batchRound);
 
+  Fields? testLockProof;
+  if (kindSpec.testLock != null) {
+    final lockState = testLockStateOf(ctx.graph, ctx.id);
+    if (lockState?.manifest == null ||
+        lockState?.manifestPosition == null ||
+        lockState?.manifestDigest == null) {
+      return fail(
+        'test_lock.required',
+        '"${kindSpec.name}" "${ctx.id}" must lock tests before submitting code.',
+        'Lock the test manifest before running "${ctx.transition.action}".',
+      );
+    }
+    final verified = await verifyLockedTree(
+      id: ctx.id,
+      comparison: comparison,
+      commit: candidate,
+      manifestPosition: lockState!.manifestPosition!,
+      manifestDigest: lockState.manifestDigest!,
+      manifest: lockState.manifest!,
+      requirePendingRemoved: false,
+    );
+    if (verified.diagnostics.isNotEmpty) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: verified.diagnostics,
+      );
+    }
+    testLockProof = verified.proof;
+  }
+
   final report = <String, Object?>{
     'base': base,
     'candidate': candidate,
@@ -1243,6 +1276,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     'excluded': excludedList,
     'reviewers': roster,
     if (isFirstSubmission) 'policy': policySnapshot,
+    if (testLockProof != null) 'testLock': testLockProof,
     if (mergedHits.isNotEmpty) 'hits': mergedHits,
     if (mergedSupplement.isNotEmpty) 'supplement': mergedSupplement,
     if (diffResult.signals.isNotEmpty) 'signals': diffResult.signals,
@@ -1290,6 +1324,14 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
       repair: 'Restore the protected submit-code report.',
     );
   }
+
+  final lockProofErr = replayTestLockProof(
+    ctx: ctx,
+    rawProof: report['testLock'],
+    expectedCommit: candidate,
+    requirePendingRemoved: false,
+  );
+  if (lockProofErr != null) return lockProofErr;
 
   final st = _stateFor(ctx.state);
   final reviewerIds = <String>{
@@ -1682,8 +1724,14 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     if (submission.containsKey('supplement'))
       'supplement': submission['supplement'],
     if (submission.containsKey('signals')) 'signals': submission['signals'],
+    if (testLockStateOf(graph, ctx.id)?.manifest != null)
+      'testLock': <String, Object?>{
+        'manifest': testLockStateOf(graph, ctx.id)!.manifest,
+        if (submission.containsKey('testLock')) 'proof': submission['testLock'],
+      },
   };
 
+  final lockManifest = testLockStateOf(graph, ctx.id)?.manifest;
   final plain = StringBuffer()
     ..writeln('Code review packet for ${ctx.id} ($role)')
     ..writeln('Revision: ${stored.revision}')
@@ -1693,6 +1741,16 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     )
     ..writeln('Skill: $pinnedSkillId@${pinnedSkill['version']}')
     ..writeln('Changed lines: ${diffRows.length}');
+  if (lockManifest != null) {
+    final lockedFiles = (lockManifest['files'] as List).cast<Fields>();
+    if (lockedFiles.isEmpty) {
+      plain.writeln('Locked tests: none (reason: ${lockManifest['reason']})');
+    } else {
+      plain.writeln(
+        'Locked tests (${lockedFiles.length}): ${lockedFiles.map((f) => f['path']).join(', ')}',
+      );
+    }
+  }
   return (
     data: payload,
     plain: plain.toString(),
@@ -2261,6 +2319,39 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     );
   }
 
+  Fields? passTestLockProof;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  if (isPass && kindSpec.testLock != null) {
+    final lockState = testLockStateOf(ctx.graph, ctx.id);
+    if (lockState?.manifest == null ||
+        lockState?.manifestPosition == null ||
+        lockState?.manifestDigest == null) {
+      return fail(
+        'test_lock.required',
+        '"${kindSpec.name}" "${ctx.id}" must have a sealed test-lock manifest before passing code review.',
+        'Lock tests before submitting and passing code review.',
+      );
+    }
+    final verified = await verifyLockedTree(
+      id: ctx.id,
+      comparison: comparison,
+      commit: expectedCandidate,
+      manifestPosition: lockState!.manifestPosition!,
+      manifestDigest: lockState.manifestDigest!,
+      manifest: lockState.manifest!,
+      requirePendingRemoved: true,
+    );
+    if (verified.diagnostics.isNotEmpty) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: verified.diagnostics,
+      );
+    }
+    passTestLockProof = verified.proof;
+  }
+
   final orderedReports = <Fields>[
     for (final r in expectedReviewers) reportsByRole[r['id'] as String]!,
   ];
@@ -2271,6 +2362,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     'round': expectedRound,
     'candidate': expectedCandidate,
     'reports': orderedReports,
+    if (passTestLockProof != null) 'testLock': passTestLockProof,
   };
 
   final sectionEdits = <String, String>{};
@@ -2320,6 +2412,16 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
           '"${ctx.action}" report is missing required round, candidate, or reports.',
       repair: 'Restore the protected verdict report.',
     );
+  }
+
+  if (ctx.transition.verdictRole == VerdictRole.pass) {
+    final lockProofErr = replayTestLockProof(
+      ctx: ctx,
+      rawProof: report['testLock'],
+      expectedCommit: candidate,
+      requirePendingRemoved: true,
+    );
+    if (lockProofErr != null) return lockProofErr;
   }
 
   final st = _stateFor(ctx.state);
@@ -2960,6 +3062,63 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     );
   }
 
+  Fields? passTestLockProof;
+  Fields? testedTestLockProof;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  if (kindSpec.testLock != null) {
+    final lockState = testLockStateOf(ctx.graph, ctx.id);
+    if (lockState?.manifest == null ||
+        lockState?.manifestPosition == null ||
+        lockState?.manifestDigest == null) {
+      return fail(
+        'test_lock.required',
+        '"${kindSpec.name}" "${ctx.id}" must have a sealed test-lock manifest before closing.',
+        'Lock tests before closing.',
+      );
+    }
+    final blobCache = <String, ({List<int> bytes, String sha256})>{};
+    final passVerified = await verifyLockedTree(
+      id: ctx.id,
+      comparison: comparison,
+      commit: latestCandidate,
+      manifestPosition: lockState!.manifestPosition!,
+      manifestDigest: lockState.manifestDigest!,
+      manifest: lockState.manifest!,
+      requirePendingRemoved: true,
+      blobCache: blobCache,
+    );
+    if (passVerified.diagnostics.isNotEmpty) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: passVerified.diagnostics,
+      );
+    }
+    passTestLockProof = passVerified.proof;
+    if (tested != latestCandidate) {
+      final testedVerified = await verifyLockedTree(
+        id: ctx.id,
+        comparison: comparison,
+        commit: tested,
+        manifestPosition: lockState.manifestPosition!,
+        manifestDigest: lockState.manifestDigest!,
+        manifest: lockState.manifest!,
+        requirePendingRemoved: true,
+        blobCache: blobCache,
+      );
+      if (testedVerified.diagnostics.isNotEmpty) {
+        return (
+          eventFields: const <String, Object?>{},
+          sectionEdits: const <String, String>{},
+          extraResultData: const <String, Object?>{},
+          diagnostics: testedVerified.diagnostics,
+        );
+      }
+      testedTestLockProof = testedVerified.proof;
+    }
+  }
+
   final report = <String, Object?>{
     'pass': latestPass,
     'candidate': latestCandidate,
@@ -2972,6 +3131,8 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     'passTreeDigest': passTreeDigest,
     'testedTreeDigest': testedTreeDigest,
     'ancestry': ancestryProof,
+    if (passTestLockProof != null) 'testLock': passTestLockProof,
+    if (testedTestLockProof != null) 'testedTestLock': testedTestLockProof,
     if (prNumber != null) 'pr': prNumber,
     if (prHead != null) 'head': prHead,
   };
@@ -3072,6 +3233,23 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
         repair: 'Restore valid PR merge CI evidence.',
       );
     }
+  }
+  final passProofErr = replayTestLockProof(
+    ctx: ctx,
+    rawProof: report['testLock'],
+    expectedCommit: candidate as String,
+    requirePendingRemoved: true,
+  );
+  if (passProofErr != null) return passProofErr;
+  if (tested != candidate) {
+    final testedProofErr = replayTestLockProof(
+      ctx: ctx,
+      rawProof: report['testedTestLock'],
+      expectedCommit: tested,
+      requirePendingRemoved: true,
+      label: 'testedTestLock',
+    );
+    if (testedProofErr != null) return testedProofErr;
   }
   return null;
 }
