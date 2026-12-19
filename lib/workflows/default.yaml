@@ -307,19 +307,19 @@ kinds:
 steps:
   - {id: plan-v1-draft, formatRef: plan-v1, status: draft, skill: dandori-plan}
   - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review}
-  - {id: plan-v1-passed, formatRef: plan-v1, status: passed, skill: dandori-closure}
+  - {id: plan-v1-passed, formatRef: plan-v1, status: passed}
   - {id: plan-v1-accepted, formatRef: plan-v1, status: accepted, skill: dandori-breakdown}
   - {id: plan-v1-done, formatRef: plan-v1, status: done, terminal: true, role: done}
   - {id: plan-v1-dropped, formatRef: plan-v1, status: dropped, terminal: true, role: dropped}
   - {id: plan-draft, formatRef: plan-v2, status: draft, skill: dandori-plan}
   - {id: plan-review, formatRef: plan-v2, status: review, skill: dandori-plan-review}
-  - {id: plan-passed, formatRef: plan-v2, status: passed, skill: dandori-closure}
+  - {id: plan-passed, formatRef: plan-v2, status: passed}
   - {id: plan-accepted, formatRef: plan-v2, status: accepted, skill: dandori-breakdown}
   - {id: plan-done, formatRef: plan-v2, status: done, terminal: true, role: done}
   - {id: plan-dropped, formatRef: plan-v2, status: dropped, terminal: true, role: dropped}
   - {id: plan-v3-draft, formatRef: plan-v3, status: draft, skill: dandori-plan}
   - {id: plan-v3-review, formatRef: plan-v3, status: review, skill: dandori-plan-review}
-  - {id: plan-v3-passed, formatRef: plan-v3, status: passed, skill: dandori-closure}
+  - {id: plan-v3-passed, formatRef: plan-v3, status: passed}
   - {id: plan-v3-accepted, formatRef: plan-v3, status: accepted, skill: dandori-breakdown}
   - {id: plan-v3-done, formatRef: plan-v3, status: done, terminal: true, role: done}
   - {id: plan-v3-dropped, formatRef: plan-v3, status: dropped, terminal: true, role: dropped}

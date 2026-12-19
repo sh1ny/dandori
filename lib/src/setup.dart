@@ -12,12 +12,17 @@ import 'workflow_loader.dart';
 import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
-const Map<String, String> _agentTargetRoots = {
+const Map<String, String> setupAgentTargetRoots = {
   'claude': '.claude/skills',
   'omp': '.claude/skills',
   'codex': '.agents/skills',
   'agy': '.agents/skills',
 };
+
+String get setupAgentTargetList => setupAgentTargetRoots.keys.join(', ');
+String get setupAgentTargetPipe => setupAgentTargetRoots.keys.join('|');
+String get setupInstallHint =>
+    'Run "dandori setup --agent <$setupAgentTargetPipe>" to install workflow skills.';
 
 const String _receiptFileName = '.dandori-skills-receipt.json';
 const String _stageDirName = '.dandori-skills-stage';
@@ -140,7 +145,8 @@ Future<Result> runSetupCommand({
   if (arguments.contains('--help') || arguments.contains('-h')) {
     return (
       code: 0,
-      out: 'Usage: dandori setup --agent <claude|codex|omp|agy> [--agent ...] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n',
+      out:
+          'Usage: dandori setup --agent <$setupAgentTargetPipe> [--agent ...] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n',
       err: '',
     );
   }
@@ -159,17 +165,17 @@ Future<Result> runSetupCommand({
         return _setupError(
           code: 2,
           json: jsonRequested,
-          diagnostic: const Diagnostic(
+          diagnostic: Diagnostic(
             location: 'setup',
             field: 'agent',
             rule: 'cli.usage',
             reason: 'Option "--agent" requires a target name.',
-            repair: 'Pass one or more of: claude, codex, omp, agy.',
+            repair: 'Pass one or more of: $setupAgentTargetList.',
           ),
         );
       }
       final target = arguments[i + 1];
-      if (!_agentTargetRoots.containsKey(target)) {
+      if (!setupAgentTargetRoots.containsKey(target)) {
         return _setupError(
           code: 2,
           json: jsonRequested,
@@ -178,7 +184,7 @@ Future<Result> runSetupCommand({
             field: 'agent',
             rule: 'cli.usage',
             reason: 'Unknown setup agent target "$target".',
-            repair: 'Pass one or more of: claude, codex, omp, agy.',
+            repair: 'Pass one or more of: $setupAgentTargetList.',
           ),
         );
       }
@@ -206,7 +212,8 @@ Future<Result> runSetupCommand({
         location: 'setup',
         rule: 'cli.usage',
         reason: 'Unexpected argument "$token" for setup.',
-        repair: 'Run "dandori setup --agent <claude|codex|omp|agy> [--dry-run] [--json]".',
+        repair:
+            'Run "dandori setup --agent <$setupAgentTargetPipe> [--dry-run] [--json]".',
       ),
     );
   }
@@ -215,12 +222,12 @@ Future<Result> runSetupCommand({
     return _setupError(
       code: 2,
       json: jsonRequested,
-      diagnostic: const Diagnostic(
+      diagnostic: Diagnostic(
         location: 'setup',
         field: 'agent',
         rule: 'cli.usage',
         reason: 'Setup requires at least one "--agent" target.',
-        repair: 'Pass "--agent claude", "--agent codex", "--agent omp", or "--agent agy".',
+        repair: 'Pass "--agent" with one or more of: $setupAgentTargetList.',
       ),
     );
   }
@@ -228,7 +235,7 @@ Future<Result> runSetupCommand({
   // Deduplicate destination roots in order of first appearance.
   final targetRoots = <String>[];
   for (final agent in agents) {
-    final root = _agentTargetRoots[agent]!;
+    final root = setupAgentTargetRoots[agent]!;
     if (!targetRoots.contains(root)) {
       targetRoots.add(root);
     }
@@ -271,7 +278,7 @@ Future<Result> runSetupCommand({
         projectRoot: projectRoot,
         relRoot: relRoot,
         workflow: workflow,
-        wasPendingInJournal: previousPendingRoots.contains(relRoot),
+        journaledPins: previousPendingRoots[relRoot],
       );
     }
   } on FormatException catch (error) {
@@ -353,9 +360,18 @@ Future<Result> runSetupCommand({
     );
   }
 
-  // Persist journal before multi-root publication so interruption can recover.
-  final remainingPending = <String>{...previousPendingRoots, ...rootsToPublish};
-  _writeJournal(journalPath, remainingPending.toList());
+  // Persist journal before multi-root publication so interruption can recover
+  // even after partial file renames inside a root.
+  final plannedPins = <String, String>{
+    for (final s in workflow.skills) s.id: s.sha256,
+  };
+  final remainingPending = <String, Map<String, String>>{
+    for (final entry in previousPendingRoots.entries)
+      entry.key: Map<String, String>.from(entry.value),
+    for (final relRoot in rootsToPublish)
+      relRoot: Map<String, String>.from(plannedPins),
+  };
+  _writeJournal(journalPath, remainingPending);
 
   final completedRoots = <String>[];
   final updatedRoots = <String>[];
@@ -381,7 +397,7 @@ Future<Result> runSetupCommand({
       if (remainingPending.isEmpty) {
         _deleteFileIfExists(journalPath);
       } else {
-        _writeJournal(journalPath, remainingPending.toList());
+        _writeJournal(journalPath, remainingPending);
       }
     }
     if (remainingPending.isEmpty) {
@@ -520,8 +536,9 @@ _RootPlan _inspectRoot({
   required String projectRoot,
   required String relRoot,
   required Workflow workflow,
-  required bool wasPendingInJournal,
+  required Map<String, String>? journaledPins,
 }) {
+  final wasPendingInJournal = journaledPins != null;
   final rootSegments = relRoot.split('/');
   final absRoot = _resolveSafeDiskPath(
     projectRoot,
@@ -561,9 +578,25 @@ _RootPlan _inspectRoot({
       followLinks: false,
     );
     final managed = receipt[skill.id];
+    final journaledPin = journaledPins?[skill.id];
 
     if (managed == null) {
       if (dirType != FileSystemEntityType.notFound) {
+        if (journaledPin != null &&
+            dirType == FileSystemEntityType.directory &&
+            fileType == FileSystemEntityType.notFound &&
+            Directory(skillDirPath).listSync().isEmpty) {
+          skillsToWrite.add(skill);
+          continue;
+        }
+        if (journaledPin != null &&
+            fileType == FileSystemEntityType.file &&
+            _digestFileLf(skillFilePath) == journaledPin) {
+          if (journaledPin != skill.sha256) {
+            skillsToWrite.add(skill);
+          }
+          continue;
+        }
         throw FormatException(
           'Refusing to overwrite unrelated directory "$skillDirPath" not managed by dandori setup.',
         );
@@ -585,6 +618,12 @@ _RootPlan _inspectRoot({
 
     final currentDigest = _digestFileLf(skillFilePath);
     if (currentDigest != managed.installedSha256) {
+      if (journaledPin != null && currentDigest == journaledPin) {
+        if (journaledPin != skill.sha256) {
+          skillsToWrite.add(skill);
+        }
+        continue;
+      }
       throw FormatException(
         'Managed skill "$relRoot/${skill.id}/SKILL.md" has local edits; '
         'revert or remove it before running dandori setup.',
@@ -792,19 +831,38 @@ String _journalPathFor(String projectRoot) {
   return _joinPath(projectRoot, _journalFileName);
 }
 
-Set<String> _readJournalPendingRoots(String journalPath) {
+Map<String, Map<String, String>> _readJournalPendingRoots(String journalPath) {
   final type = FileSystemEntity.typeSync(journalPath, followLinks: false);
   if (type != FileSystemEntityType.file) return const {};
   try {
     final decoded = jsonDecode(File(journalPath).readAsStringSync());
-    if (decoded is Map<String, Object?> && decoded['pendingRoots'] is List) {
-      return (decoded['pendingRoots'] as List).whereType<String>().toSet();
+    if (decoded is Map<String, Object?>) {
+      final raw = decoded['pendingRoots'];
+      if (raw is Map<String, Object?>) {
+        final result = <String, Map<String, String>>{};
+        for (final entry in raw.entries) {
+          final pins = <String, String>{};
+          if (entry.value is Map<String, Object?>) {
+            for (final p in (entry.value as Map<String, Object?>).entries) {
+              if (p.value is String) pins[p.key] = p.value as String;
+            }
+          }
+          result[entry.key] = pins;
+        }
+        return result;
+      }
+      if (raw is List) {
+        return {for (final r in raw.whereType<String>()) r: const {}};
+      }
     }
   } catch (_) {}
   return const {};
 }
 
-void _writeJournal(String journalPath, List<String> pendingRoots) {
+void _writeJournal(
+  String journalPath,
+  Map<String, Map<String, String>> pendingRoots,
+) {
   final file = File(journalPath);
   file.writeAsStringSync(
     '${jsonEncode({'pendingRoots': pendingRoots})}\n',

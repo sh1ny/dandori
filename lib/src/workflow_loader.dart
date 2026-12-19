@@ -1309,36 +1309,32 @@ class _WorkflowCompiler {
             );
           }
         }
-        final lightTier = _optString(map, 'lightTier') ?? 'light';
-        final fullTier = _optString(map, 'fullTier') ?? 'full';
+        final lightTier = _reqString(map, 'lightTier');
+        final fullTier = _reqString(map, 'fullTier');
         if (lightTier == fullTier) {
           _fail(
             map,
             'designProfile "$id" lightTier and fullTier must be distinct.',
           );
         }
-        final hitNode = _optList(map, 'hitAnswers');
-        final hitAnswers = hitNode == null
-            ? const ['yes', 'unsure']
-            : _stringList(
-                hitNode,
-                'designProfile "$id" hitAnswers',
-                unique: true,
-              );
+        final hitNode = _reqList(map, 'hitAnswers');
+        final hitAnswers = _stringList(
+          hitNode,
+          'designProfile "$id" hitAnswers',
+          unique: true,
+        );
         if (hitAnswers.isEmpty) {
-          _fail(hitNode!, 'designProfile "$id" hitAnswers must not be empty.');
+          _fail(hitNode, 'designProfile "$id" hitAnswers must not be empty.');
         }
-        final clearNode = _optList(map, 'clearAnswers');
-        final clearAnswers = clearNode == null
-            ? const ['no']
-            : _stringList(
-                clearNode,
-                'designProfile "$id" clearAnswers',
-                unique: true,
-              );
+        final clearNode = _reqList(map, 'clearAnswers');
+        final clearAnswers = _stringList(
+          clearNode,
+          'designProfile "$id" clearAnswers',
+          unique: true,
+        );
         if (clearAnswers.isEmpty) {
           _fail(
-            clearNode!,
+            clearNode,
             'designProfile "$id" clearAnswers must not be empty.',
           );
         }

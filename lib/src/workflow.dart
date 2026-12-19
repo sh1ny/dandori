@@ -90,10 +90,10 @@ class DesignProfileSpec {
     required this.triageBlock,
     required this.lightBlocks,
     required this.fullBlocks,
-    this.lightTier = 'light',
-    this.fullTier = 'full',
-    this.hitAnswers = const ['yes', 'unsure'],
-    this.clearAnswers = const ['no'],
+    required this.lightTier,
+    required this.fullTier,
+    required this.hitAnswers,
+    required this.clearAnswers,
   });
 
   final String id;

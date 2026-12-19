@@ -3,6 +3,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'setup.dart' show setupInstallHint;
 import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -333,11 +334,7 @@ Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
   if (skillId == null) return null;
   final skill = graph.workflow.skillById(skillId);
   if (skill == null) return null;
-  return {
-    'id': skill.id,
-    'version': skill.version,
-    'hint': 'Run "dandori setup --agent <claude|codex|omp|agy>" to install workflow skills.',
-  };
+  return {'id': skill.id, 'version': skill.version, 'hint': setupInstallHint};
 }
 
 Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
@@ -410,7 +407,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     'id': id,
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
-    if (skill != null) 'skill': skill,
+    if (graph.workflow.skills.isNotEmpty) 'skill': skill,
     if (triage != null) ...{
       'tier': triage.tier,
       'risk': triage.effectiveLevel.id,
@@ -642,11 +639,15 @@ String renderItemPlain(
   if (payload['risk'] != null) {
     buffer.writeln('Risk: ${payload['risk']}');
   }
-  final skill = payload['skill'] as Map<String, Object?>?;
-  if (skill != null) {
-    buffer.writeln(
-      'Skill: ${skill['id']}@${skill['version']} (${skill['hint']})',
-    );
+  if (payload.containsKey('skill')) {
+    final skill = payload['skill'] as Map<String, Object?>?;
+    if (skill != null) {
+      buffer.writeln(
+        'Skill: ${skill['id']}@${skill['version']} (${skill['hint']})',
+      );
+    } else {
+      buffer.writeln('Skill: none');
+    }
   }
   final customFields = payload['fields'] as Map<String, Object?>?;
   if (customFields != null && customFields.isNotEmpty) {
