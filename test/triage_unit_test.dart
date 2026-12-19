@@ -17,6 +17,10 @@ triageTriggers:
 designProfiles:
   - id: custom
     triageBlock: assessment
+    lightTier: brief
+    fullTier: thorough
+    hitAnswers: [applies, unknown]
+    clearAnswers: [clear]
     lightBlocks: [overview]
     fullBlocks: [overview, threat-model]
 kinds:
@@ -53,8 +57,8 @@ transitions:
 
 ### [assessment] Scope
 
-io: no | new:lib/io.dart | No I/O | pipe in reason allowed
-crypto: no | lib/app.dart:1 | No crypto
+io: clear | new:lib/io.dart | No I/O | pipe in reason allowed
+crypto: clear | lib/app.dart:1 | No crypto
 
 ### [overview] Summary
 
@@ -73,7 +77,7 @@ Light overview.
     ], text: lightBody);
     final lightId = data(lightRes)['id'] as String;
     final lightView = data(await s.run(['show', lightId]));
-    expect(lightView['tier'], 'light');
+    expect(lightView['tier'], 'brief');
     expect(lightView['risk'], 'minor');
 
     const fullMissing = '''# Custom brief
@@ -82,8 +86,8 @@ Light overview.
 
 ### [assessment] Scope
 
-io: yes | new:lib/io.dart | Adds disk I/O
-crypto: no | lib/app.dart:1 | No crypto
+io: applies | new:lib/io.dart | Adds disk I/O
+crypto: clear | lib/app.dart:1 | No crypto
 
 ### [overview] Summary
 
@@ -111,8 +115,8 @@ Missing threat model.
 
 ### [assessment] Scope
 
-io: no | lib/io.dart:1 | No I/O
-crypto: unsure | new:lib/sign.dart | Might touch signatures
+io: clear | lib/io.dart:1 | No I/O
+crypto: unknown | new:lib/sign.dart | Might touch signatures
 
 ### [overview] Summary
 
@@ -135,8 +139,37 @@ Key handling.
     ], text: fullValid);
     final fullId = data(fullRes)['id'] as String;
     final fullView = data(await s.run(['show', fullId]));
-    expect(fullView['tier'], 'full');
+    expect(fullView['tier'], 'thorough');
     expect(fullView['risk'], 'severe');
+    // Default answer words are rejected when the profile renames them.
+    const defaultWordBody = '''# Custom brief
+
+## Design
+
+### [assessment] Scope
+
+io: no | lib/io.dart:1 | Default word rejected
+crypto: no | lib/app.dart:1 | Default word rejected
+
+### [overview] Summary
+
+Should fail.
+''';
+    await s.run(
+      [
+        'create',
+        '--kind',
+        'brief',
+        '--person',
+        owner,
+        '--summary',
+        'Default words rejected',
+        '--text-file',
+        '-',
+      ],
+      text: defaultWordBody,
+      code: 1,
+    );
     await s.run(['check']);
   });
 

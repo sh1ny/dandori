@@ -60,6 +60,10 @@ triageTriggers:
 designProfiles:
   - id: standard
     triageBlock: triage
+    lightTier: light
+    fullTier: full
+    hitAnswers: [yes, unsure]
+    clearAnswers: [no]
     lightBlocks: [context, decisions]
     fullBlocks: [context, decisions, interactions, state, limits, verification]
 ratingScales:

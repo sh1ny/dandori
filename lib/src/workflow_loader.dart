@@ -165,6 +165,10 @@ const Set<String> _triageTriggerKeys = {'id', 'minimum'};
 const Set<String> _designProfileKeys = {
   'id',
   'triageBlock',
+  'lightTier',
+  'fullTier',
+  'hitAnswers',
+  'clearAnswers',
   'lightBlocks',
   'fullBlocks',
 };
@@ -1211,11 +1215,56 @@ class _WorkflowCompiler {
             );
           }
         }
+        final lightTier = _optString(map, 'lightTier') ?? 'light';
+        final fullTier = _optString(map, 'fullTier') ?? 'full';
+        if (lightTier == fullTier) {
+          _fail(
+            map,
+            'designProfile "$id" lightTier and fullTier must be distinct.',
+          );
+        }
+        final hitNode = _optList(map, 'hitAnswers');
+        final hitAnswers = hitNode == null
+            ? const ['yes', 'unsure']
+            : _stringList(
+                hitNode,
+                'designProfile "$id" hitAnswers',
+                unique: true,
+              );
+        if (hitAnswers.isEmpty) {
+          _fail(hitNode!, 'designProfile "$id" hitAnswers must not be empty.');
+        }
+        final clearNode = _optList(map, 'clearAnswers');
+        final clearAnswers = clearNode == null
+            ? const ['no']
+            : _stringList(
+                clearNode,
+                'designProfile "$id" clearAnswers',
+                unique: true,
+              );
+        if (clearAnswers.isEmpty) {
+          _fail(
+            clearNode!,
+            'designProfile "$id" clearAnswers must not be empty.',
+          );
+        }
+        for (final ans in hitAnswers) {
+          if (clearAnswers.contains(ans)) {
+            _fail(
+              map,
+              'designProfile "$id" answer "$ans" cannot appear in both hitAnswers and clearAnswers.',
+            );
+          }
+        }
         final spec = DesignProfileSpec(
           id: id,
           triageBlock: triageBlock,
           lightBlocks: List<String>.unmodifiable(lightBlocks),
           fullBlocks: List<String>.unmodifiable(fullBlocks),
+          lightTier: lightTier,
+          fullTier: fullTier,
+          hitAnswers: List<String>.unmodifiable(hitAnswers),
+          clearAnswers: List<String>.unmodifiable(clearAnswers),
         );
         designProfiles.add(spec);
         designProfilesById[id] = spec;

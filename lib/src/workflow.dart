@@ -90,12 +90,20 @@ class DesignProfileSpec {
     required this.triageBlock,
     required this.lightBlocks,
     required this.fullBlocks,
+    this.lightTier = 'light',
+    this.fullTier = 'full',
+    this.hitAnswers = const ['yes', 'unsure'],
+    this.clearAnswers = const ['no'],
   });
 
   final String id;
   final String triageBlock;
   final List<String> lightBlocks;
   final List<String> fullBlocks;
+  final String lightTier;
+  final String fullTier;
+  final List<String> hitAnswers;
+  final List<String> clearAnswers;
 }
 
 class RatingOptionSpec {
@@ -534,13 +542,6 @@ class Workflow {
   LevelSpec? levelById(String id) {
     for (final l in levels) {
       if (l.id == id) return l;
-    }
-    return null;
-  }
-
-  LevelSpec? levelByRank(int rank) {
-    for (final l in levels) {
-      if (l.rank == rank) return l;
     }
     return null;
   }

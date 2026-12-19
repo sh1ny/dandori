@@ -6,6 +6,7 @@ class TriageRow {
   const TriageRow({
     required this.triggerId,
     required this.answer,
+    required this.isHit,
     required this.location,
     required this.reason,
     required this.minimumLevel,
@@ -14,12 +15,11 @@ class TriageRow {
 
   final String triggerId;
   final String answer;
+  final bool isHit;
   final String location;
   final String reason;
   final String minimumLevel;
   final int minimumRank;
-
-  bool get isHit => answer == 'yes' || answer == 'unsure';
 }
 
 class TriageEvaluation {
@@ -44,10 +44,12 @@ class TriageEvaluation {
   final LevelSpec? ratingLevel;
 }
 
-/// Parses and validates a triage checklist against [workflow.triageTriggers].
+/// Parses and validates a triage checklist against [workflow.triageTriggers]
+/// and [profile]'s declared answer values.
 List<TriageRow> parseTriageChecklist(
   String body,
-  Workflow workflow, {
+  Workflow workflow,
+  DesignProfileSpec profile, {
   String sectionLabel = 'Triage',
 }) {
   final triggers = workflow.triageTriggers;
@@ -64,13 +66,17 @@ List<TriageRow> parseTriageChecklist(
     );
   }
 
+  final hitSet = profile.hitAnswers.toSet();
+  final allowedAnswers = [...profile.hitAnswers, ...profile.clearAnswers];
+  final allowedSet = allowedAnswers.toSet();
+
   final rows = <TriageRow>[];
   for (var i = 0; i < triggers.length; i++) {
     final trigger = triggers[i];
     final line = lines[i];
     if (line.trim().isEmpty) {
       throw FormatException(
-        '$sectionLabel line ${i + 1} is blank; expected "${trigger.id}: <yes|no|unsure> | <location> | <reason>".',
+        '$sectionLabel line ${i + 1} is blank; expected "${trigger.id}: <${allowedAnswers.join('|')}> | <location> | <reason>".',
       );
     }
     final colon = line.indexOf(':');
@@ -90,7 +96,7 @@ List<TriageRow> parseTriageChecklist(
     if (sep1 < 0) {
       throw FormatException(
         '$sectionLabel line ${i + 1} ("${trigger.id}") must use "|" separators: '
-        '"${trigger.id}: <yes|no|unsure> | <location> | <reason>".',
+        '"${trigger.id}: <${allowedAnswers.join('|')}> | <location> | <reason>".',
       );
     }
     final sep2 = rest.indexOf('|', sep1 + 1);
@@ -100,9 +106,10 @@ List<TriageRow> parseTriageChecklist(
       );
     }
     final answer = rest.substring(0, sep1).trim();
-    if (answer != 'yes' && answer != 'no' && answer != 'unsure') {
+    if (!allowedSet.contains(answer)) {
       throw FormatException(
-        '$sectionLabel line ${i + 1} ("${trigger.id}") has invalid answer "$answer"; expected "yes", "no", or "unsure".',
+        '$sectionLabel line ${i + 1} ("${trigger.id}") has invalid answer "$answer"; '
+        'expected one of: ${allowedAnswers.join(', ')}.',
       );
     }
     final location = rest.substring(sep1 + 1, sep2).trim();
@@ -127,6 +134,7 @@ List<TriageRow> parseTriageChecklist(
       TriageRow(
         triggerId: trigger.id,
         answer: answer,
+        isHit: hitSet.contains(answer),
         location: location,
         reason: reason,
         minimumLevel: levelSpec.id,
@@ -155,7 +163,7 @@ TriageEvaluation evaluateTriage(
     for (final r in rows)
       if (r.isHit) r,
   ];
-  final tier = hits.isEmpty ? 'light' : 'full';
+  final tier = hits.isEmpty ? profile.lightTier : profile.fullTier;
   final requiredBlocks = hits.isEmpty
       ? profile.lightBlocks
       : profile.fullBlocks;
@@ -208,6 +216,7 @@ TriageEvaluation validateDesignBlocksProfile(
   final rows = parseTriageChecklist(
     blocks.first.body,
     workflow,
+    profile,
     sectionLabel: 'Design#${profile.triageBlock}',
   );
   final eval = evaluateTriage(rows, workflow, profile);
@@ -284,6 +293,7 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
     final rows = parseTriageChecklist(
       body,
       workflow,
+      profile,
       sectionLabel: checklistSection.name,
     );
     return evaluateTriage(
@@ -304,6 +314,7 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
     final rows = parseTriageChecklist(
       blocks.first.body,
       workflow,
+      profile,
       sectionLabel: '${designSection.name}#${profile.triageBlock}',
     );
     return evaluateTriage(

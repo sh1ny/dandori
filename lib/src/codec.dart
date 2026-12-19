@@ -1162,32 +1162,35 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
     }
     final triageSection = kindSpec.triageChecklistSection;
     final detailSection = kindSpec.designDetailSection;
-    if (triageSection != null && detailSection != null) {
+    if (triageSection != null) {
       final rows = parseTriageChecklist(
         item.sections[triageSection.name]!,
         workflow,
+        profile,
         sectionLabel: triageSection.name,
       );
-      final eval = evaluateTriage(rows, workflow, profile);
-      final detailEntries = parseDesignDetail(
-        item.sections[detailSection.name]!,
-        detailSection.name,
-        eval.requiredBlocks,
-      );
-      final declaredDesign = design.cast<String>().toSet();
-      for (final entry in detailEntries.entries) {
-        final value = entry.value;
-        if (_isValidDesignReferenceSyntax(value, workflow)) {
-          final refKey = value.substring(value.indexOf('#') + 1);
-          if (refKey != entry.key) {
-            throw FormatException(
-              'Section "${detailSection.name}" entry "${entry.key}" references design block "#$refKey", expected "#${entry.key}".',
-            );
-          }
-          if (!declaredDesign.contains(value)) {
-            throw FormatException(
-              'Section "${detailSection.name}" entry "${entry.key}" references "$value", which is not listed in design references.',
-            );
+      if (detailSection != null) {
+        final eval = evaluateTriage(rows, workflow, profile);
+        final detailEntries = parseDesignDetail(
+          item.sections[detailSection.name]!,
+          detailSection.name,
+          eval.requiredBlocks,
+        );
+        final declaredDesign = design.cast<String>().toSet();
+        for (final entry in detailEntries.entries) {
+          final value = entry.value;
+          if (_isValidDesignReferenceSyntax(value, workflow)) {
+            final refKey = value.substring(value.indexOf('#') + 1);
+            if (refKey != entry.key) {
+              throw FormatException(
+                'Section "${detailSection.name}" entry "${entry.key}" references design block "#$refKey", expected "#${entry.key}".',
+              );
+            }
+            if (!declaredDesign.contains(value)) {
+              throw FormatException(
+                'Section "${detailSection.name}" entry "${entry.key}" references "$value", which is not listed in design references.',
+              );
+            }
           }
         }
       }
@@ -1220,7 +1223,6 @@ void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
       _validateLabeledFields(body, spec.name, spec.requiredLabels);
     case SectionShape.triageChecklist:
       _validateFencesAndNoStructuralHeadings(body, spec.name);
-      parseTriageChecklist(body, codec.workflow, sectionLabel: spec.name);
     case SectionShape.designDetail:
       _validateFencesAndNoStructuralHeadings(body, spec.name);
   }
