@@ -8,6 +8,18 @@ import 'workflow.dart';
 final RegExp exactSemverPattern = RegExp(r'^\d+\.\d+\.\d+$');
 final RegExp _safePathSegmentPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
 
+const Map<String, String> setupAgentTargetRoots = {
+  'claude': '.claude/skills',
+  'omp': '.claude/skills',
+  'codex': '.agents/skills',
+  'agy': '.agents/skills',
+};
+
+String get setupAgentTargetList => setupAgentTargetRoots.keys.join(', ');
+String get setupAgentTargetPipe => setupAgentTargetRoots.keys.join('|');
+String get setupInstallHint =>
+    'Run "dandori setup --agent <$setupAgentTargetPipe>" to install workflow skills.';
+
 /// Normalizes a logical resource path to forward slashes without leading `./`.
 String normalizeResourcePath(String path) {
   var normalized = path.replaceAll('\\', '/');

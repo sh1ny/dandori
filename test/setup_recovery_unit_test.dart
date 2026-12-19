@@ -117,4 +117,48 @@ void main() {
       expect(await firstInstalled.readAsString(), resource('crossing', 'C'));
     },
   );
+
+  test('journaled root still refuses a file matching no pin', () async {
+    final root = await sandbox();
+    final config = await configure(root, skillBook);
+    for (final s in bookFiles()) {
+      final f = File.fromUri(config.uri.resolve(s.name));
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes(s.bytes);
+    }
+    final firstInstalled = File.fromUri(
+      root.uri.resolve('.claude/skills/crossing/SKILL.md'),
+    );
+    final args = ['setup', '--agent', 'claude', '--json'];
+    final outer = Zone.current;
+    var faulted = false;
+    final code = await IOOverrides.runZoned(
+      () => runCli(
+        args,
+        workingDirectory: root,
+        outSink: StringBuffer(),
+        errSink: StringBuffer(),
+      ),
+      createFile: (p) {
+        final norm = p.replaceAll(Platform.pathSeparator, '/');
+        if (!faulted &&
+            norm.endsWith('/.claude/skills/proofing/SKILL.md') &&
+            firstInstalled.existsSync()) {
+          faulted = true;
+          throw FileSystemException('Crash after first skill landed', p);
+        }
+        return outer.run(() => File(p));
+      },
+    );
+    expect(code, 3);
+    await firstInstalled.writeAsString('user-authored content');
+    final retryCode = await runCli(
+      args,
+      workingDirectory: root,
+      outSink: StringBuffer(),
+      errSink: StringBuffer(),
+    );
+    expect(retryCode, 1);
+    expect(await firstInstalled.readAsString(), 'user-authored content');
+  });
 }

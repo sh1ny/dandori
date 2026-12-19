@@ -3,7 +3,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
-import 'setup.dart' show setupInstallHint;
+import 'skills.dart' show setupInstallHint;
 import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -859,7 +859,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       'role': actorRoleLabel(completion.actor),
       'command': command,
       'prerequisite': prerequisite,
-      if (parentSkill != null) 'skill': parentSkill,
+      if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
     },
     actorRole: completion.actor,
   );
@@ -928,11 +928,15 @@ String renderParentGuidancePlain(
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
-  final parentSkill = parent['skill'] as Map<String, Object?>?;
-  if (parentSkill != null) {
-    buffer.writeln(
-      '$indent  Skill: ${parentSkill['id']}@${parentSkill['version']} (${parentSkill['hint']})',
-    );
+  if (parent.containsKey('skill')) {
+    final parentSkill = parent['skill'] as Map<String, Object?>?;
+    if (parentSkill != null) {
+      buffer.writeln(
+        '$indent  Skill: ${parentSkill['id']}@${parentSkill['version']} (${parentSkill['hint']})',
+      );
+    } else {
+      buffer.writeln('$indent  Skill: none');
+    }
   }
   if (prereq != null) {
     buffer.writeln('$indent  Prerequisite: $prereq');

@@ -12,18 +12,6 @@ import 'workflow_loader.dart';
 import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
-const Map<String, String> setupAgentTargetRoots = {
-  'claude': '.claude/skills',
-  'omp': '.claude/skills',
-  'codex': '.agents/skills',
-  'agy': '.agents/skills',
-};
-
-String get setupAgentTargetList => setupAgentTargetRoots.keys.join(', ');
-String get setupAgentTargetPipe => setupAgentTargetRoots.keys.join('|');
-String get setupInstallHint =>
-    'Run "dandori setup --agent <$setupAgentTargetPipe>" to install workflow skills.';
-
 const String _receiptFileName = '.dandori-skills-receipt.json';
 const String _stageDirName = '.dandori-skills-stage';
 const String _journalFileName = '.dandori-skills-setup-journal.json';
@@ -368,9 +356,10 @@ Future<Result> runSetupCommand({
   final remainingPending = <String, Map<String, String>>{
     for (final entry in previousPendingRoots.entries)
       entry.key: Map<String, String>.from(entry.value),
-    for (final relRoot in rootsToPublish)
-      relRoot: Map<String, String>.from(plannedPins),
   };
+  for (final relRoot in rootsToPublish) {
+    remainingPending[relRoot] = {...?remainingPending[relRoot], ...plannedPins};
+  }
   _writeJournal(journalPath, remainingPending);
 
   final completedRoots = <String>[];
