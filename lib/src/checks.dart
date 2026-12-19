@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'codec.dart';
+import 'code_review.dart';
+import 'configuration.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'review.dart';
@@ -108,6 +110,30 @@ typedef SnapshotCheckFn = Diagnostic? Function(SnapshotCheckContext ctx);
 typedef TransitionPrepareFn = TransitionPrepareResult Function(
   TransitionPrepareContext ctx,
 );
+
+class TransitionAsyncPrepareContext {
+  const TransitionAsyncPrepareContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+    required this.actor,
+    required this.cliOptions,
+    required this.rawInput,
+    required this.comparison,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+  final ActorPair actor;
+  final Map<String, String> cliOptions;
+  final String? rawInput;
+  final ComparisonSource? comparison;
+}
+
+typedef TransitionAsyncPrepareFn = Future<TransitionPrepareResult> Function(
+  TransitionAsyncPrepareContext ctx,
+);
 typedef PromptAugmentFn = PromptAugmentResult Function(
   PromptAugmentContext ctx,
 );
@@ -197,6 +223,7 @@ class RegisteredCheck {
     this.replay,
     this.snapshot,
     this.prepare,
+    this.prepareAsync,
     this.augmentPrompt,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
@@ -206,6 +233,7 @@ class RegisteredCheck {
   final ReplayCheckFn? replay;
   final SnapshotCheckFn? snapshot;
   final TransitionPrepareFn? prepare;
+  final TransitionAsyncPrepareFn? prepareAsync;
   final PromptAugmentFn? augmentPrompt;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
@@ -769,6 +797,11 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     'reviewAdvice': RegisteredCheck(
       nonNegatable: true,
       augmentPrompt: augmentAcceptWithReviewAdvice,
+    ),
+    'codeReviewSubmit': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewSubmit,
+      prepareAsync: prepareCodeReviewSubmitAsync,
     ),
     'codeReviewRoundPassed': RegisteredCheck(snapshot: (_) => null),
     'codeReviewRoundFailed': RegisteredCheck(snapshot: (_) => null),

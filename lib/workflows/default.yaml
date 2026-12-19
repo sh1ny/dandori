@@ -732,9 +732,11 @@ transitions:
   - id: story-v2-submit-code
     command: submit-code
     actor: assignee
+    requiredFields: [report]
     guards:
       - {id: no-blocked-ancestor, name: noBlockedAncestor}
       - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-submit, name: codeReviewSubmit}
     edges:
       - {id: from-open, from: story-v2-open, to: story-review}
       - {id: from-fixing, from: story-v2-fixing, to: story-review}
@@ -742,6 +744,7 @@ transitions:
     command: withdraw-code
     actor: assignee
     suggest: false
+    requiredFields: [reason]
     edges:
       - {id: to-fixing, from: story-review, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-request-code
@@ -766,11 +769,13 @@ transitions:
     command: revise-code
     actor: assignee
     suggest: false
+    requiredFields: [reason]
     edges:
       - {id: to-fixing, from: story-v2-reviewed, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-reassign-code
     command: reassign-code
     actor: owner
+    requiredFields: [reason]
     edges:
       - {id: to-fixing, from: story-v2-handoff, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-authorize-code

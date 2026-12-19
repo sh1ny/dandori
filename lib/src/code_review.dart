@@ -1,0 +1,1133 @@
+/// Code review submission, tree comparison, raise rules, reviewer selection,
+/// and replay invariants for code-review-enabled workflows.
+library;
+
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import 'checks.dart';
+import 'codec.dart';
+import 'configuration.dart';
+import 'graph.dart';
+import 'integrity.dart';
+import 'json_strict.dart';
+import 'review.dart';
+import 'triage.dart';
+import 'types.dart';
+import 'workflow.dart';
+
+const String codeReviewStateKey = 'codeReview';
+
+final RegExp _commitShaPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
+final RegExp _pluginBindingPattern = RegExp(
+  r'\bname\s*:\s*[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+',
+);
+
+const Set<String> _submitInputKeys = {
+  'base',
+  'candidate',
+  'hits',
+  'supplement',
+  'choices',
+};
+
+const Set<String> _hitKeys = {'id', 'location', 'reason'};
+const Set<String> _choiceInputKeys = {'id', 'reason'};
+
+/// Returns true when [path] is excluded from code-review diff comparisons.
+bool isCodeReviewExcludedPath(String path) {
+  if (path.startsWith('.dandori/plans/')) return true;
+  if (path.startsWith('.dandori/.lock')) return true;
+  return false;
+}
+
+/// Replay state tracked per item across code-review events.
+class CodeReviewReplayState {
+  String? pinnedBase;
+  ActorPair? implementer;
+  final Set<ActorPair> excluded = <ActorPair>{};
+  int pinnedRank = 0;
+  final List<Fields> pinnedHits = <Fields>[];
+  final Map<String, String> pinnedSupplement = <String, String>{};
+  final List<Fields> pinnedReviewers = <Fields>[];
+  Fields? latestSubmission;
+  int? latestSubmitPosition;
+  int completedRounds = 0;
+  int currentRound = 0;
+  int batchRound = 0;
+  bool hasSubmitted = false;
+}
+
+CodeReviewReplayState _stateFor(Map<String, Object?> state) =>
+    state.putIfAbsent(codeReviewStateKey, CodeReviewReplayState.new)
+        as CodeReviewReplayState;
+
+CodeReviewReplayState? codeReviewStateOf(GraphSnapshot graph, String id) {
+  final replay = graph.replays[id];
+  if (replay == null) return null;
+  final raw = replay.state[codeReviewStateKey];
+  return raw is CodeReviewReplayState ? raw : null;
+}
+
+/// A single changed line entry in an exact file diff.
+typedef DiffLineEntry = ({String path, String side, int line, String text});
+
+/// Result of comparing two Git trees through a [ComparisonSource].
+class TreeComparisonResult {
+  const TreeComparisonResult({
+    required this.base,
+    required this.candidate,
+    required this.changedLines,
+    required this.diffLines,
+    required this.changedPaths,
+    required this.opaqueChanges,
+    required this.signals,
+    required this.triggeredIds,
+    required this.maxRuleRank,
+    required this.treeDigest,
+  });
+
+  final String base;
+  final String candidate;
+  final int changedLines;
+  final List<DiffLineEntry> diffLines;
+  final List<String> changedPaths;
+  final List<({String path, String kind})> opaqueChanges;
+  final List<Fields> signals;
+  final Set<String> triggeredIds;
+  final int maxRuleRank;
+  final String treeDigest;
+}
+
+/// Computes an exact line diff between [oldLines] and [newLines] using
+/// prefix/suffix trimming + Myers shortest edit script.
+List<({String side, int line, String text})> diffTextLines(
+  List<String> oldLines,
+  List<String> newLines,
+) {
+  var prefix = 0;
+  final minLen = oldLines.length < newLines.length
+      ? oldLines.length
+      : newLines.length;
+  while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+    prefix++;
+  }
+  var oldEnd = oldLines.length;
+  var newEnd = newLines.length;
+  while (oldEnd > prefix &&
+      newEnd > prefix &&
+      oldLines[oldEnd - 1] == newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+
+  final a = oldLines.sublist(prefix, oldEnd);
+  final b = newLines.sublist(prefix, newEnd);
+  final n = a.length;
+  final m = b.length;
+
+  if (n == 0 && m == 0) return const [];
+  if (n == 0) {
+    return [
+      for (var j = 0; j < m; j++)
+        (side: 'new', line: prefix + j + 1, text: b[j]),
+    ];
+  }
+  if (m == 0) {
+    return [
+      for (var i = 0; i < n; i++)
+        (side: 'old', line: prefix + i + 1, text: a[i]),
+    ];
+  }
+
+  // Myers O((n+m)*d) algorithm.
+  final max = n + m;
+  final offset = max;
+  final v = List<int>.filled(2 * max + 1, 0);
+  final trace = <List<int>>[];
+
+  var foundD = 0;
+  outer:
+  for (var d = 0; d <= max; d++) {
+    trace.add(List<int>.from(v));
+    for (var k = -d; k <= d; k += 2) {
+      int x;
+      if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])) {
+        x = v[offset + k + 1];
+      } else {
+        x = v[offset + k - 1] + 1;
+      }
+      var y = x - k;
+      while (x < n && y < m && a[x] == b[y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        foundD = d;
+        break outer;
+      }
+    }
+  }
+
+  final edits = <({String side, int line, String text})>[];
+  var x = n;
+  var y = m;
+  for (var d = foundD; d > 0; d--) {
+    final prevV = trace[d];
+    final k = x - y;
+    int prevK;
+    if (k == -d || (k != d && prevV[offset + k - 1] < prevV[offset + k + 1])) {
+      prevK = k + 1;
+    } else {
+      prevK = k - 1;
+    }
+    final prevX = prevV[offset + prevK];
+    final prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      x--;
+      y--;
+    }
+    if (x == prevX) {
+      edits.add((side: 'new', line: prefix + prevY + 1, text: b[prevY]));
+    } else {
+      edits.add((side: 'old', line: prefix + prevX + 1, text: a[prevX]));
+    }
+    x = prevX;
+    y = prevY;
+  }
+
+  return edits.reversed.toList(growable: false);
+}
+
+bool _isBinaryBytes(List<int> bytes) {
+  for (final b in bytes) {
+    if (b == 0) return true;
+  }
+  try {
+    utf8.decode(bytes, allowMalformed: false);
+    return false;
+  } on FormatException {
+    return true;
+  }
+}
+
+String? _opaqueModeKind(String? mode) {
+  if (mode == '120000') return 'link';
+  if (mode == '160000') return 'submodule';
+  return null;
+}
+
+/// Runs the read-only Git comparison outside any store lock and verifies that
+/// HEAD stayed at [candidate] before and after reading trees/blobs.
+Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
+  required ComparisonSource comparison,
+  required Workflow workflow,
+  required String id,
+  required String base,
+  required String candidate,
+  bool verifyHead = true,
+}) async {
+  Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
+    location: id,
+    field: 'report',
+    rule: rule,
+    reason: reason,
+    repair: repair,
+  );
+
+  try {
+    if (verifyHead) {
+      final headBefore = await comparison.head();
+      if (headBefore != candidate) {
+        return (
+          result: null,
+          error: fail(
+            'code_review.stale_checkout',
+            'Repository HEAD "$headBefore" does not match candidate "$candidate".',
+            'Check out commit "$candidate" before submitting.',
+          ),
+        );
+      }
+      final ancestor = await comparison.isAncestor(base, candidate);
+      if (!ancestor) {
+        return (
+          result: null,
+          error: fail(
+            'code_review.non_ancestor',
+            'Base commit "$base" is not an ancestor of candidate "$candidate".',
+            'Submit a candidate that descends from base "$base".',
+          ),
+        );
+      }
+    }
+
+    final rawBaseTree = await comparison.tree(base);
+    final rawCandTree = await comparison.tree(candidate);
+
+    final baseTree = <String, TreeEntry>{
+      for (final e in rawBaseTree.entries)
+        if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
+    };
+    final candTree = <String, TreeEntry>{
+      for (final e in rawCandTree.entries)
+        if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
+    };
+
+    final allPaths = <String>{...baseTree.keys, ...candTree.keys}.toList()
+      ..sort();
+
+    final changedPaths = <String>[];
+    final diffLines = <DiffLineEntry>[];
+    final addedLinesByPath = <String, List<String>>{};
+    final opaqueChanges = <({String path, String kind})>[];
+    final manifestEntries = <Map<String, Object?>>[];
+    var totalChangedLines = 0;
+
+    for (final path in allPaths) {
+      final oldEntry = baseTree[path];
+      final newEntry = candTree[path];
+      if (oldEntry != null &&
+          newEntry != null &&
+          oldEntry.mode == newEntry.mode &&
+          oldEntry.object == newEntry.object) {
+        continue;
+      }
+
+      changedPaths.add(path);
+      manifestEntries.add({
+        'path': path,
+        'oldMode': oldEntry?.mode,
+        'oldObject': oldEntry?.object,
+        'newMode': newEntry?.mode,
+        'newObject': newEntry?.object,
+      });
+
+      final opaqueMode =
+          _opaqueModeKind(newEntry?.mode) ?? _opaqueModeKind(oldEntry?.mode);
+      if (opaqueMode != null) {
+        opaqueChanges.add((path: path, kind: opaqueMode));
+        continue;
+      }
+
+      final oldBytes = oldEntry == null
+          ? const <int>[]
+          : await comparison.blob(oldEntry.object);
+      final newBytes = newEntry == null
+          ? const <int>[]
+          : await comparison.blob(newEntry.object);
+
+      if ((oldEntry != null && _isBinaryBytes(oldBytes)) ||
+          (newEntry != null && _isBinaryBytes(newBytes))) {
+        opaqueChanges.add((path: path, kind: 'binary'));
+        continue;
+      }
+
+      final oldLines = oldEntry == null
+          ? const <String>[]
+          : splitNormalizedLines(utf8.decode(oldBytes));
+      final newLines = newEntry == null
+          ? const <String>[]
+          : splitNormalizedLines(utf8.decode(newBytes));
+
+      final fileEdits = diffTextLines(oldLines, newLines);
+      totalChangedLines += fileEdits.length;
+      final added = <String>[];
+      for (final edit in fileEdits) {
+        diffLines.add((
+          path: path,
+          side: edit.side,
+          line: edit.line,
+          text: edit.text,
+        ));
+        if (edit.side == 'new') {
+          added.add(edit.text);
+        }
+      }
+      if (added.isNotEmpty) {
+        addedLinesByPath[path] = added;
+      }
+    }
+
+    if (verifyHead) {
+      final headAfter = await comparison.head();
+      if (headAfter != candidate) {
+        return (
+          result: null,
+          error: fail(
+            'code_review.head_moved',
+            'Repository HEAD moved from "$candidate" to "$headAfter" during comparison.',
+            'Keep HEAD stable and retry submit-code.',
+          ),
+        );
+      }
+    }
+
+    // Evaluate workflow raiseRules.
+    final signals = <Fields>[];
+    final triggeredIds = <String>{};
+    var maxRuleRank = workflow.levels.isEmpty ? 1 : workflow.levels.first.rank;
+    final highestLevel = workflow.levels.isEmpty ? null : workflow.levels.last;
+
+    int rankOfLevel(String levelId) =>
+        workflow.levelById(levelId)?.rank ?? maxRuleRank;
+
+    for (final rule in workflow.raiseRules) {
+      final ruleRank = rankOfLevel(rule.level);
+      switch (rule.kind) {
+        case 'changedLines':
+          if (totalChangedLines >= rule.threshold!) {
+            if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+            signals.add({
+              'rule': rule.id,
+              'kind': rule.kind,
+              'level': rule.level,
+              'lines': totalChangedLines,
+            });
+            if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+          }
+        case 'pathSegment':
+          final segSet = rule.segments.toSet();
+          for (final path in changedPaths) {
+            final parts = path.split('/');
+            if (parts.any(segSet.contains)) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': path,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+        case 'exactPath':
+          final pathSet = rule.paths.toSet();
+          for (final path in changedPaths) {
+            if (pathSet.contains(path)) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': path,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+        case 'addedText':
+          final literal = rule.literal!;
+          for (final entry in addedLinesByPath.entries) {
+            if (entry.value.any((line) => line.contains(literal))) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': entry.key,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+        case 'pluginBinding':
+          for (final entry in addedLinesByPath.entries) {
+            if (entry.value.any(_pluginBindingPattern.hasMatch)) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': entry.key,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+      }
+    }
+
+    for (final opaque in opaqueChanges) {
+      if (highestLevel != null && highestLevel.rank > maxRuleRank) {
+        maxRuleRank = highestLevel.rank;
+      }
+      signals.add({
+        'kind': opaque.kind,
+        'path': opaque.path,
+        if (highestLevel != null) 'level': highestLevel.id,
+      });
+    }
+
+    final treeDigest = sha256
+        .convert(utf8.encode(jsonEncode(manifestEntries)))
+        .toString();
+
+    return (
+      result: TreeComparisonResult(
+        base: base,
+        candidate: candidate,
+        changedLines: totalChangedLines,
+        diffLines: List<DiffLineEntry>.unmodifiable(diffLines),
+        changedPaths: List<String>.unmodifiable(changedPaths),
+        opaqueChanges: List<({String path, String kind})>.unmodifiable(
+          opaqueChanges,
+        ),
+        signals: List<Fields>.unmodifiable(signals),
+        triggeredIds: Set<String>.unmodifiable(triggeredIds),
+        maxRuleRank: maxRuleRank,
+        treeDigest: treeDigest,
+      ),
+      error: null,
+    );
+  } on FormatException catch (error) {
+    return (
+      result: null,
+      error: fail(
+        'code_review.git_error',
+        error.message,
+        'Ensure the base and candidate commits exist in the repository.',
+      ),
+    );
+  }
+}
+
+/// Computes the task floor rank, task finisher actors, and whether all completed
+/// child tasks already provide full-tier design blocks.
+({
+  int floorRank,
+  Set<ActorPair> finishers,
+  Set<String> missingFullBlocks,
+  DesignProfileSpec? profile,
+})
+_analyzeCompletedChildTasks(GraphSnapshot graph, String storyId) {
+  final workflow = graph.workflow;
+  var floorRank = workflow.levels.isEmpty ? 1 : workflow.levels.first.rank;
+  final finishers = <ActorPair>{};
+  DesignProfileSpec? profile;
+  var hasLightTask = false;
+  final presentFullBlocks = <String>{};
+
+  for (final childId in graph.childrenByParent[storyId] ?? const <String>[]) {
+    final stored = graph.byId[childId];
+    if (stored == null) continue;
+    final childKind = graph.kindOf(childId);
+    final childStatus = graph.statusOf(childId);
+    if (childStatus != childKind.doneStatus) continue;
+
+    // Record finisher actor from the latest event that moved the task to done.
+    final events = (stored.item.fields['history'] as List).cast<Fields>();
+    for (var i = events.length - 1; i >= 0; i--) {
+      final ev = events[i];
+      if (ev['to'] == childKind.doneStatus) {
+        final person = ev['person'];
+        final agent = ev['agent'];
+        if (person is String) {
+          finishers.add(ActorPair(person, agent is String ? agent : null));
+        }
+        break;
+      }
+    }
+
+    // Evaluate task triage + rating via evaluateItemTriage.
+    final eval = evaluateItemTriage(stored.item, graph.codec);
+    if (eval != null) {
+      if (eval.effectiveLevel.rank > floorRank) {
+        floorRank = eval.effectiveLevel.rank;
+      }
+      final p = workflow.designProfileById(childKind.designProfile!);
+      if (p != null) {
+        profile ??= p;
+        presentFullBlocks.addAll(eval.requiredBlocks);
+        if (eval.tier == p.lightTier) {
+          hasLightTask = true;
+        }
+      }
+    }
+  }
+
+  final missingFullBlocks = <String>{};
+  if (hasLightTask && profile != null) {
+    for (final b in profile.fullBlocks) {
+      if (!profile.lightBlocks.contains(b) && !presentFullBlocks.contains(b)) {
+        missingFullBlocks.add(b);
+      }
+    }
+  }
+
+  return (
+    floorRank: floorRank,
+    finishers: finishers,
+    missingFullBlocks: missingFullBlocks,
+    profile: profile,
+  );
+}
+
+StepSpec? _reviewStepForTransition(
+  KindSpec kindSpec,
+  TransitionSpec transition,
+) {
+  final destStatuses = <String>{
+    if (transition.to != null) transition.to!,
+    for (final e in transition.edges)
+      if (e.toStatus != null) e.toStatus!,
+  };
+  for (final st in destStatuses) {
+    final step = kindSpec.stepsByStatus[st];
+    if (step != null) return step;
+  }
+  return null;
+}
+
+/// Async prepare handler for `submit-code` (runs strictly outside the store lock).
+Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
+  TransitionAsyncPrepareContext ctx,
+) async {
+  TransitionPrepareResult fail(String rule, String reason, String repair) => (
+    eventFields: const {},
+    sectionEdits: const {},
+    extraResultData: const {},
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: 'report',
+        rule: rule,
+        reason: reason,
+        repair: repair,
+      ),
+    ],
+  );
+
+  final comparison = ctx.comparison;
+  if (comparison == null) {
+    return fail(
+      'code_review.no_comparison',
+      'No Git comparison source is configured for "${ctx.transition.action}".',
+      'Provide a ComparisonSource when loading the workflow.',
+    );
+  }
+
+  final raw = ctx.rawInput;
+  if (raw == null || raw.trim().isEmpty) {
+    return fail(
+      'code_review.missing_input',
+      '"${ctx.transition.action}" requires a JSON submission payload.',
+      'Supply --text-file with {"base", "candidate", ...}.',
+    );
+  }
+
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(raw);
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.invalid_json',
+      'Submission JSON is invalid: ${error.message}',
+      'Fix the JSON syntax and retry.',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    return fail(
+      'code_review.invalid_json',
+      'Submission payload must be a JSON object.',
+      'Pass a JSON object with "base" and "candidate".',
+    );
+  }
+  for (final key in decoded.keys) {
+    if (!_submitInputKeys.contains(key)) {
+      return fail(
+        'code_review.unknown_key',
+        'Submission payload contains unsupported key "$key".',
+        'Allowed keys are: ${_submitInputKeys.join(', ')}.',
+      );
+    }
+  }
+
+  final base = decoded['base'];
+  final candidate = decoded['candidate'];
+  if (base is! String || !_commitShaPattern.hasMatch(base)) {
+    return fail(
+      'code_review.invalid_base',
+      'Submission "base" must be a full Git commit SHA.',
+      'Pass a 40- or 64-character lowercase hex commit SHA for "base".',
+    );
+  }
+  if (candidate is! String || !_commitShaPattern.hasMatch(candidate)) {
+    return fail(
+      'code_review.invalid_candidate',
+      'Submission "candidate" must be a full Git commit SHA.',
+      'Pass a 40- or 64-character lowercase hex commit SHA for "candidate".',
+    );
+  }
+
+  final workflow = ctx.graph.workflow;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  final reviewStep = _reviewStepForTransition(kindSpec, ctx.transition);
+  if (reviewStep == null) {
+    return fail(
+      'code_review.missing_step',
+      'Could not resolve destination review step for "${ctx.transition.action}".',
+      'Check the workflow transition definition.',
+    );
+  }
+
+  final prev = codeReviewStateOf(ctx.graph, ctx.id);
+
+  // Enforce pinned base and active implementer on resubmission.
+  if (prev != null && prev.hasSubmitted) {
+    if (prev.pinnedBase != null && base != prev.pinnedBase) {
+      return fail(
+        'code_review.base_changed',
+        'Resubmission base "$base" does not match pinned base "${prev.pinnedBase}".',
+        'Submit against the pinned base commit "${prev.pinnedBase}".',
+      );
+    }
+    if (prev.implementer != null && ctx.actor != prev.implementer) {
+      return fail(
+        'code_review.wrong_implementer',
+        'Only the active implementer "${prev.implementer!.person}"'
+            '${prev.implementer!.agent != null ? ' (${prev.implementer!.agent})' : ''} may resubmit.',
+        'Resubmit as the pinned implementer or reassign via the release step.',
+      );
+    }
+  }
+
+  // Validate submitter hits.
+  final triggerById = <String, TriageTriggerSpec>{
+    for (final t in workflow.triageTriggers) t.id: t,
+  };
+  final inputHits = <Fields>[];
+  final rawHits = decoded['hits'];
+  if (rawHits != null) {
+    if (rawHits is! List) {
+      return fail(
+        'code_review.invalid_hits',
+        'Submission "hits" must be a list of objects.',
+        'Pass a list of {"id", "location", "reason"} entries.',
+      );
+    }
+    for (final item in rawHits) {
+      if (item is! Map<String, Object?>) {
+        return fail(
+          'code_review.invalid_hits',
+          'Each entry in "hits" must be an object.',
+          'Pass {"id", "location", "reason"} for each hit.',
+        );
+      }
+      for (final k in item.keys) {
+        if (!_hitKeys.contains(k)) {
+          return fail(
+            'code_review.invalid_hits',
+            'Unknown key "$k" in hit entry.',
+            'Allowed hit keys are: id, location, reason.',
+          );
+        }
+      }
+      final hid = item['id'];
+      final loc = item['location'];
+      final reason = item['reason'];
+      if (hid is! String || !triggerById.containsKey(hid)) {
+        return fail(
+          'code_review.invalid_hits',
+          'Hit id "$hid" is not a declared triageTrigger.',
+          'Use a declared triage trigger ID.',
+        );
+      }
+      if (loc is! String || loc.trim().isEmpty) {
+        return fail(
+          'code_review.invalid_hits',
+          'Hit "$hid" requires a nonblank "location".',
+          'Provide a file:line location for the hit.',
+        );
+      }
+      if (reason is! String || reason.trim().isEmpty) {
+        return fail(
+          'code_review.invalid_hits',
+          'Hit "$hid" requires a nonblank "reason".',
+          'Explain why trigger "$hid" applies.',
+        );
+      }
+      inputHits.add({'id': hid, 'location': loc, 'reason': reason});
+    }
+  }
+
+  // Validate supplement map.
+  final inputSupplement = <String, String>{};
+  final rawSupplement = decoded['supplement'];
+  if (rawSupplement != null) {
+    if (rawSupplement is! Map<String, Object?>) {
+      return fail(
+        'code_review.invalid_supplement',
+        'Submission "supplement" must be an object mapping block keys to text.',
+        'Pass {"block": "detail"} for each supplemental design block.',
+      );
+    }
+    for (final entry in rawSupplement.entries) {
+      if (!designKeyPattern.hasMatch(entry.key)) {
+        return fail(
+          'code_review.invalid_supplement',
+          'Invalid supplement block key "${entry.key}".',
+          'Use valid design block keys.',
+        );
+      }
+      if (entry.value is! String || (entry.value as String).trim().isEmpty) {
+        return fail(
+          'code_review.invalid_supplement',
+          'Supplement block "${entry.key}" must be a nonblank string.',
+          'Provide nonblank design detail for "${entry.key}".',
+        );
+      }
+      inputSupplement[entry.key] = entry.value as String;
+    }
+  }
+
+  // Validate choices list.
+  final attachedForStep = workflow.reviewersForStep(reviewStep.id);
+  final attachedById = <String, ReviewerSpec>{
+    for (final r in attachedForStep) r.id: r,
+  };
+  final inputChoices = <({String id, String reason})>[];
+  final rawChoices = decoded['choices'];
+  if (rawChoices != null) {
+    if (rawChoices is! List) {
+      return fail(
+        'code_review.invalid_choices',
+        'Submission "choices" must be a list of {"id", "reason"} objects.',
+        'Pass a list of reviewer choices.',
+      );
+    }
+    final seenChoiceIds = <String>{};
+    for (final item in rawChoices) {
+      if (item is! Map<String, Object?>) {
+        return fail(
+          'code_review.invalid_choices',
+          'Each choice must be an object.',
+          'Pass {"id", "reason"} for each choice.',
+        );
+      }
+      for (final k in item.keys) {
+        if (!_choiceInputKeys.contains(k)) {
+          return fail(
+            'code_review.invalid_choices',
+            'Unknown key "$k" in choice entry.',
+            'Allowed choice keys are: id, reason.',
+          );
+        }
+      }
+      final cid = item['id'];
+      final reason = item['reason'];
+      if (cid is! String || !attachedById.containsKey(cid)) {
+        return fail(
+          'code_review.invalid_choices',
+          'Choice "$cid" is not a reviewer attached to step "${reviewStep.id}".',
+          'Choose from: ${attachedById.keys.join(', ')}.',
+        );
+      }
+      if (!seenChoiceIds.add(cid)) {
+        return fail(
+          'code_review.invalid_choices',
+          'Duplicate choice for reviewer "$cid".',
+          'List each chosen reviewer at most once.',
+        );
+      }
+      if (reason is! String || reason.trim().isEmpty) {
+        return fail(
+          'code_review.invalid_choices',
+          'Choice "$cid" requires a nonblank "reason".',
+          'Provide a nonblank reason for selecting "$cid".',
+        );
+      }
+      inputChoices.add((id: cid, reason: reason));
+    }
+    final selectionMode = reviewStep.selection ?? 'default';
+    if (selectionMode != 'auto' && inputChoices.isNotEmpty) {
+      return fail(
+        'code_review.choices_disallowed',
+        'Step "${reviewStep.id}" selection mode "$selectionMode" does not accept submitter choices.',
+        'Remove "choices" from the submission payload.',
+      );
+    }
+  }
+
+  // Run read-only Git comparison outside the store lock.
+  final cmp = await compareCodeTrees(
+    comparison: comparison,
+    workflow: workflow,
+    id: ctx.id,
+    base: base,
+    candidate: candidate,
+  );
+  if (cmp.error != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: [cmp.error!],
+    );
+  }
+  final diffResult = cmp.result!;
+
+  // Compute rank from completed child tasks, submitter hits, diff signals, and prior pinned rank.
+  final taskAnalysis = _analyzeCompletedChildTasks(ctx.graph, ctx.id);
+  var effectiveRank = taskAnalysis.floorRank;
+  if (diffResult.maxRuleRank > effectiveRank) {
+    effectiveRank = diffResult.maxRuleRank;
+  }
+
+  final mergedHits = <Fields>[
+    if (prev != null) ...prev.pinnedHits,
+    ...inputHits,
+  ];
+  final allTriggerIds = <String>{...diffResult.triggeredIds};
+  for (final hit in mergedHits) {
+    final hid = hit['id'] as String;
+    allTriggerIds.add(hid);
+    final trig = triggerById[hid];
+    if (trig != null) {
+      final r = workflow.levelById(trig.minimumLevel)?.rank;
+      if (r != null && r > effectiveRank) effectiveRank = r;
+    }
+  }
+  if (prev != null && prev.pinnedRank > effectiveRank) {
+    effectiveRank = prev.pinnedRank;
+  }
+
+  // Merge supplement blocks and check if triggered light scope requires missing full blocks.
+  final mergedSupplement = <String, String>{
+    if (prev != null) ...prev.pinnedSupplement,
+    ...inputSupplement,
+  };
+  if (allTriggerIds.isNotEmpty && taskAnalysis.missingFullBlocks.isNotEmpty) {
+    final stillMissing = [
+      for (final b in taskAnalysis.missingFullBlocks)
+        if (!mergedSupplement.containsKey(b)) b,
+    ];
+    if (stillMissing.isNotEmpty) {
+      return fail(
+        'code_review.supplement_required',
+        'Triggered scope requires supplemental design blocks: ${stillMissing.join(', ')}.',
+        'Include "supplement" with nonblank entries for: ${stillMissing.join(', ')}.',
+      );
+    }
+  }
+
+  // Select reviewers in workflow declaration order, preserving any previously
+  // pinned reviewers monotonically across resubmissions.
+  final selectedById = <String, Fields>{};
+  final selectedOrder = <String>[];
+
+  void addReviewer(String reviewerId, String reason, {Fields? pinnedSkill}) {
+    if (selectedById.containsKey(reviewerId)) return;
+    final Fields skillInfo;
+    if (pinnedSkill != null) {
+      skillInfo = pinnedSkill;
+    } else {
+      final spec = attachedById[reviewerId]!;
+      final skill = workflow.skillById(spec.skill)!;
+      skillInfo = {
+        'id': skill.id,
+        'version': skill.version,
+        'sha256': skill.sha256,
+      };
+    }
+    selectedOrder.add(reviewerId);
+    selectedById[reviewerId] = {
+      'id': reviewerId,
+      'reason': reason,
+      'skill': skillInfo,
+    };
+  }
+
+  if (prev != null && prev.pinnedReviewers.isNotEmpty) {
+    for (final pr in prev.pinnedReviewers) {
+      addReviewer(
+        pr['id'] as String,
+        pr['reason'] as String,
+        pinnedSkill: Map<String, Object?>.from(pr['skill'] as Fields),
+      );
+    }
+  }
+
+  for (final r in attachedForStep) {
+    final att = r.attachmentForStep(reviewStep.id)!;
+    if (att.when == 'always') {
+      addReviewer(r.id, 'always');
+    } else if (att.when == 'minimum' && effectiveRank >= att.rank!) {
+      addReviewer(r.id, 'rank');
+    }
+  }
+
+  final selectionMode = reviewStep.selection ?? 'default';
+  if (selectionMode == 'explicit') {
+    for (final cid in reviewStep.choices) {
+      addReviewer(cid, 'explicit');
+    }
+  } else if (selectionMode == 'auto') {
+    for (final c in inputChoices) {
+      addReviewer(c.id, c.reason);
+    }
+  }
+
+  final roster = [for (final rid in selectedOrder) selectedById[rid]!];
+
+  // Excluded actors: submitter + all completed task finishers + any prior excluded.
+  final excludedSet = <ActorPair>{
+    ctx.actor,
+    ...taskAnalysis.finishers,
+    if (prev != null) ...prev.excluded,
+  };
+  final excludedList =
+      excludedSet
+          .map(
+            (a) => <String, Object?>{
+              'person': a.person,
+              if (a.agent != null) 'agent': a.agent,
+            },
+          )
+          .toList()
+        ..sort((a, b) {
+          final p = (a['person'] as String).compareTo(b['person'] as String);
+          if (p != 0) return p;
+          return ((a['agent'] as String?) ?? '').compareTo(
+            (b['agent'] as String?) ?? '',
+          );
+        });
+
+  final nextRound = (prev == null || !prev.hasSubmitted)
+      ? 1
+      : prev.completedRounds + 1;
+  final nextBatchRound = (prev == null || !prev.hasSubmitted)
+      ? 1
+      : (prev.batchRound == 0 ? 1 : prev.batchRound);
+
+  final report = <String, Object?>{
+    'base': base,
+    'candidate': candidate,
+    'treeDigest': diffResult.treeDigest,
+    'changedLines': diffResult.changedLines,
+    'rank': effectiveRank,
+    'round': nextRound,
+    'batchRound': nextBatchRound,
+    'implementer': <String, Object?>{
+      'person': ctx.actor.person,
+      if (ctx.actor.agent != null) 'agent': ctx.actor.agent,
+    },
+    'excluded': excludedList,
+    'reviewers': roster,
+    if (mergedHits.isNotEmpty) 'hits': mergedHits,
+    if (mergedSupplement.isNotEmpty) 'supplement': mergedSupplement,
+    if (diffResult.signals.isNotEmpty) 'signals': diffResult.signals,
+  };
+
+  return (
+    eventFields: <String, Object?>{'report': report},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{'submission': report},
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Replay invariant for `submit-code` events.
+Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
+  final report = ctx.event['report'];
+  if (report is! Map<String, Object?>) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.missing_report',
+      reason: 'submit-code event is missing its structured "report".',
+      repair: 'Restore the protected submit-code event.',
+    );
+  }
+
+  final base = report['base'];
+  final candidate = report['candidate'];
+  final rank = report['rank'];
+  final round = report['round'];
+  final batchRound = report['batchRound'];
+  final reviewers = report['reviewers'];
+  if (base is! String ||
+      candidate is! String ||
+      rank is! int ||
+      round is! int ||
+      batchRound is! int ||
+      reviewers is! List ||
+      reviewers.isEmpty) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.invalid_report',
+      reason: 'submit-code report is missing required fields.',
+      repair: 'Restore the protected submit-code report.',
+    );
+  }
+
+  final st = _stateFor(ctx.state);
+  if (st.hasSubmitted) {
+    if (st.pinnedBase != null && base != st.pinnedBase) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report.base',
+        rule: 'code_review.base_changed',
+        reason:
+            'submit-code base "$base" differs from pinned "${st.pinnedBase}".',
+        repair: 'Restore the pinned base commit.',
+      );
+    }
+    if (rank < st.pinnedRank) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report.rank',
+        rule: 'code_review.rank_lowered',
+        reason: 'submit-code rank $rank lowered pinned rank ${st.pinnedRank}.',
+        repair: 'Restore monotonic review rank.',
+      );
+    }
+  } else {
+    st.pinnedBase = base;
+    st.hasSubmitted = true;
+  }
+
+  st.implementer = ctx.actor;
+  st.pinnedRank = rank;
+  st.currentRound = round;
+  st.batchRound = batchRound;
+  st.latestSubmission = report;
+  st.latestSubmitPosition = ctx.position;
+
+  final excluded = report['excluded'];
+  if (excluded is List) {
+    for (final entry in excluded) {
+      if (entry is Map<String, Object?> && entry['person'] is String) {
+        st.excluded.add(
+          ActorPair(
+            entry['person'] as String,
+            entry['agent'] is String ? entry['agent'] as String : null,
+          ),
+        );
+      }
+    }
+  }
+
+  final hits = report['hits'];
+  if (hits is List) {
+    st.pinnedHits
+      ..clear()
+      ..addAll(hits.whereType<Fields>());
+  }
+
+  final supplement = report['supplement'];
+  if (supplement is Map<String, Object?>) {
+    for (final e in supplement.entries) {
+      if (e.value is String) st.pinnedSupplement[e.key] = e.value as String;
+    }
+  }
+
+  st.pinnedReviewers
+    ..clear()
+    ..addAll(reviewers.whereType<Fields>());
+
+  return null;
+}

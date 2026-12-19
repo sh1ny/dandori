@@ -6,7 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'approval.dart';
 import 'checks.dart';
 import 'codec.dart';
-import 'configuration.dart' show WorkflowSource;
+import 'configuration.dart' show ComparisonSource, WorkflowSource;
 import 'discovery.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
@@ -300,6 +300,7 @@ class DandoriEngine {
   DandoriEngine({
     required this.codec,
     CheckRegistry? registry,
+    this.comparison,
     this.initialSourceDigests,
     this.rereadSources,
     this.warnings = const [],
@@ -307,6 +308,7 @@ class DandoriEngine {
 
   final DocumentCodec codec;
   final CheckRegistry registry;
+  final ComparisonSource? comparison;
   final List<({String name, String digest})>? initialSourceDigests;
   final Future<List<WorkflowSource>> Function()? rereadSources;
   final List<Fields> warnings;
@@ -2784,6 +2786,9 @@ class DandoriEngine {
         currentStatus,
         replay.statusBeforeLatestBlock,
       );
+      final hasAsyncPrepare = transition.checks.any(
+        (name) => registry.lookup(name).prepareAsync != null,
+      );
 
       Fields? approvalSubject;
       if (approvalBinding != null) {
@@ -2813,6 +2818,7 @@ class DandoriEngine {
       }
 
       if (hasAsyncHandlers ||
+          hasAsyncPrepare ||
           needsInteractivePrompt ||
           approvalBinding != null) {
         String? promptText;
@@ -2849,6 +2855,8 @@ class DandoriEngine {
             needsInteractivePrompt: needsInteractivePrompt,
             promptText: promptText,
             hasAsyncHandlers: hasAsyncHandlers,
+            hasAsyncPrepare: hasAsyncPrepare,
+            rawInput: checkError.rawInput,
             approvalBinding: approvalBinding,
             approvalRef: requestedRef,
             approvalSubject: approvalSubject,
@@ -2983,6 +2991,95 @@ class DandoriEngine {
     final sectionEdits = Map<String, String>.from(staged.sectionEdits);
     final extraResultData = Map<String, Object?>.from(staged.extraResultData);
     final inputEvidence = _collectCliInputEvidence(transition, args.options);
+
+    if (staged.hasAsyncPrepare) {
+      final allowedStructuredFields = <String>{
+        for (final fieldName in transition.requiredFields)
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.structuredJson)
+            fieldName,
+      };
+      for (final checkName in transition.checks) {
+        final registered = registry.lookup(checkName);
+        if (registered.prepareAsync == null) continue;
+        final prepared = await registered.prepareAsync!(
+          TransitionAsyncPrepareContext(
+            graph: staged.graph,
+            id: id,
+            transition: transition,
+            actor: actor,
+            cliOptions: args.options,
+            rawInput: staged.rawInput,
+            comparison: comparison,
+          ),
+        );
+        if (prepared.diagnostics.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: prepared.diagnostics,
+          );
+        }
+        for (final entry in prepared.eventFields.entries) {
+          final key = entry.key;
+          if (_engineEventBaseKeys.contains(key) ||
+              !allowedStructuredFields.contains(key) ||
+              eventFields.containsKey(key)) {
+            return _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: key,
+                  rule: 'workflow.prepare_event_field',
+                  reason:
+                      'Check "$checkName" cannot write event field "$key" on "${transition.action}".',
+                  repair: 'Allow prepare checks to populate only the transition\'s declared structuredJson evidence field.',
+                ),
+              ],
+            );
+          }
+          eventFields[key] = entry.value;
+        }
+        for (final entry in prepared.sectionEdits.entries) {
+          final sectionName = entry.key;
+          if (!transition.writesSections.contains(sectionName) ||
+              kindSpec.lockedSections.contains(sectionName) ||
+              kindSpec.sectionByName(sectionName) == null) {
+            return _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: sectionName,
+                  rule: 'workflow.prepare_section_edit',
+                  reason:
+                      'Check "$checkName" cannot edit section "$sectionName" on "${transition.action}".',
+                  repair: 'Declare unlocked writable sections in transition.writesSections.',
+                ),
+              ],
+            );
+          }
+          sectionEdits[sectionName] = entry.value;
+        }
+        final mergeError = _mergeExtraResultData(
+          target: extraResultData,
+          incoming: prepared.extraResultData,
+          id: id,
+          checkName: checkName,
+          action: transition.action,
+        );
+        if (mergeError != null) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [mergeError],
+          );
+        }
+      }
+    }
 
     String? selectedTargetStatus;
     if (transition.edges.isNotEmpty) {
@@ -3265,6 +3362,7 @@ class DandoriEngine {
       }
       final existingRecords = snapshot.list().toList();
       if ((staged.hasAsyncHandlers ||
+              staged.hasAsyncPrepare ||
               staged.needsInteractivePrompt ||
               approvalBinding != null) &&
           !_snapshotsEqual(
@@ -3330,7 +3428,7 @@ class DandoriEngine {
       var finalExtraResultData = extraResultData;
       final freshKindSpec = graph.kindOf(id);
       final freshTransition = freshKindSpec.transitions[action]!;
-      if (!staged.hasAsyncHandlers) {
+      if (!staged.hasAsyncHandlers && !staged.hasAsyncPrepare) {
         final recheckError = await _checkTransitionSyncPreconditions(
           graph: graph,
           id: id,
@@ -3511,6 +3609,7 @@ class DandoriEngine {
       Map<String, Object?> eventFields,
       Map<String, String> sectionEdits,
       Map<String, Object?> extraResultData,
+      String? rawInput,
     })
   >
   _checkTransitionSyncPreconditions({
@@ -3529,12 +3628,14 @@ class DandoriEngine {
       Map<String, Object?> eventFields,
       Map<String, String> sectionEdits,
       Map<String, Object?> extraResultData,
+      String? rawInput,
     })
     fail(int code, List<Diagnostic> diagnostics) => (
       error: (code: code, diagnostics: diagnostics),
       eventFields: const {},
       sectionEdits: const {},
       extraResultData: const {},
+      rawInput: null,
     );
 
     final stored = graph.byId[id]!;
@@ -3735,6 +3836,7 @@ class DandoriEngine {
       eventFields: eventFields,
       sectionEdits: sectionEdits,
       extraResultData: extraResultData,
+      rawInput: rawInput,
     );
   }
 

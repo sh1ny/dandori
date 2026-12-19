@@ -214,6 +214,7 @@ Future<int> runCli(
       );
       configured = await loadWorkflow(
         project: projectSource,
+        comparison: rootPath != null ? gitComparison(rootPath) : null,
         resources: diskSkillResources,
         patches: patchSources,
         plugins: pluginGrants,

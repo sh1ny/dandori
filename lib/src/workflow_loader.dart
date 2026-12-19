@@ -440,12 +440,14 @@ class ConfiguredWorkflowRunner implements ConfiguredWorkflow {
   ConfiguredWorkflowRunner({
     required this.codec,
     required this.registry,
+    this.comparison,
     this.initialSourceDigests,
     this.rereadSources,
     this.warnings = const [],
   }) : engine = DandoriEngine(
          codec: codec,
          registry: registry,
+         comparison: comparison,
          initialSourceDigests: initialSourceDigests,
          rereadSources: rereadSources,
          warnings: warnings,
@@ -454,6 +456,7 @@ class ConfiguredWorkflowRunner implements ConfiguredWorkflow {
   @override
   final DocumentCodec codec;
   final CheckRegistry registry;
+  final ComparisonSource? comparison;
   final DandoriEngine engine;
   final List<({String name, String digest})>? initialSourceDigests;
   final Future<List<WorkflowSource>> Function()? rereadSources;

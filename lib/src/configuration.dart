@@ -86,9 +86,6 @@ Future<ConfiguredWorkflow> loadWorkflow({
   Future<List<WorkflowSource>> Function()? rereadSources,
   String? projectRoot,
 }) async {
-  if (comparison != null) {
-    throw UnimplementedError();
-  }
   final copiedResources = <String, WorkflowSource>{};
   for (final res in resources) {
     final copy = copyWorkflowSource(res);
@@ -211,6 +208,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
   return ConfiguredWorkflowRunner(
     codec: codec,
     registry: compiled.registry,
+    comparison: comparison,
     initialSourceDigests: initialDigests,
     rereadSources: rereadSources,
     warnings: List<Fields>.unmodifiable(warnings),
