@@ -3,7 +3,7 @@ format: 2
 id: "p-300f69905e03abb1b3a1723dcb95bbdf"
 kind: "plan"
 status: "review"
-summary: "Require code review and CI evidence before a story closes. Select reviewers by task ratings and code changes, record approval channels, and exercise a custom workflow in native CI."
+summary: "Use design triage and code changes to choose reviewer skills. Ship and install workflow skills, require review and CI evidence before story closure, record approval channels and exercise a custom workflow in native CI."
 owner: "sh1ny"
 parent: null
 depends: []
@@ -11,7 +11,15 @@ design: []
 history:
   - {"action":"create","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T11:54:07Z"}
   - {"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T11:54:12Z"}
-seal: {"metadata":"e94e7443d2e557a996638e178b778f04d1a5d07dd40339e032ecc0c14dd76230","structure":"8bccb59bd594702f668262b7f5e818047631627eeac83fabf3e645ec544ce452","Why":"e84245697026263e09f9723f1b622cc7de2d8765eb64cd7d942244ac6dab4107","What":"caf92f55a915e9387b56e88caced7a54c5bbedda8f9c459b2cf98b2cbc9309b2","Risk":"e4edb60b2efc0c7f397d40c9770d8aa33608ecaf17bb1f177fe518df08a765c1","Plan":"564a1d9ff565c20e9f3db85e840a75f456e22ac1bb42752c95b59b84dfecdf15","Design":"45d0f7677c94b16392f791aca62bf6016d680df39bbafaaee95bdeae27c0922a","Acceptance":"d119314fe36cfa8a215eef9239a9de69f01a8695c8e60edf4f7cc389fe16ba1a","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+  - {"action":"withdraw","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:00:54Z"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:02:57Z","section":"Why"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:02:58Z","section":"What"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:03:02Z","section":"Risk"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:03:04Z","section":"Design"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:03:06Z","section":"Acceptance"}
+  - {"action":"edit","to":"draft","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:03:07Z","section":"summary"}
+  - {"action":"submit","to":"review","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:03:09Z"}
+seal: {"metadata":"f5ffe9f6aeb67ea7e8d43a3add7015231ad4579aba94f63de86259861379e39a","structure":"f53738faed48abd2f966e9430ac657ae267e6583c0af193011b4815257f8ec98","Why":"d2f894b0afbfab70623d656d988c5bd243616cbefc020f114226e7a87e1744d7","What":"ba88b15bf4f36792deec4f1b4f16055f535b0d81e54ac5f974b52ebb2c8ba8b6","Risk":"88311b176ac3821e0e30bb4e8c0d60f39f271dd9dde577df0a8dfecf0d95f1bd","Plan":"564a1d9ff565c20e9f3db85e840a75f456e22ac1bb42752c95b59b84dfecdf15","Design":"2cf5dff889a1b7b587f81e55d8f030c859a18c66a11ccf4aa23a533b2d62e811","Acceptance":"a20151645e7e6e2c3e713772b9e3ce55ba9c65d74aad5e677d6880f8fdd6f58e","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Code review in the default workflow, with optional reviewers
 
@@ -19,22 +27,24 @@ seal: {"metadata":"e94e7443d2e557a996638e178b778f04d1a5d07dd40339e032ecc0c14dd76
 
 During the workflow build, an implementer finished stories and their epic before review, while CI was red. The record said tests passed. The review rounds and the rule about changing implementers after three rounds lived in a coordinator's messages. A new coordinator could not tell which code had passed, who had checked it or whether the next round needed a different implementer.
 
-A small fix needs a correctness check. A change to how the CLI calls a plugin deserves more eyes, even if the planner expected a small fix. Give the person closing the story a record of both decisions.
+A small fix needs a correctness check. A change to how the CLI calls a plugin deserves a design that explains the process boundary and a reviewer who checks it. Make the same risk decision drive both. When a host hands the work to another agent, the new agent should be able to find the right instructions without the coordinator pasting them into a message.
 
 ## What
 
-Make code review a step between the last task and story completion in the shipped YAML. Require a passing review and evidence of a successful CI run for the reviewed code. Keep the story live while either is missing. Let teams change the reviewers, their instructions, the round limit and the way out of a failed round by patching the workflow.
+Make code review a step between the last task and story completion in the shipped YAML. Require a passing review and evidence of a successful CI run for the reviewed code. Keep the story live while either is missing. Let teams change the reviewers, their skills, the round limit and the way out of a failed round by patching the workflow.
+
+Have the planner check the code for the same six triggers at proposal and breakdown. A hit requires a fuller design and raises the minimum review coverage. Let the submitted diff raise that minimum, never lower it. Ship versioned skills beside the workflow, install them for Claude, Codex, OMP and agy, and name the skill to load at each handoff. Each reviewer gets its own skill.
 
 Let a workflow choose how the owner can approve a transition. Keep the typed terminal prompt. Let an explicitly trusted plugin report an owner's answer from another channel without pretending someone typed it at a terminal.
 
 Run a different workflow through the native CLI on every CI platform. Give each pull request run a chance to finish.
 
-No model calls, agent scheduling, automatic fixes, breakdown review, parallel task selection, persistent plugins, tracker integration or store other than Markdown. A task directly under a plan or epic stays a lightweight path without a story gate. This is not a branch protection rule.
+No model calls, agent scheduling, automatic fixes, breakdown review, parallel task selection, persistent plugins, tracker integration or store other than Markdown. A task directly under a plan or epic still needs triage but has no story gate. This is not a branch protection rule. Requirement scenarios with a CLI-checked test map, assumptions and person-only tasks belong to the next plan.
 
 ## Risk
 
 Users: Local maintainers, planners, implementers, reviewers and hosts coordinating one story at a time in a Git checkout. Teams choose their workflow, approval sources and trusted binaries.
-Threats: Stop accidental self-review, skipped checks, stale reports, wrong-run evidence and approval of the wrong revision. Trust the chosen policy, local Git, supplied base, reviewer and CI attestations and granted providers. A terminal answer does not prove a human typed it. A provider reports what it observed, not proof of identity. An agent deliberately posing as the owner, a lying host or a rewritten store is outside this guarantee.
+Threats: Stop accidental self-review, skipped checks, stale reports, wrong-run evidence, approval of the wrong revision and overwriting local skills. Trust the chosen policy and skill authors, local Git, supplied base, reviewer and CI attestations and granted providers. Pins detect drift, not harmful instructions. A terminal answer does not prove a human typed it. A provider reports what it observed, not proof of identity. An agent deliberately posing as the owner, a lying host or a rewritten store is outside this guarantee.
 Scale: Hundreds of records, a handful of reviewers, usually one to three rounds and changes of hundreds to a few thousand lines. Keep source in Git, not a copy per reviewer in Markdown. Require the relevant commits locally for live review, not for history checks.
 Good enough: A fresh process can explain who must act, which code was checked and why a story cannot close. Invalid or stale input changes nothing. A run link and a success declaration are auditable evidence, not an independent query of the CI service. No promise that a heuristic finds every risky change or that a reviewer found every defect.
 
@@ -46,44 +56,75 @@ Start with the native counterexample and the CI scheduling change so the rest of
 
 ## Design
 
+### [triage] Why this proposal needs the full design
+
+All six apply here. The installer and Git reader add components. Skill receipts and review events persist state. A process can finish against a stale snapshot. YAML, Markdown and provider requests cross boundaries. Diff and history size grow with the work. Approval and installation affect trust. Today `lib/src/engine.dart:2302-3046` stages transitions around external calls, `lib/src/plugin_transport.dart:231-303` resolves grants, `lib/src/graph_eval.dart:85-125` counts historical crossings and `tool/install_dev_skills.dart:26-104` publishes development skills. The design below separates the new workflow resources from those local copies. This proposal stays on the current format 2.
+
 ### [workflow] Keep policy in the selected workflow
 
 Extend schema 1 with optional, closed declarations. Update the runtime defaults where needed, strict loader, immutable public model, patch selectors, registry contracts, help and bundled YAML together. Use the same compiled definition in the library and native CLI. A workflow with no reviews or approvals needs no new fields, commands, Git access or providers. Preserve the existing plan review packet, finding rules and plan return budget.
 
-Create default stories and tasks at record format 2. Keep the format 1 definitions, paths, event shapes and completion rules through closure, including old live stories. No version switch on create. Plans keep formats 1 and 2, epics keep format 1. New tasks under old parents still need ratings. Do not invent evidence, upgrade files on read or infer that an old story passed code review. Show the legacy completion rule in guidance. Upgrade all writers before creating new formats.
+Create default plans at record format 3, stories and tasks at 2. Keep plan formats 1 and 2, work format 1 and their existing paths, event shapes and completion rules through closure, including old live stories. Epics stay at 1. No version switch on create. New tasks under old parents still need triage. Do not invent evidence, upgrade files on read or infer that an old story passed code review. Show the legacy completion rule in guidance. Upgrade all writers before creating new formats.
 
 Use named read, preparation, gate and replay handlers. Bind the rating fields, advice section, evidence, step and transition references by ID. The engine supplies the snapshot, typed inputs and actor, selects one edge and commits one item. It does not branch on story, reviewer names, command strings, status spellings, CI hosts or agent brands. Extend read bindings to declare arguments such as reviewer ID. Parse structured file or stdin input once and share the validated facts with edge selection and preparation. Do not make a trigger choose the edge after selection.
 
 Reject unknown keys, duplicate IDs, wrong types, broken references, incompatible formats or handler roles, unbounded cycles and conflicting writers before a write, even in an empty store. Apply existing ordered append, remove and scalar set operations by ID, checking references after composition. Mark new ID lists as patchable. Give located errors. Keep mandatory evidence, actor checks and approval outside negatable predicates and ordinary action outputs.
 
-### [levels] Set a floor at breakdown
+### [levels] Use one triage for design depth and review risk
 
-Require two immutable, sealed string fields on each new default task. For example, the values passed to repeated `--field` options are `complexity="simple"` and `risk="low"`, including the JSON string quotes. Validate the allowed values on create and decode, not just that they are strings. Show both in task context and handoffs.
+Declare an ordered list of levels, a fixed checklist of trigger IDs with level references and a design profile in YAML. The shipped levels are low (1), medium (2) and high (3). The planner inspects the affected code, callers and data before answering every row for the plan, then repeats the check for each task's own scope. An uncertain answer counts as a hit. Do not infer safety from a short diff.
 
-| Rank | Complexity | Risk | Meaning for the planner |
-| --- | --- | --- | --- |
-| 1 | simple | low | A local change with an easy recovery. |
-| 2 | involved | medium | Several paths interact or a mistake disrupts ordinary work. |
-| 3 | complex | high | A change crosses subsystems or risks data, permissions or compatibility. |
+| Trigger ID | When it applies | Minimum |
+| --- | --- | --- |
+| components | Introduces a module or runtime participant, or coordinates three or more existing ones. | medium |
+| state | Adds or changes durable data, cached results or a lifecycle with at least three states. | high |
+| concurrency | Completion order matters, including overlapping calls, retry, timeout or background work. | high |
+| boundary | Changes what another caller, process or reader must understand, including public APIs, IPC, stored formats and migrations. | high |
+| volume | Input, retained data or repeated work can grow without a fixed ceiling. | high |
+| harm | A mistake could expose access or user data, lose money or destroy information. | high |
 
-Rate the two independently. Take the higher rank, then the maximum across the story's completed tasks. Show contributing task IDs and ratings. Dropped tasks do not count as completed. Review the whole story diff, including any code left by a dropped task. Refuse missing required data rather than guessing low.
+Use a required first `Design#triage` block on new plans and a required `Triage` section before Work on new tasks. Each contains one row per configured trigger in order, for example `boundary: yes | lib/src/plugin_transport.dart:303 | Changes the provider reply`. Split at the first two separators. Require `yes`, `no` or `unsure`, a nonblank inspected location and a reason, including for no. Use a proposed path with a `new:` prefix for work with no existing location. Reject unknown, repeated, missing, blank or malformed entries. Check the structure, not the truth of a claim. Show the computed tier, risk, reasons and citations. Do not store a second editable risk label.
 
-At each submission run deterministic raise rules on the cumulative base-to-candidate diff. Start at the maximum of the planner floor and every prior recorded effective rank, including withdrawn submissions. Take the maximum of that and every matching rule. Persist rule ID, matched path or count, proposed rank and result. Never write back a lower task rating. Removing a sensitive line in a fix cannot shrink the roster.
+With all no answers the design is light. Require nonempty `context` and `decisions` blocks after triage: what exists, what will change and why. With any hit the design is full. Also require `interactions` (components, boundaries and order), `state` (durable changes, ownership and recovery), `limits` (growth and failure costs) and `verification` (how to check the risks). Allow a reasoned inapplicability statement in an individual block, not a missing block. Extra keyed blocks remain legal. Keep the four-line Risk bar in both tiers. The workflow names the required block IDs for each tier.
 
-Ship patchable rules with these defaults: at 100 added plus deleted lines raise to 2, at 400 raise to 3. Count a replacement as deletion plus addition. Raise to 3 for a changed path with an `auth`, `security` or `permissions` component or filename stem, for `lib/src/plugin_transport.dart`, or for an added line containing `callPlugin(` or a YAML plugin binding such as `name: provider.action`. Use slash-separated paths, ASCII case folding for paths and literal, case-sensitive call markers; define the binding match as `name:` followed by optional spaces, a provider ID, a dot and a local handler name. Check deleted paths too. These are conservative signals, not language analysis. Give rules IDs and typed path, added-text or count matchers, not executable expressions. Include an explicit binding matcher. Reject nonpositive thresholds and unknown ranks.
+For tasks, add a `Design detail` section after Triage with one labeled entry per required block for that task's tier. Each value is either nonblank local detail or a typed reference to a matching block already in the task's design links. Resolve references within the accepted plan. A full task under a light or legacy plan supplies missing detail locally. A low-risk task in a large plan need not repeat the whole plan design. Keep the plan tier for the proposal, not as a blanket floor on every child. Require immutable `complexity` via `--field` as a JSON string: simple (1), involved (2) or complex (3). Seal the task's checklist and detail at creation; do not allow edits to those sections. Complexity can require more review but cannot cancel a trigger or determine design depth.
+
+Validate plan triage and dependent blocks together on create, whole Design replacement, individual edits, import, submit, pass and decode. Use whole Design replacement when changing tiers requires several blocks at once. Include all of Design in the existing plan diff, snapshots and locks. Validate task scope on create and decode. Keep the definition used by a record stable: changing required rows, ranks or sections incompatibly requires a new format or restoring the compatible policy. Never reinterpret an old absence as a low rating.
+
+### [raises] Raise coverage from the submitted work
+
+Start each task at the highest level of its hits, or low for none. Take the higher of that and complexity, then the maximum across the story's completed tasks. Show contributing task IDs and ratings. Dropped tasks do not count as completed. Review the whole story diff, including code left by a dropped task. Refuse missing required data rather than guessing low.
+
+At each submission evaluate the cumulative base-to-candidate diff. Union the recorded task hits, earlier submission hits and new code signals, including withdrawn attempts. Take the maximum of the breakdown floor, earlier effective rank and all new signals. Persist rule ID, matched path or count, mapped trigger, proposed rank and result. Never rewrite a closed task or lower a rating. Attribute a signal to the story, not to an arbitrary child. When a new hit requires full detail absent from the tasks, require the missing labeled entries in the submission JSON as a story design supplement before admitting review. Reuse earlier supplements and include them in the receipt and packet. No amendment of an accepted plan.
+
+Ship patchable rules with these defaults: at 100 added plus deleted lines raise to 2, at 400 raise to 3. Count a replacement as deletion plus addition. Size alone raises review coverage, not a claim about a particular design trigger. Map a changed path with an `auth`, `security` or `permissions` component or filename stem to harm. Map `lib/src/plugin_transport.dart` and an added line containing `callPlugin(` or a YAML plugin binding such as `name: provider.action` to boundary. Use slash-separated paths, ASCII case folding for paths and literal, case-sensitive call markers; define the binding match as `name:` followed by optional spaces, a provider ID, a dot and a local handler name. Check deleted paths too. These are conservative signals, not language analysis. Give rules IDs and typed path, added-text, binding or count matchers, not executable expressions. Reject nonpositive thresholds and unknown triggers or levels. Permit a submitter to add missed hits with a citation and reason, never subtract them.
+
+### [skills] Ship the instructions with the workflow
+
+Add a `skills` list beside the workflow's other ID lists. Each entry has a stable ID, exact quoted version `major.minor.patch`, relative source directory and SHA-256 content pin. A step's optional `skill` names one entry. Use a single `SKILL.md` per skill in this release, with matching name metadata. Hash UTF-8 bytes after LF normalization, reject invalid text, missing files, duplicate names, version ranges and pin mismatches. Ship the default sources under `lib/workflows/skills/<id>/` next to `default.yaml`, never under development install roots. Bundle them with the YAML for offline native use. Resolve bundled sources from the package, not the caller's checkout.
+
+Resolve a custom skill relative to its declaring YAML file. For patches the layer that supplies the directory owns its base. Append a skill and bind it, or remove and append the same ID with a new version, source and digest to replace it. Reject absolute paths, traversal, links, junctions, unsafe names, case collisions and dangling final bindings. Require a new version for changed bytes under an installed ID. Include referenced sources in configuration freshness checks. Never fetch, execute or install a skill on load. The public loader accepts named resources so library callers need no ambient checkout.
+
+Ship step skills for planning and triage, plan review, breakdown, task work, code submission and fixes, collecting reviews, and closure. Reuse one skill across matching steps. Keep human decisions explicit; a skill cannot authorize an actor. Bind the five reviewer skills separately. A custom step may have none. In plain text and JSON, `show`, `next`, waiting parents and last-child guidance give the current step's skill ID and exact version, or no skill, plus an installation hint. For a ready task identify the work skill before start. A review step lists the selected reviewer skills as well as the collection skill. Do not dump prompt bodies into every handoff. `code-review --reviewer` also returns the exact pinned instructions for that assignment. The host chooses how to load them.
+
+### [setup] Install only on an explicit request
+
+Add `dandori setup --agent claude --agent codex --agent omp --agent agy` with one or more distinct targets, plus `--dry-run`, `--json`, root and workflow selection. Here `--agent` selects an installer target, not a record actor. Use the same composed resources and pins as discovery. Do not need a record, a model, a provider launch or a network connection to install skills. Validate resource bindings without resolving live handlers for setup. Show the workflow, sources, versions, digests and destination paths before installation in preview. Tell users to inspect project-supplied skills before trusting them.
+
+Install Claude and OMP into project `.claude/skills/<id>/SKILL.md`, Codex and agy into `.agents/skills/<id>/SKILL.md`. Deduplicate shared destinations. No global writes. Keep the repo's `mise run skills` and its stamp independent. Use a separate per-root product receipt listing managed IDs, versions, source pins and installed digests. Never take ownership of an unrelated directory or overwrite user changes. Check every source, destination and receipt before publication. Refuse unsafe paths, conflicting pins and modified or unexpected files with a precise repair message. Stage verified bytes, replace each managed skill safely and record completed installs. An unchanged repeat writes nothing. Repair missing managed files, update intact older versions and remove obsolete intact managed copies on explicit setup. Preserve unrelated skills. On interruption report completed roots and recover staged work from a journal on the next setup without discarding local edits. Do not promise atomicity across roots.
 
 ### [reviewers] Decide who must return a report
 
-Add a top-level `reviewers` list. A definition has a stable ID, nonblank instructions and one or more attachments with a step reference and condition. For example:
+Add a top-level `reviewers` list. Each definition binds a stable ID to a shipped skill and one or more attachments with a step reference and condition. The skill is the sole source of instructions. For example:
 
 ```yaml
 reviewers:
   - id: correctness
-    instructions: "Trace the required outcome through success and failure, including what the caller sees."
+    skill: dandori-correctness
     attachments:
       - {id: main, step: story-review, when: always}
   - id: simplicity
-    instructions: "Find two paths that must agree but can drift. Show the cost of keeping both."
+    skill: dandori-simplicity
     attachments:
       - {id: main, step: story-review, when: minimum, rank: 2}
 ```
@@ -92,7 +133,9 @@ Allow one attachment per reviewer per eligible step. Only `minimum` takes a rank
 
 The step's `selection` is `default`, `explicit` or `auto`. Always include `always` and every met minimum. In explicit mode add a configured ID list, in auto mode add the host's choices and nonblank reasons from the submission. Neither can subtract from the floor. Reject duplicates, unattached choices and choices supplied in the wrong mode. Keep earlier selections through subsequent rounds so someone owns every open objection. Record all applicable reasons, including carry-over. A step requiring reports needs at least one unconditional reviewer. A different workflow can omit the step entirely.
 
-For example, set `reviewers[id=simplicity].instructions`, remove `reviewers[id=performance]` or append a new definition to `reviewers`. Replace a reviewer by removing and appending, fixing any references in the same composition. No Dart edit or model configuration. Snapshot the resolved review policy, including reviewer definitions, order, thresholds and round routing, once at first submission. Use that policy for the life of this review, including fixes and handoffs. New stories pick up later changes. Keep referenced graph operations and handler versions compatible or refuse with a repair diagnostic. Never silently reinterpret past reports under a new roster.
+Ship `dandori-correctness`, `dandori-adversarial`, `dandori-security`, `dandori-simplicity` and `dandori-performance`. Correctness traces the outcome seen by a caller through success and failure. Simplicity checks for duplicated rules that can diverge. For example, set `reviewers[id=simplicity].skill` to a new skill ID, remove `reviewers[id=performance]` or append a new definition. Fix references in the same composition. No Dart edit or model configuration.
+
+Snapshot the resolved review policy, including reviewer definitions, order, thresholds, round routing and all eligible reviewer skill IDs, versions, digests and normalized instructions once at first submission. Include roles that might join later. Use that policy for the life of this review, including fixes and handoffs. Validate the stored pins on replay. If an installed version differs, tell the host to load the packet's pinned copy, never silently substitute the new skill. New stories pick up later changes. Keep referenced graph operations and handler versions compatible or refuse with a repair diagnostic.
 
 ### [cycle] Count verdicts, not calls
 
@@ -166,14 +209,17 @@ The current triggers are pushes to main, pull requests targeting main and manual
 
 Use self-contained fixtures and shipped executable inputs only. Most cases use in-memory records, an injected comparison source, terminal and plugin host and one controlled clock per test. Count writes, calls and emitted changes. Exercise real Git objects, pipes, process exit, locking and the compiled CLI in a small integration set. Use one temporary directory per case, explicit absolute paths, working directories and environments. Wait for readiness, exit and handle closure before cleanup. No sleeps, timing assertions, global environment changes or retries of failed tests. Drive timeouts after the intended event. Reserve minutes only for an outer hang guard.
 
-Run targeted mise tests locally. Full runs only on CI. Do not read real plans, project prose or developer state in tests. Separately run `mise run cli -- check` on the unchanged existing store as a release check.
+Run targeted mise tests locally. Run the full suite and all skill tests only on CI. Compare shipped resources, bundle entries and installed files against the workflow pins, not a hard-coded digest or the wording of instructions. Exercise the four installer targets, patch provenance, shared roots, recovery and discovery with isolated inputs. Do not read real plans, project prose or developer state in tests. Separately run `mise run cli -- check` on the unchanged existing store as a release check.
 
 ## Acceptance
 
 - A new default story cannot finish directly, with live or all-dropped children, without a complete passing round, under a blocked ancestor or without matching successful CI evidence. Its live state prevents epic completion. Guidance identifies the next actor and actual command in both output modes.
-- Format 1 work, both plan formats, prior approvals and old custom workflows still replay without rewrites. Direct tasks stay usable. A workflow omitting review and approval runs without Git or a provider.
+- Format 1 work, both older plan formats, prior approvals and old custom workflows still replay without rewrites. Direct tasks stay usable. A workflow omitting review, skills and approval runs without Git, setup or a provider.
+- Plan and task triage require every configured answer and its evidence. All no answers allow light detail. Each individual hit and each unsure answer require the full set. Missing full detail fails, including on an imported plan. Plan locks cover triage. A full task under a light plan can supply local detail. A diff raising light work to full requires the missing supplement without changing closed tasks.
+- Both package and standalone CLI resolve shipped step skills and five distinct reviewer skills offline. Patches add and replace skills. Missing resources, bad pins and dangling bindings fail. Plain and JSON discovery name the right versions before and after a transition. A skill replacement cannot silently change an in-flight packet.
+- CI installs the selected workflow for Claude, Codex, OMP and agy into the two shared project roots. Verify shipped and installed files by identity and digest, not wording. Preview and unchanged repeat write nothing. An upgrade, missing file and interrupted install recover safely. Links, local edits and unrelated skills are not overwritten.
 - Missing or invalid task ratings fail. A simple low-risk story needs only correctness. Mixed ranks take the maximum. At 99, 100, 399 and 400 changed lines the respective size ranks are 1, 2, 2 and 3. A sensitive deletion or added plugin call raises a small change to 3. A later smaller diff cannot lower it.
-- Patches add, remove and replace reviewers and change instructions and thresholds. Explicit and auto choices cannot remove a required role. Invalid attachments fail before writes. A later patch does not change an in-flight packet. History shows who ran each role and why.
+- Patches add, remove and replace reviewers and change skill bindings and thresholds. Explicit and auto choices cannot remove a required role. Invalid attachments fail before writes. A later patch does not change an in-flight packet. History shows who ran each role, with which skill pin and why.
 - Missing, extra, duplicate, stale and self-authored reports, blank scenarios, bad citations and an opposite verdict leave history untouched. A clean report is required from every selected role. An open blocker survives restart, an empty diff and handoff. New major findings on unchanged lines become advice; eligible critical ones still block.
 - A third request is recorded and routes to handoff. The outgoing implementer cannot submit round four. Owner reassignment permits the replacement to do so. A third pass permits finish but not an unapproved fourth attempt. A patched limit and person-only exit work without changing Dart. Repeated reads and withdrawals never reset the count.
 - Later packets omit unchanged source and compare against the last completed round. A record-only commit preserves eligibility. A changed code tree, stale pass, wrong tested commit, missing link, pending, cancelled or failed run prevents finish. A successful rerun on the same candidate suffices. Offline replay checks receipts without fetching Git objects or external decisions.
