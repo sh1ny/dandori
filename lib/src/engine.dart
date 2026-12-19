@@ -1409,9 +1409,8 @@ class DandoriEngine {
     }
 
     final phase1 = await store.locked((snapshot) async {
-      final existingRecords = snapshot.list().toList();
-      final beforeFingerprint = _snapshotFingerprint(existingRecords);
-      final graph = _analyzeSnapshot(
+      var existingRecords = snapshot.list().toList();
+      var graph = _analyzeSnapshot(
         snapshot,
         requireStoreExists: !kindSpec.isRoot,
       );
@@ -1425,6 +1424,22 @@ class DandoriEngine {
           staged: null,
         );
       }
+      if (!args.dryRun) {
+        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
+        if (recovered.error != null) {
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [recovered.error!],
+            ),
+            staged: null,
+          );
+        }
+        graph = recovered.graph;
+        existingRecords = snapshot.list().toList();
+      }
+      final beforeFingerprint = _snapshotFingerprint(existingRecords);
 
       String? resolvedParent;
       String? rootPlanId;
@@ -2026,16 +2041,18 @@ class DandoriEngine {
           diagnostics: graph.diagnostics,
         );
       }
-      final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
-      if (recovered.error != null) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [recovered.error!],
-        );
+      if (!args.dryRun) {
+        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
+        if (recovered.error != null) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [recovered.error!],
+          );
+        }
+        graph = recovered.graph;
+        existingRecords = snapshot.list().toList();
       }
-      graph = recovered.graph;
-      existingRecords = snapshot.list().toList();
 
       final resolved = resolveGlobalId(graph, args.positionals.single);
       if (!resolved.isOk) {
@@ -2348,8 +2365,8 @@ class DandoriEngine {
     }
 
     return await store.locked((snapshot) async {
-      final existingRecords = snapshot.list().toList();
-      final graph = _analyzeSnapshot(snapshot);
+      var existingRecords = snapshot.list().toList();
+      var graph = _analyzeSnapshot(snapshot);
       final missingStore = _missingStoreDiagnostics(graph);
       if (missingStore.isNotEmpty) {
         return _errorResult(
@@ -2357,6 +2374,18 @@ class DandoriEngine {
           json: args.json,
           diagnostics: missingStore,
         );
+      }
+      if (!args.dryRun) {
+        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
+        if (recovered.error != null) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [recovered.error!],
+          );
+        }
+        graph = recovered.graph;
+        existingRecords = snapshot.list().toList();
       }
       final resolved = resolveGlobalId(graph, args.positionals.single);
       if (!resolved.isOk) {
@@ -2664,9 +2693,8 @@ class DandoriEngine {
     final targetInput = args.positionals.single;
 
     final phase1 = await store.locked((snapshot) async {
-      final existingRecords = snapshot.list().toList();
-      final beforeFingerprint = _snapshotFingerprint(existingRecords);
-      final graph = _analyzeSnapshot(snapshot);
+      var existingRecords = snapshot.list().toList();
+      var graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return (
           done: _errorResult(
@@ -2677,6 +2705,22 @@ class DandoriEngine {
           staged: null,
         );
       }
+      if (!args.dryRun) {
+        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
+        if (recovered.error != null) {
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [recovered.error!],
+            ),
+            staged: null,
+          );
+        }
+        graph = recovered.graph;
+        existingRecords = snapshot.list().toList();
+      }
+      final beforeFingerprint = _snapshotFingerprint(existingRecords);
 
       final resolved = resolveGlobalId(graph, targetInput);
       if (!resolved.isOk) {

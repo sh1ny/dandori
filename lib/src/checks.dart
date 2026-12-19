@@ -724,6 +724,27 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       snapshot: (ctx) {
         final kindSpec = ctx.graph.kindOf(ctx.id);
         if (kindSpec.allowedChildren.isEmpty) return null;
+        final stored = ctx.graph.byId[ctx.id];
+        if (stored != null) {
+          final releasedIds = releasedChildIdsOf(stored.item);
+          if (releasedIds != null) {
+            final missing = [
+              for (final cid in releasedIds)
+                if (!ctx.graph.byId.containsKey(cid)) cid,
+            ];
+            if (missing.isNotEmpty) {
+              return Diagnostic(
+                location: ctx.id,
+                field: 'status',
+                rule: 'graph.missing_released_child',
+                reason:
+                    '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
+                repair:
+                    'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
+              );
+            }
+          }
+        }
         final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
         if (children.isEmpty) {
           final doneLabel = kindSpec.doneStatus == null

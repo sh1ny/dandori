@@ -449,8 +449,8 @@ kinds:
           - {id: triage, name: Triage, shape: triageChecklist}
           - {id: design-detail, name: Design detail, shape: designDetail}
           - {id: work, name: Work, shape: prose}
-          - {id: acceptance, name: Acceptance, shape: bulletList}
-          - {id: notes, name: Notes, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: notes, name: Notes, shape: prose, defaultText: "None."}
       - id: task-v3
         format: 3
         initial: task-v3-open
@@ -472,8 +472,8 @@ kinds:
           - {id: triage, name: Triage, shape: triageChecklist}
           - {id: design-detail, name: Design detail, shape: designDetail}
           - {id: work, name: Work, shape: prose}
-          - {id: acceptance, name: Acceptance, shape: bulletList}
-          - {id: notes, name: Notes, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: notes, name: Notes, shape: prose, defaultText: "None."}
 steps:
   - {id: plan-v1-draft, formatRef: plan-v1, status: draft, skill: dandori-plan}
   - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review}

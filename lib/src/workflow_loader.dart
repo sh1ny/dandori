@@ -211,6 +211,7 @@ const Set<String> _sectionKeys = {
   'role',
   'requiredLabels',
   'ratingScale',
+  'defaultText',
 };
 const Set<String> _evidenceFieldKeys = {
   'id',
@@ -1719,6 +1720,13 @@ class _WorkflowCompiler {
               'Section "$sid" ratingScale is only supported for shape "ratedBulletList".',
             );
           }
+          final defaultText = _optString(smap, 'defaultText');
+          if (defaultText != null && defaultText.trim().isEmpty) {
+            _fail(
+              smap['defaultText']!,
+              'Section "$sid" defaultText must not be blank.',
+            );
+          }
           final spec = SectionSpec(
             sname,
             shape,
@@ -1726,6 +1734,7 @@ class _WorkflowCompiler {
             role: role,
             requiredLabels: requiredLabels,
             ratingScale: ratingScale,
+            defaultText: defaultText,
           );
           sections.add(spec);
           sectionById[sid] = spec;
@@ -2117,16 +2126,40 @@ class _WorkflowCompiler {
       for (final pf in pk.formats) {
         if (pf.generatedChildKind != null && pf.generatedChildFormat != null) {
           final targetKind = kindsById[pf.generatedChildKind!];
-          final hasFormat =
-              targetKind != null &&
-              targetKind.formats.any(
-                (f) => f.formatNumber == pf.generatedChildFormat,
-              );
-          if (!hasFormat) {
+          _ParsedFormat? targetFormat;
+          if (targetKind != null) {
+            for (final f in targetKind.formats) {
+              if (f.formatNumber == pf.generatedChildFormat) {
+                targetFormat = f;
+                break;
+              }
+            }
+          }
+          if (targetFormat == null) {
             _fail(
               pf.node['generatedChildFormat']!,
               'Format "${pf.id}" generatedChildFormat ${pf.generatedChildFormat} is not declared on kind "${pf.generatedChildKind}".',
             );
+          }
+          final childDescName = targetFormat.descriptionSectionId == null
+              ? null
+              : targetFormat
+                    .sectionById[targetFormat.descriptionSectionId!]
+                    ?.name;
+          final rootHasCriteria = pf.sections.any((s) => s.role == 'criteria');
+          for (final sec in targetFormat.sections) {
+            final isKnownSource =
+                sec.shape == SectionShape.triageChecklist ||
+                sec.shape == SectionShape.designDetail ||
+                sec.name == childDescName ||
+                (sec.role == 'criteria' && rootHasCriteria) ||
+                sec.defaultText != null;
+            if (!isKnownSource) {
+              _fail(
+                pf.node['generatedChildFormat']!,
+                'Format "${pf.id}" generated child "${targetFormat.id}" section "${sec.name}" has no generation source or defaultText.',
+              );
+            }
           }
         }
       }

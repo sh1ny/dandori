@@ -349,6 +349,7 @@ class SectionSpec {
     this.role,
     this.requiredLabels = const [],
     this.ratingScale,
+    this.defaultText,
   });
 
   final String? id;
@@ -357,6 +358,7 @@ class SectionSpec {
   final String? role;
   final List<String> requiredLabels;
   final String? ratingScale;
+  final String? defaultText;
 }
 
 class EditRule {

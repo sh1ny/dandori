@@ -134,9 +134,6 @@ List<String>? releasedChildIdsOf(Item item) {
       .body;
 
   final rootCriteriaSec = rootKind.sectionByRole('criteria');
-  final rootAcceptance = rootCriteriaSec == null
-      ? '- Satisfy parent acceptance criteria.'
-      : rootItem.sections[rootCriteriaSec.name]!;
 
   final childTriageSec = childKind.triageChecklistSection!;
   final childDetailSec = childKind.designDetailSection!;
@@ -169,10 +166,19 @@ List<String>? releasedChildIdsOf(Item item) {
         sections[sec.name] = designDetailBody;
       } else if (sec.name == childDescSec) {
         sections[sec.name] = bullet.scope;
-      } else if (sec.shape == SectionShape.bulletList) {
-        sections[sec.name] = rootAcceptance;
+      } else if (sec.role == 'criteria') {
+        if (rootCriteriaSec == null) {
+          throw StateError(
+            'Root "${rootKind.name}" has no criteria section to populate generated child section "${sec.name}".',
+          );
+        }
+        sections[sec.name] = rootItem.sections[rootCriteriaSec.name]!;
+      } else if (sec.defaultText != null) {
+        sections[sec.name] = sec.defaultText!;
       } else {
-        sections[sec.name] = 'None.';
+        throw StateError(
+          'Generated child "${childKind.name}" section "${sec.name}" has no generation source or defaultText.',
+        );
       }
     }
 
