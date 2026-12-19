@@ -178,6 +178,7 @@ class TreeComparisonResult {
     required this.diffLines,
     required this.changedPaths,
     required this.opaqueChanges,
+    required this.eofChanges,
     required this.signals,
     required this.triggeredIds,
     required this.maxRuleRank,
@@ -190,6 +191,7 @@ class TreeComparisonResult {
   final List<DiffLineEntry> diffLines;
   final List<String> changedPaths;
   final List<({String path, String kind})> opaqueChanges;
+  final List<({String path, String kind})> eofChanges;
   final List<Fields> signals;
   final Set<String> triggeredIds;
   final int maxRuleRank;
@@ -333,6 +335,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
   required String id,
   required String base,
   required String candidate,
+  List<RaiseRuleSpec>? raiseRules,
   bool verifyHead = true,
 }) async {
   Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
@@ -388,6 +391,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
     final diffLines = <DiffLineEntry>[];
     final addedLinesByPath = <String, List<String>>{};
     final opaqueChanges = <({String path, String kind})>[];
+    final eofChanges = <({String path, String kind})>[];
     final manifestEntries = <Map<String, Object?>>[];
     var totalChangedLines = 0;
 
@@ -444,24 +448,17 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
         opaqueChanges.add((path: path, kind: 'large-diff'));
         continue;
       }
-      final fileEdits = List<({String side, int line, String text})>.from(
-        rawEdits,
-      );
-      if (fileEdits.isEmpty && oldText != newText) {
-        if (!oldText.endsWith('\n') && newText.endsWith('\n')) {
-          fileEdits.add((
-            side: 'new',
-            line: newLines.length + 1,
-            text: '<eof-newline-added>',
-          ));
-        } else if (oldText.endsWith('\n') && !newText.endsWith('\n')) {
-          fileEdits.add((
-            side: 'old',
-            line: oldLines.length + 1,
-            text: '<eof-newline-removed>',
-          ));
-        }
+      if (oldEntry != null &&
+          newEntry != null &&
+          oldText.endsWith('\n') != newText.endsWith('\n')) {
+        eofChanges.add((
+          path: path,
+          kind: newText.endsWith('\n')
+              ? 'eof-newline-added'
+              : 'eof-newline-removed',
+        ));
       }
+      final fileEdits = rawEdits;
       totalChangedLines += fileEdits.length;
       final added = <String>[];
       for (final edit in fileEdits) {
@@ -503,7 +500,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
     int rankOfLevel(String levelId) =>
         workflow.levelById(levelId)?.rank ?? maxRuleRank;
 
-    for (final rule in workflow.raiseRules) {
+    for (final rule in raiseRules ?? workflow.raiseRules) {
       final ruleRank = rankOfLevel(rule.level);
       switch (rule.kind) {
         case 'changedLines':
@@ -604,6 +601,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
         opaqueChanges: List<({String path, String kind})>.unmodifiable(
           opaqueChanges,
         ),
+        eofChanges: List<({String path, String kind})>.unmodifiable(eofChanges),
         signals: List<Fields>.unmodifiable(signals),
         triggeredIds: Set<String>.unmodifiable(triggeredIds),
         maxRuleRank: maxRuleRank,
@@ -980,13 +978,19 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     }
   }
 
-  // Run read-only Git comparison outside the store lock.
+  // Run read-only Git comparison outside the store lock using pinned raiseRules
+  // on resubmission so later workflow patches cannot change in-flight thresholds.
+  final activeRaiseRules =
+      (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
+      ? _raiseRulesFromPolicy(prev.pinnedPolicy!)
+      : workflow.raiseRules;
   final cmp = await compareCodeTrees(
     comparison: comparison,
     workflow: workflow,
     id: ctx.id,
     base: base,
     candidate: candidate,
+    raiseRules: activeRaiseRules,
   );
   if (cmp.error != null) {
     return (
@@ -1073,8 +1077,8 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
           'step': reviewStep.id,
           'selection': reviewStep.selection ?? 'default',
           'choices': reviewStep.choices,
-          'roundLimit': reviewStep.roundLimit ?? 3,
-          'release': reviewStep.release ?? 'story-v2-handoff',
+          'roundLimit': reviewStep.roundLimit,
+          'release': reviewStep.release,
           'reviewers': [
             for (final r in attachedForStep)
               <String, Object?>{
@@ -1596,20 +1600,31 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     );
   }
 
-  // Locate root plan's Risk section (plan risk bar) and story's Acceptance/Scenario.
+  // Locate root plan's riskBar section and story's criteria/description sections
+  // strictly via workflow declarations (never hardcoded section names).
   String? planRiskBar;
   String? cursorId = ctx.id;
   while (cursorId != null) {
     final cur = graph.byId[cursorId];
     if (cur == null) break;
-    if (graph.kindOf(cursorId).isRoot) {
-      planRiskBar = cur.item.sections['Risk'];
+    final curKind = graph.kindOf(cursorId);
+    if (curKind.isRoot) {
+      final riskSec = curKind.sectionByRole('riskBar');
+      if (riskSec != null) {
+        planRiskBar = cur.item.sections[riskSec.name];
+      }
       break;
     }
     cursorId = cur.item.fields['parent'] as String?;
   }
-  final storyAcceptance = stored.item.sections['Acceptance'];
-  final storyScenario = stored.item.sections['Scenario'];
+  final criteriaSec = kindSpec.sectionByRole('criteria');
+  final storyAcceptance = criteriaSec == null
+      ? null
+      : stored.item.sections[criteriaSec.name];
+  final descSecName = kindSpec.descriptionSection;
+  final storyScenario = descSecName == null
+      ? null
+      : stored.item.sections[descSecName];
 
   final diffRows = <Fields>[
     for (final d in diffResult.diffLines)
@@ -1658,6 +1673,10 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
       'opaque': [
         for (final o in diffResult.opaqueChanges)
           {'path': o.path, 'kind': o.kind},
+      ],
+    if (diffResult.eofChanges.isNotEmpty)
+      'eofChanges': [
+        for (final e in diffResult.eofChanges) {'path': e.path, 'kind': e.kind},
       ],
     if (submission.containsKey('hits')) 'hits': submission['hits'],
     if (submission.containsKey('supplement'))
@@ -2240,19 +2259,19 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     );
   }
 
-  final isPass = ctx.transition.action == 'pass-code';
+  final isPass = ctx.transition.verdictRole == VerdictRole.pass;
   if (isPass && remainingOpenBlockers > 0) {
     return fail(
       'code_review.open_blockers',
       'Cannot pass code review while $remainingOpenBlockers blocking finding(s) remain open.',
-      'Use request-code when blocking findings remain open.',
+      'Request changes when blocking findings remain open.',
     );
   }
   if (!isPass && remainingOpenBlockers == 0) {
     return fail(
       'code_review.no_blockers',
       'Cannot request code changes with no open blocking findings.',
-      'Use pass-code when no blocking findings remain open.',
+      'Pass code review when no blocking findings remain open.',
     );
   }
 
@@ -2269,10 +2288,12 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   };
 
   final sectionEdits = <String, String>{};
-  if (adviceLines.isNotEmpty) {
-    final existingNotes = (stored.item.sections['Notes'] ?? '').trimRight();
+  final adviceSecName = ctx.transition.adviceSection;
+  if (adviceLines.isNotEmpty && adviceSecName != null) {
+    final existingNotes = (stored.item.sections[adviceSecName] ?? '')
+        .trimRight();
     final block = adviceLines.join('\n');
-    sectionEdits['Notes'] = existingNotes.isEmpty
+    sectionEdits[adviceSecName] = existingNotes.isEmpty
         ? block
         : '$existingNotes\n\n$block';
   }
@@ -2360,11 +2381,46 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
     }
   }
 
-  if (ctx.action == 'request-code' && ctx.event['to'] == 'fixing') {
-    st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
+  if (ctx.transition.verdictRole == VerdictRole.request) {
+    final releaseStepId = st.pinnedPolicy?['release'];
+    final releaseStatus = releaseStepId is String
+        ? ctx.workflow.steps[releaseStepId]?.status
+        : null;
+    if (ctx.event['to'] != releaseStatus) {
+      st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
+    }
   }
 
   return null;
+}
+
+List<RaiseRuleSpec> _raiseRulesFromPolicy(Fields policy) {
+  final raw = policy['raiseRules'];
+  if (raw is! List) return const [];
+  final rules = <RaiseRuleSpec>[];
+  for (final item in raw.whereType<Fields>()) {
+    final id = item['id'];
+    final kind = item['kind'];
+    final level = item['level'];
+    if (id is! String || kind is! String || level is! String) continue;
+    rules.add(
+      RaiseRuleSpec(
+        id: id,
+        kind: kind,
+        level: level,
+        threshold: item['threshold'] is int ? item['threshold'] as int : null,
+        segments: item['segments'] is List
+            ? (item['segments'] as List).cast<String>()
+            : const [],
+        paths: item['paths'] is List
+            ? (item['paths'] as List).cast<String>()
+            : const [],
+        literal: item['literal'] is String ? item['literal'] as String : null,
+        trigger: item['trigger'] is String ? item['trigger'] as String : null,
+      ),
+    );
+  }
+  return rules;
 }
 
 /// Gate check for release routing when a review round reaches `roundLimit`.
@@ -2377,11 +2433,13 @@ Diagnostic? checkCodeReviewReleaseGate(
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final status = ctx.graph.statusOf(ctx.id);
   final step = kindSpec.stepsByStatus[status];
-  final limit = (policy?['roundLimit'] as int?) ?? step?.roundLimit ?? 3;
-  final configuredRelease =
-      (policy?['release'] as String?) ?? step?.release ?? 'story-v2-handoff';
+  final limit = (policy?['roundLimit'] as int?) ?? step?.roundLimit;
+  final configuredRelease = (policy?['release'] as String?) ?? step?.release;
   final batchRound = state?.batchRound ?? 1;
-  if (batchRound >= limit && configuredRelease == targetStepId) {
+  if (limit != null &&
+      configuredRelease != null &&
+      batchRound >= limit &&
+      configuredRelease == targetStepId) {
     return null;
   }
   return Diagnostic(
@@ -2545,10 +2603,14 @@ Diagnostic? replayCodeReviewAuthorize(ReplayCheckContext ctx) {
 }
 
 /// Replay invariant for `revise-code`: increments batchRound when returning to
-/// fixing so subsequent rounds count against the batch limit.
+/// the non-release step so subsequent rounds count against the batch limit.
 Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   final st = _stateFor(ctx.state);
-  if (ctx.event['to'] == 'fixing') {
+  final releaseStepId = st.pinnedPolicy?['release'];
+  final releaseStatus = releaseStepId is String
+      ? ctx.workflow.steps[releaseStepId]?.status
+      : null;
+  if (ctx.event['to'] != releaseStatus) {
     st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
   }
   return null;

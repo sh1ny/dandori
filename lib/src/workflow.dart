@@ -344,12 +344,14 @@ class SectionSpec {
     this.name,
     this.shape, {
     this.id,
+    this.role,
     this.requiredLabels = const [],
   });
 
   final String? id;
   final String name;
   final SectionShape shape;
+  final String? role;
   final List<String> requiredLabels;
 }
 
@@ -552,6 +554,13 @@ class KindSpec {
   CustomFieldSpec? customFieldById(String id) {
     for (final f in customFields) {
       if (f.id == id) return f;
+    }
+    return null;
+  }
+
+  SectionSpec? sectionByRole(String role) {
+    for (final s in sections) {
+      if (s.role == role) return s;
     }
     return null;
   }

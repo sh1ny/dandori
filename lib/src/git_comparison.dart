@@ -13,9 +13,23 @@ String _normalizeDirPath(String path) {
   return Platform.isWindows ? p.toLowerCase() : p;
 }
 
+bool _isAbsolutePath(String path) {
+  if (Platform.isWindows) {
+    if (path.length >= 3 &&
+        ((path.codeUnitAt(0) >= 0x41 && path.codeUnitAt(0) <= 0x5A) ||
+            (path.codeUnitAt(0) >= 0x61 && path.codeUnitAt(0) <= 0x7A)) &&
+        path.codeUnitAt(1) == 0x3A &&
+        (path.codeUnitAt(2) == 0x5C || path.codeUnitAt(2) == 0x2F)) {
+      return true;
+    }
+    return path.startsWith(r'\\') || path.startsWith('//');
+  }
+  return path.startsWith('/');
+}
+
 /// Resolves `git` to an absolute executable path from `PATH`, skipping empty
-/// entries, `.`, the current working directory, and [projectRoot] so a
-/// repository-local `git.exe` can never be executed on Windows.
+/// or relative entries, the current working directory, and any directory equal
+/// to or inside [projectRoot] so a repository-local `git.exe` can never run.
 String _resolveGitExecutable(String projectRoot) {
   final pathVar = Platform.environment['PATH'] ?? Platform.environment['Path'];
   if (pathVar == null || pathVar.trim().isEmpty) {
@@ -26,15 +40,15 @@ String _resolveGitExecutable(String projectRoot) {
   final sep = Platform.isWindows ? ';' : ':';
   final cwdNorm = _normalizeDirPath(Directory.current.path);
   final rootNorm = _normalizeDirPath(projectRoot);
-  final candidates = Platform.isWindows
-      ? const ['git.exe', 'git.cmd', 'git.bat', 'git']
-      : const ['git'];
+  final candidates = Platform.isWindows ? const ['git.exe'] : const ['git'];
 
   for (final rawEntry in pathVar.split(sep)) {
     final entry = rawEntry.trim().replaceAll('"', '');
-    if (entry.isEmpty || entry == '.') continue;
+    if (entry.isEmpty || !_isAbsolutePath(entry)) continue;
     final norm = _normalizeDirPath(entry);
-    if (norm == cwdNorm || norm == rootNorm) continue;
+    if (norm == cwdNorm || norm == rootNorm || norm.startsWith('$rootNorm/')) {
+      continue;
+    }
     for (final name in candidates) {
       final full = entry.endsWith(Platform.pathSeparator) || entry.endsWith('/')
           ? '$entry$name'

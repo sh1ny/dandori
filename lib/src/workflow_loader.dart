@@ -187,7 +187,13 @@ const Set<String> _designProfileKeys = {
 };
 const Set<String> _ratingScaleKeys = {'id', 'values'};
 const Set<String> _ratingOptionKeys = {'id', 'level'};
-const Set<String> _sectionKeys = {'id', 'name', 'shape', 'requiredLabels'};
+const Set<String> _sectionKeys = {
+  'id',
+  'name',
+  'shape',
+  'role',
+  'requiredLabels',
+};
 const Set<String> _evidenceFieldKeys = {
   'id',
   'kind',
@@ -1630,6 +1636,19 @@ class _WorkflowCompiler {
             _fail(smap, 'Duplicate section name "$sname" in format "$fid".');
           }
           final shape = _parseShape(smap, 'shape');
+          final role = _optString(smap, 'role');
+          if (role != null && role != 'criteria' && role != 'riskBar') {
+            _fail(
+              smap['role']!,
+              'Section "$sid" role "$role" must be "criteria" or "riskBar".',
+            );
+          }
+          if (role != null && sections.any((s) => s.role == role)) {
+            _fail(
+              smap['role']!,
+              'Duplicate section role "$role" in format "$fid".',
+            );
+          }
           final labelsNode = _optList(smap, 'requiredLabels');
           final requiredLabels = labelsNode == null
               ? const <String>[]
@@ -1644,6 +1663,7 @@ class _WorkflowCompiler {
             sname,
             shape,
             id: sid,
+            role: role,
             requiredLabels: requiredLabels,
           );
           sections.add(spec);
@@ -2188,6 +2208,18 @@ class _WorkflowCompiler {
           _fail(
             ps.node,
             'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
+          );
+        }
+        if (ps.spec.roundLimit == null) {
+          _fail(
+            ps.node,
+            'Review step "${ps.spec.id}" must declare a positive integer roundLimit.',
+          );
+        }
+        if (ps.spec.release == null) {
+          _fail(
+            ps.node,
+            'Review step "${ps.spec.id}" must declare a release step.',
           );
         }
       }

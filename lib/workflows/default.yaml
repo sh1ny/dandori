@@ -181,6 +181,7 @@ kinds:
           - id: risk
             name: Risk
             shape: labeledFields
+            role: riskBar
             requiredLabels: [Users, Threats, Scale, Good enough]
           - {id: plan, name: Plan, shape: prose}
           - {id: design, name: Design, shape: designBlocks}
@@ -218,6 +219,7 @@ kinds:
           - id: risk
             name: Risk
             shape: labeledFields
+            role: riskBar
             requiredLabels: [Users, Threats, Scale, Good enough]
           - {id: plan, name: Plan, shape: prose}
           - {id: design, name: Design, shape: designBlocks}
@@ -298,7 +300,7 @@ kinds:
             sections: [notes]
         sections:
           - {id: scenario, name: Scenario, shape: prose}
-          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
           - {id: notes, name: Notes, shape: prose}
   - id: task
     prefix: t
@@ -745,8 +747,10 @@ transitions:
     command: request-code
     actor: reviewer
     suggest: false
+    verdictRole: request
     requiredFields: [report]
     writesSections: [notes]
+    adviceSection: notes
     guards:
       - {id: code-review-verdict, name: codeReviewVerdict}
     edges:
@@ -756,8 +760,10 @@ transitions:
   - id: story-v2-pass-code
     command: pass-code
     actor: reviewer
+    verdictRole: pass
     requiredFields: [report]
     writesSections: [notes]
+    adviceSection: notes
     guards:
       - {id: code-review-verdict, name: codeReviewVerdict}
     edges:
