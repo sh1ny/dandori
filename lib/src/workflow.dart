@@ -799,7 +799,27 @@ class Workflow {
     for (final spec in allKindSpecs) ...spec.allStatuses,
   };
 
-  KindSpec get rootKind => kinds.values.firstWhere((spec) => spec.isRoot);
+  List<KindSpec> get rootKinds => [
+    for (final spec in kinds.values)
+      if (spec.isRoot) spec,
+  ];
+
+  KindSpec? rootKindForPrefix(String prefix) {
+    final spec = kindForPrefix(prefix);
+    return (spec != null && spec.isRoot) ? spec : null;
+  }
+
+  KindSpec get rootKind {
+    final roots = rootKinds;
+    if (roots.length != 1) {
+      throw StateError(
+        roots.isEmpty
+            ? 'Workflow declares no root kinds.'
+            : 'Workflow declares multiple root kinds (${roots.map((k) => k.name).join(', ')}); resolve roots by prefix or kind instead of rootKind.',
+      );
+    }
+    return roots.single;
+  }
 
   Set<String> expectedLockKeys(KindSpec kindSpec) => {
     ...kindSpec.lockedSections,

@@ -1978,10 +1978,10 @@ class _WorkflowCompiler {
       kindsById[id] = pk;
     }
 
-    if (rootCount != 1) {
+    if (rootCount < 1) {
       _fail(
         kindsNode,
-        'Workflow must declare exactly one root kind (found $rootCount).',
+        'Workflow must declare at least one root kind (found 0).',
       );
     }
 

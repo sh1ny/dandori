@@ -1383,7 +1383,8 @@ bool _isValidDesignReferenceSyntax(String ref, Workflow workflow) {
   final targetId = ref.substring(0, hash);
   final key = ref.substring(hash + 1);
   final idMatch = fullIdPattern.firstMatch(targetId);
-  if (idMatch == null || idMatch.group(1) != workflow.rootKind.prefix) {
+  if (idMatch == null ||
+      workflow.rootKindForPrefix(idMatch.group(1)!) == null) {
     return false;
   }
   return designKeyPattern.hasMatch(key);
