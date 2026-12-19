@@ -55,36 +55,41 @@ String resolveSkillResourcePath(String sourceLayer, String directory) {
 /// Validates raw UTF-8 bytes of a `SKILL.md` file against [skill]'s SHA-256
 /// pin and `name` front matter, returning the LF-normalized text.
 String validateSkillBytes(SkillSpec skill, List<int> rawBytes) {
+  final layer = skill.sourceLayer ?? 'workflow.yaml';
   final String decoded;
   try {
     decoded = utf8.decode(rawBytes, allowMalformed: false);
   } on FormatException {
     throw FormatException(
-      'Skill "${skill.id}" resource "${skill.resourcePath}" is not valid UTF-8.',
+      '$layer: Skill "${skill.id}" resource "${skill.resourcePath}" is not valid UTF-8.',
     );
   }
   if (decoded.contains('\x00')) {
     throw FormatException(
-      'Skill "${skill.id}" resource "${skill.resourcePath}" contains a NUL byte.',
+      '$layer: Skill "${skill.id}" resource "${skill.resourcePath}" contains a NUL byte.',
     );
   }
   final normalized = decoded.replaceAll('\r\n', '\n');
   final actualDigest = sha256.convert(utf8.encode(normalized)).toString();
   if (actualDigest != skill.sha256) {
     throw FormatException(
-      'Skill "${skill.id}" SHA-256 mismatch for "${skill.resourcePath}": '
+      '$layer: Skill "${skill.id}" SHA-256 mismatch for "${skill.resourcePath}": '
       'expected ${skill.sha256}, got $actualDigest.',
     );
   }
-  _validateSkillFrontMatter(skill, normalized);
+  _validateSkillFrontMatter(skill, normalized, layer);
   return normalized;
 }
 
-void _validateSkillFrontMatter(SkillSpec skill, String normalized) {
+void _validateSkillFrontMatter(
+  SkillSpec skill,
+  String normalized,
+  String layer,
+) {
   final lines = normalized.split('\n');
   if (lines.isEmpty || lines.first != '---') {
     throw FormatException(
-      'Skill "${skill.id}" SKILL.md must start with "---" front matter.',
+      '$layer: Skill "${skill.id}" SKILL.md must start with "---" front matter.',
     );
   }
   var closing = -1;
@@ -96,7 +101,7 @@ void _validateSkillFrontMatter(SkillSpec skill, String normalized) {
   }
   if (closing < 0) {
     throw FormatException(
-      'Skill "${skill.id}" SKILL.md front matter is missing closing "---".',
+      '$layer: Skill "${skill.id}" SKILL.md front matter is missing closing "---".',
     );
   }
   String? foundName;
@@ -119,13 +124,13 @@ void _validateSkillFrontMatter(SkillSpec skill, String normalized) {
   }
   if (foundName != skill.id) {
     throw FormatException(
-      'Skill "${skill.id}" SKILL.md front matter name "$foundName" does not match skill ID "${skill.id}".',
+      '$layer: Skill "${skill.id}" SKILL.md front matter name "$foundName" does not match skill ID "${skill.id}".',
     );
   }
   final body = lines.sublist(closing + 1).join('\n').trim();
   if (body.isEmpty) {
     throw FormatException(
-      'Skill "${skill.id}" SKILL.md must have a nonblank body.',
+      '$layer: Skill "${skill.id}" SKILL.md must have a nonblank body.',
     );
   }
 }
@@ -158,8 +163,9 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
       bytes = resources[path];
     }
     if (bytes == null) {
+      final layer = skill.sourceLayer ?? 'workflow.yaml';
       throw FormatException(
-        'Missing skill resource "$path" for skill "${skill.id}".',
+        '$layer: Missing skill resource "$path" for skill "${skill.id}".',
       );
     }
     final normalized = validateSkillBytes(skill, bytes);
