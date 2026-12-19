@@ -1,6 +1,6 @@
 # Dandori documentation design
 
-The [README draft](README-draft.md) links to three proposed pages: `docs/install.md`, `docs/first-run.md` and `docs/index.md`. The links are relative to the repository root. Once all three pages exist, move the draft to `README.md` and delete `docs/README-draft.md`.
+The [README](../../README.md) links to `docs/install.md`, `docs/first-run.md` and `docs/index.md`. Write Dandori in prose and `dandori` in commands and paths.
 
 ## Where readers start
 
@@ -10,7 +10,7 @@ Put a Docs link back to `docs/index.md` at the top of each guide. End each guide
 
 ## Page map
 
-Page paths below are relative to `docs/`. The index lists only reader guides, grouped by the questions in the first column. Keep design notes in `docs/design/`. Move this proposal there after acceptance and replace the draft link with a link to the published README when it goes live.
+Page paths below are relative to `docs/`. The index lists only reader guides, grouped by the questions in the first column. Keep design notes in `docs/design/`.
 
 | Reader's question | Page and scope | Where to go next |
 | --- | --- | --- |

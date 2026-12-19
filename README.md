@@ -1,5 +1,7 @@
-# dandori
+# Dandori
 
-dandori is a project for open-source teams that plan work with coding agents. The goal is for people to review one proposal and give each agent just the parts of the design its task needs. A team should be able to change trackers without changing how it reviews work.
+Dandori is a local CLI that tracks plans, reviews and tasks in Markdown. It shows which task is ready next and gives you the parts of the design that task needs.
 
-The [first plan](.dandori/plans/p-65ad816e95fc4c97b4ab0269df528f39/plan.md) proposes a Markdown format and a local Dart CLI for reviewing a plan, recording a person's acceptance and working through tasks. There is no CLI to install yet.
+Use the default workflow for plan approval and code review, or define your own in YAML.
+
+[Install Dandori](docs/install.md) · [First run](docs/first-run.md) · [Docs](docs/index.md)

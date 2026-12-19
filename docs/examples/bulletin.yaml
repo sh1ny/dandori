@@ -1,0 +1,25 @@
+schema: 1
+type: workflow
+id: bulletin
+kinds:
+  - id: notice
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: notice-v1
+        format: 1
+        initial: writing
+        hasOwner: true
+        sections:
+          - {id: message, name: Message, shape: prose}
+steps:
+  - {id: writing, formatRef: notice-v1, status: draft}
+  - {id: posted, formatRef: notice-v1, status: published, terminal: true}
+transitions:
+  - id: publish-notice
+    command: publish
+    actor: owner
+    edges:
+      - {id: post, from: writing, to: posted}
