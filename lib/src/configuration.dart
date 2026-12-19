@@ -8,6 +8,7 @@ import 'codec.dart';
 import 'default_workflow_bundle.dart';
 import 'integrity.dart';
 import 'plugin_transport.dart';
+import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'workflow_loader.dart';
@@ -84,9 +85,21 @@ Future<ConfiguredWorkflow> loadWorkflow({
   Future<List<WorkflowSource>> Function()? rereadSources,
   String? projectRoot,
 }) async {
-  if (comparison != null || resources.isNotEmpty) {
+  if (comparison != null) {
     throw UnimplementedError();
   }
+  final copiedResources = <String, WorkflowSource>{};
+  for (final res in resources) {
+    final copy = copyWorkflowSource(res);
+    final normalizedName = normalizeResourcePath(copy.name);
+    if (copiedResources.containsKey(normalizedName)) {
+      throw FormatException('Duplicate workflow resource "$normalizedName".');
+    }
+    copiedResources[normalizedName] = (name: normalizedName, bytes: copy.bytes);
+  }
+  final resourceBytes = <String, List<int>>{
+    for (final entry in copiedResources.entries) entry.key: entry.value.bytes,
+  };
   yaml_subset.YamlMapNode baseNode;
   final patchNodes = <yaml_subset.YamlMapNode>[];
 
@@ -133,11 +146,17 @@ Future<ConfiguredWorkflow> loadWorkflow({
     effectiveNode = patchSummary.document;
   }
 
-  final ({Workflow workflow, CheckRegistry registry}) compiled;
+  final ({
+    Workflow workflow,
+    CheckRegistry registry,
+    List<String> referencedResourcePaths,
+  })
+  compiled;
   try {
     compiled = await compileWorkflowNodeAsync(
       effectiveNode,
       handlers: handlers,
+      resources: resourceBytes,
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
@@ -153,6 +172,13 @@ Future<ConfiguredWorkflow> loadWorkflow({
       );
     }
     rethrow;
+  }
+
+  for (final resPath in compiled.referencedResourcePaths) {
+    final resSource = copiedResources[resPath];
+    if (resSource != null) {
+      initialSources.add(resSource);
+    }
   }
 
   final initialDigests = List<({String name, String digest})>.unmodifiable([

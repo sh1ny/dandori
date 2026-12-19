@@ -10,6 +10,7 @@ import 'codec.dart';
 import 'configuration.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
+import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'yaml_subset.dart';
@@ -70,6 +71,7 @@ const Set<String> _workflowTopLevelKeys = {
   'readCommands',
   'evidenceFields',
   'providers',
+  'skills',
   'levels',
   'triageTriggers',
   'designProfiles',
@@ -119,6 +121,7 @@ const Set<String> _stepKeys = {
   'status',
   'terminal',
   'role',
+  'skill',
   'triggers',
 };
 
@@ -156,6 +159,7 @@ const Set<String> _checkRefKeys = {'id', 'name', 'params'};
 const Set<String> _guardKeys = {'id', 'name', 'params'};
 const Set<String> _loopKeys = {'id', 'limit'};
 const Set<String> _providerKeys = {'id'};
+const Set<String> _skillKeys = {'id', 'version', 'directory', 'sha256'};
 const Set<String> _triggerKeys = {'id', 'on', 'actions'};
 const Set<String> _actionBindingKeys = {'id', 'name', 'params', 'outputs'};
 const Set<String> _outputsKeys = {'sections', 'evidence'};
@@ -205,10 +209,12 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
   List<HandlerSpec> extraHandlers = const [],
+  Map<String, List<int>> resources = const {},
   CheckRegistry? baseRegistry,
 }) {
   final compiler = _WorkflowCompiler(root);
   final parsed = compiler.compile();
+  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
   final allHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
@@ -218,39 +224,75 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     allHandlers,
   );
 
-  compiler.validateHandlersAndContracts(parsed.workflow, parsed, registry);
-  registry.validateWorkflow(parsed.workflow);
+  compiler.validateHandlersAndContracts(
+    resolvedSkills.workflow,
+    parsed,
+    registry,
+  );
+  registry.validateWorkflow(resolvedSkills.workflow);
 
-  return (workflow: parsed.workflow, registry: registry);
+  return (workflow: resolvedSkills.workflow, registry: registry);
 }
 
 /// Async variant of [compileWorkflowNode] that validates the workflow schema
 /// and provider declarations first, invokes [resolveProviders] to validate
 /// grants and describe external providers, then validates all handler bindings
 /// and contracts against the unified [CheckRegistry].
-Future<({Workflow workflow, CheckRegistry registry})> compileWorkflowNodeAsync(
+Future<
+  ({
+    Workflow workflow,
+    CheckRegistry registry,
+    List<String> referencedResourcePaths,
+  })
+>
+compileWorkflowNodeAsync(
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
+  Map<String, List<int>> resources = const {},
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
   final compiler = _WorkflowCompiler(root);
   final parsed = compiler.compile();
+  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
   final localHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
   ];
-  final pluginHandlers = await resolveProviders(parsed.workflow.providers);
+  final pluginHandlers = await resolveProviders(
+    resolvedSkills.workflow.providers,
+  );
   final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers([
     ...localHandlers,
     ...pluginHandlers,
   ]);
 
-  compiler.validateHandlersAndContracts(parsed.workflow, parsed, registry);
-  registry.validateWorkflow(parsed.workflow);
+  compiler.validateHandlersAndContracts(
+    resolvedSkills.workflow,
+    parsed,
+    registry,
+  );
+  registry.validateWorkflow(resolvedSkills.workflow);
 
-  return (workflow: parsed.workflow, registry: registry);
+  return (
+    workflow: resolvedSkills.workflow,
+    registry: registry,
+    referencedResourcePaths: resolvedSkills.referencedResourcePaths,
+  );
+}
+
+/// Compiles a workflow node and validates its schema and skill resources
+/// without resolving external providers or validating live handler bindings.
+/// Used by `dandori setup`.
+({Workflow workflow, List<String> referencedResourcePaths})
+compileWorkflowNodeForSetup(
+  YamlMapNode root, {
+  Map<String, List<int>> resources = const {},
+}) {
+  final compiler = _WorkflowCompiler(root);
+  final parsed = compiler.compile();
+  return resolveWorkflowSkills(parsed.workflow, resources);
 }
 
 HandlerSpec parseWorkflowHandlerSpec(WorkflowHandler handler) {
@@ -1082,6 +1124,58 @@ class _WorkflowCompiler {
       }
     }
 
+    // Parse optional skills.
+    final skills = <SkillSpec>[];
+    final skillsById = <String, SkillSpec>{};
+    final seenSkillLowerIds = <String>{};
+    final skillsNode = _optList(root, 'skills');
+    if (skillsNode != null) {
+      for (final item in skillsNode.items) {
+        final map = _asMap(item, 'skill');
+        _checkClosedKeys(map, _skillKeys, 'skill');
+        final id = _reqId(map, 'id', 'skill');
+        if (skillsById.containsKey(id) ||
+            !seenSkillLowerIds.add(id.toLowerCase())) {
+          _fail(map, 'Duplicate or colliding skill ID "$id".');
+        }
+        final versionNode = map['version'];
+        final version = _reqString(map, 'version');
+        if (!exactSemverPattern.hasMatch(version)) {
+          _fail(
+            versionNode!,
+            'Skill "$id" version "$version" must be an exact major.minor.patch string.',
+          );
+        }
+        final dirNode = map['directory'];
+        final directory = _reqString(map, 'directory');
+        try {
+          validateSkillDirectory(directory, id);
+        } on FormatException catch (e) {
+          _fail(dirNode!, e.message);
+        }
+        final shaNode = map['sha256'];
+        final sha = _reqString(map, 'sha256');
+        if (!digestHexPattern.hasMatch(sha)) {
+          _fail(
+            shaNode!,
+            'Skill "$id" sha256 "$sha" must be 64 lowercase hex digits.',
+          );
+        }
+        final sourceLayer = dirNode!.sourceName;
+        final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
+        final spec = SkillSpec(
+          id: id,
+          version: version,
+          directory: directory,
+          sha256: sha,
+          sourceLayer: sourceLayer,
+          resourcePath: resourcePath,
+        );
+        skills.add(spec);
+        skillsById[id] = spec;
+      }
+    }
+
     // Parse optional levels.
     final levels = <LevelSpec>[];
     final levelsById = <String, LevelSpec>{};
@@ -1855,6 +1949,13 @@ class _WorkflowCompiler {
           );
         }
       }
+      final skillId = _optString(smap, 'skill');
+      if (skillId != null && !skillsById.containsKey(skillId)) {
+        _fail(
+          smap['skill']!,
+          'Step "$id" references unknown skill "$skillId".',
+        );
+      }
       final parsedTriggers = _parseTriggers(
         smap,
         allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
@@ -1866,6 +1967,7 @@ class _WorkflowCompiler {
         status: status,
         terminal: terminal,
         role: role,
+        skill: skillId,
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
@@ -2749,6 +2851,7 @@ class _WorkflowCompiler {
         for (final entry in stepsById.entries) entry.key: entry.value.spec,
       }),
       providers: List<String>.unmodifiable(providers),
+      skills: List<SkillSpec>.unmodifiable(skills),
       levels: List<LevelSpec>.unmodifiable(levels),
       triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
       designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),

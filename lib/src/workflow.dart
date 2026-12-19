@@ -226,6 +226,36 @@ class LoopSpec {
   final int limit;
 }
 
+class SkillSpec {
+  const SkillSpec({
+    required this.id,
+    required this.version,
+    required this.directory,
+    required this.sha256,
+    this.sourceLayer,
+    this.resourcePath,
+    this.instructions,
+  });
+
+  final String id;
+  final String version;
+  final String directory;
+  final String sha256;
+  final String? sourceLayer;
+  final String? resourcePath;
+  final String? instructions;
+
+  SkillSpec withInstructions(String normalizedInstructions) => SkillSpec(
+    id: id,
+    version: version,
+    directory: directory,
+    sha256: sha256,
+    sourceLayer: sourceLayer,
+    resourcePath: resourcePath,
+    instructions: normalizedInstructions,
+  );
+}
+
 class StepSpec {
   const StepSpec({
     required this.id,
@@ -233,6 +263,7 @@ class StepSpec {
     required this.status,
     this.terminal = false,
     this.role,
+    this.skill,
     this.triggers = const [],
   });
 
@@ -241,6 +272,7 @@ class StepSpec {
   final String status;
   final bool terminal;
   final StepRole? role;
+  final String? skill;
   final List<TriggerSpec> triggers;
 }
 
@@ -504,6 +536,7 @@ class Workflow {
     this.loops = const {},
     this.steps = const {},
     this.providers = const [],
+    this.skills = const [],
     this.levels = const [],
     this.triageTriggers = const [],
     this.designProfiles = const [],
@@ -533,11 +566,19 @@ class Workflow {
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
   final List<String> providers;
+  final List<SkillSpec> skills;
   final List<LevelSpec> levels;
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
   final List<RatingScaleSpec> ratingScales;
   final bool fromYaml;
+
+  SkillSpec? skillById(String id) {
+    for (final s in skills) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
 
   LevelSpec? levelById(String id) {
     for (final l in levels) {
@@ -661,6 +702,7 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       loops: workflow.loops,
       steps: workflow.steps,
       providers: workflow.providers,
+      skills: workflow.skills,
       levels: workflow.levels,
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,
