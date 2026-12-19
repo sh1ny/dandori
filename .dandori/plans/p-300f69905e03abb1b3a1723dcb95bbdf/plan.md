@@ -2,7 +2,7 @@
 format: 2
 id: "p-300f69905e03abb1b3a1723dcb95bbdf"
 kind: "plan"
-status: "accepted"
+status: "done"
 summary: "Use design triage and code changes to choose reviewer skills. Ship and install workflow skills, require review and CI evidence before story closure, record approval channels and exercise a custom workflow in native CI."
 owner: "sh1ny"
 parent: null
@@ -30,8 +30,9 @@ history:
   - {"action":"accept","to":"accepted","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-19T12:13:25Z","pass":18,"assurance":"attested"}
   - {"action":"edit","to":"accepted","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:15:57Z","section":"Notes"}
   - {"action":"edit","to":"accepted","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:26:09Z","section":"Notes"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-19T17:15:01Z","reason":"Recorded by Ormy for the owner (item 554, owner chose \"You record it for me\"). All seven stories passed Opus code review; Opus final pass called PR #6 ready at 120468b. Unfiltered CI green on ubuntu, macos and windows at c104e76: https://github.com/sh1ny/dandori/actions/runs/50515202296 . Store check OK."}
 locks: {"Why":"d2f894b0afbfab70623d656d988c5bd243616cbefc020f114226e7a87e1744d7","What":"ba88b15bf4f36792deec4f1b4f16055f535b0d81e54ac5f974b52ebb2c8ba8b6","Risk":"88311b176ac3821e0e30bb4e8c0d60f39f271dd9dde577df0a8dfecf0d95f1bd","Plan":"8e4475ba2b733c0306c4d015490d1a4655d3df7716313aa93a4dfe665bc28789","Design":"22781b5df3709bb26f1c8b40405131350fcad96b50ccd3b7cecab893146a9dfd","Acceptance":"f9866199a1bde57531e743e0436e5a1f8a04ec90f4cfe8a12441f0a2ecf785cf","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","title":"273203162ec371718278ba6ffee12263b9ce97e639ad95e40501ea8dad8d13b2","summary":"5e2c7a3b022a9b8dcb45342bb79e22c88989360ba801b26f94eac702b9cedc03","identity":"c32dea4b8b66518c4da7bd2dec44fed7e80f6d66049a6bfe37c447e4f977dfc6"}
-seal: {"metadata":"ae517dc64f159d34428eb670cb093c470558efaf7fa0a8721cc7e41b8f5779c5","structure":"f53738faed48abd2f966e9430ac657ae267e6583c0af193011b4815257f8ec98","Why":"d2f894b0afbfab70623d656d988c5bd243616cbefc020f114226e7a87e1744d7","What":"ba88b15bf4f36792deec4f1b4f16055f535b0d81e54ac5f974b52ebb2c8ba8b6","Risk":"88311b176ac3821e0e30bb4e8c0d60f39f271dd9dde577df0a8dfecf0d95f1bd","Plan":"8e4475ba2b733c0306c4d015490d1a4655d3df7716313aa93a4dfe665bc28789","Design":"22781b5df3709bb26f1c8b40405131350fcad96b50ccd3b7cecab893146a9dfd","Acceptance":"f9866199a1bde57531e743e0436e5a1f8a04ec90f4cfe8a12441f0a2ecf785cf","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","Notes":"b2f2546d38bd95454f42ef3c1e79c4731dc11d0f77baded7775533af9cd5cf42"}
+seal: {"metadata":"bc338e04842661a39b4f554f3d885c3c22904c4ddeafb73bd3d69174ab0c9d98","structure":"f53738faed48abd2f966e9430ac657ae267e6583c0af193011b4815257f8ec98","Why":"d2f894b0afbfab70623d656d988c5bd243616cbefc020f114226e7a87e1744d7","What":"ba88b15bf4f36792deec4f1b4f16055f535b0d81e54ac5f974b52ebb2c8ba8b6","Risk":"88311b176ac3821e0e30bb4e8c0d60f39f271dd9dde577df0a8dfecf0d95f1bd","Plan":"8e4475ba2b733c0306c4d015490d1a4655d3df7716313aa93a4dfe665bc28789","Design":"22781b5df3709bb26f1c8b40405131350fcad96b50ccd3b7cecab893146a9dfd","Acceptance":"f9866199a1bde57531e743e0436e5a1f8a04ec90f4cfe8a12441f0a2ecf785cf","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","Notes":"b2f2546d38bd95454f42ef3c1e79c4731dc11d0f77baded7775533af9cd5cf42"}
 ---
 # Code review in the default workflow, with optional reviewers
 
