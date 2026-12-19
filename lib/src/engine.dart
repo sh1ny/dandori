@@ -3364,7 +3364,7 @@ class DandoriEngine {
       try {
         decisionId = validateApprovalProviderReply(
           reply: rawReply,
-          expectedSubject: approvalSubject!,
+          expectedSubject: approvalSubject,
           expectedChannel: approvalBinding.id,
           expectedRef: staged.approvalRef!,
           expectedOwner: staged.graph.effectiveOwnerOf(id),
@@ -3386,7 +3386,7 @@ class DandoriEngine {
       }
       approvalReceipt = <String, Object?>{
         'provider': approvalBinding.provider,
-        'subject': approvalSubject!,
+        'subject': approvalSubject,
         'reference': staged.approvalRef!,
         'decisionId': decisionId,
       };
