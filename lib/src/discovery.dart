@@ -717,10 +717,12 @@ String? selectNextReadyTask(
   return null;
 }
 
-/// Builds completion guidance for [id] if it is a live parent whose children
-/// are all closed and that declares a completion transition; otherwise returns
-/// null.
-Map<String, Object?>? buildWaitingParentGuidance(
+typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
+
+/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
+/// live parent whose children are all closed and that declares a completion
+/// transition; otherwise returns null.
+ParentGuidance? buildWaitingParentGuidanceDetails(
   GraphSnapshot graph,
   String id,
 ) {
@@ -800,49 +802,60 @@ Map<String, Object?>? buildWaitingParentGuidance(
     }
   }
 
-  return {
-    'id': id,
-    'title': stored.item.title,
-    'kind': kindSpec.name,
-    'revision': stored.revision,
-    'person': responsible,
-    'role': actorRoleLabel(completion.actor),
-    'command': command,
-    'prerequisite': prerequisite,
-  };
+  return (
+    data: {
+      'id': id,
+      'title': stored.item.title,
+      'kind': kindSpec.name,
+      'revision': stored.revision,
+      'person': responsible,
+      'role': actorRoleLabel(completion.actor),
+      'command': command,
+      'prerequisite': prerequisite,
+    },
+    actorRole: completion.actor,
+  );
 }
+
+/// Builds completion guidance for [id] if it is a live parent whose children
+/// are all closed and that declares a completion transition; otherwise returns
+/// null.
+Map<String, Object?>? buildWaitingParentGuidance(
+  GraphSnapshot graph,
+  String id,
+) => buildWaitingParentGuidanceDetails(graph, id)?.data;
 
 /// Builds the no-ready-task payload with explanation reason and waiting
 /// parents evaluated through the workflow's completion transition and
 /// [CheckRegistry].
-Map<String, Object?> buildNoReadyPayload(
-  GraphSnapshot graph, {
-  String? planId,
-  String? person,
-}) {
+({Map<String, Object?> payload, List<ParentGuidance> parents})
+buildNoReadyDetails(GraphSnapshot graph, {String? planId, String? person}) {
   final reason = _explainNoReadyTask(graph, planId: planId, person: person);
-  final parents = <Map<String, Object?>>[];
+  final parents = <ParentGuidance>[];
 
   for (final id in graph.orderedIds) {
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    final guidance = buildWaitingParentGuidance(graph, id);
+    final guidance = buildWaitingParentGuidanceDetails(graph, id);
     if (guidance != null) {
       parents.add(guidance);
     }
   }
 
-  return {'item': null, 'reason': reason, 'parents': parents};
+  return (
+    payload: {
+      'item': null,
+      'reason': reason,
+      'parents': [for (final p in parents) p.data],
+    },
+    parents: parents,
+  );
 }
 
-ActorRole? _actorRoleFromLabel(String label) => switch (label) {
-  'author' => ActorRole.author,
-  'reviewer' => ActorRole.reviewer,
-  'owner' => ActorRole.owner,
-  'assignee' => ActorRole.assignee,
-  'author or owner' => ActorRole.authorOrOwner,
-  'person' => ActorRole.directPerson,
-  _ => null,
-};
+Map<String, Object?> buildNoReadyPayload(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) => buildNoReadyDetails(graph, planId: planId, person: person).payload;
 
 String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
   ActorRole.owner => 'owner-only ($person; --agent is forbidden)',
@@ -855,19 +868,15 @@ String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
 };
 
 String renderParentGuidancePlain(
-  Map<String, Object?> parent, {
-  ActorRole? actorRole,
+  ParentGuidance guidance, {
   String indent = '',
 }) {
+  final parent = guidance.data;
   final buffer = StringBuffer();
-  final roleLabel = parent['role'] as String;
-  final resolvedRole = actorRole ?? _actorRoleFromLabel(roleLabel);
   final person = parent['person'] as String;
   final command = parent['command'] as String;
   final prereq = parent['prerequisite'] as String?;
-  final roleNote = resolvedRole != null
-      ? _formatActorRoleSummary(resolvedRole, person)
-      : '$roleLabel ($person)';
+  final roleNote = _formatActorRoleSummary(guidance.actorRole, person);
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
@@ -880,10 +889,12 @@ String renderParentGuidancePlain(
   return buffer.toString();
 }
 
-String renderNoReadyPlain(Map<String, Object?> payload) {
+String renderNoReadyPlain(
+  Map<String, Object?> payload, {
+  List<ParentGuidance> parents = const [],
+}) {
   final buffer = StringBuffer();
   buffer.writeln('No ready task: ${payload['reason']}');
-  final parents = (payload['parents'] as List).cast<Map<String, Object?>>();
   if (parents.isNotEmpty) {
     buffer.writeln();
     buffer.writeln('Parents awaiting completion:');

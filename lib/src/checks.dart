@@ -139,8 +139,8 @@ class HandlerSpec {
   final FutureOr<Fields> Function(Fields params, Fields context) invoke;
 }
 
-/// Engine-protected event/record fields that custom actions may never write.
-const Set<String> protectedActionOutputFields = {
+/// Fixed engine envelope and event base keys that custom actions may never write.
+const Set<String> engineEnvelopeOutputFields = {
   'action',
   'to',
   'person',
@@ -151,15 +151,37 @@ const Set<String> protectedActionOutputFields = {
   'id',
   'kind',
   'format',
-  'owner',
   'history',
   'locks',
-  'pass',
-  'assurance',
-  'section',
-  'sections',
-  'confirmation',
+  'seal',
+  'title',
+  'revision',
 };
+
+/// Returns true when [fieldName] is protected from custom action output writes
+/// under [workflow]: either a fixed engine envelope/event key, the workflow's
+/// edit target field, `owner` when any kind declares ownership, or an evidence
+/// field whose declared kind is engine-produced (pass position, locks map,
+/// constant attestation, ordered section list, or edit target).
+bool isProtectedActionOutputField(Workflow workflow, String fieldName) {
+  if (engineEnvelopeOutputFields.contains(fieldName)) return true;
+  if (fieldName == workflow.editSectionField) return true;
+  if (fieldName == 'owner' && workflow.allKindSpecs.any((k) => k.hasOwner)) {
+    return true;
+  }
+  final evSpec = workflow.evidenceFields[fieldName];
+  if (evSpec != null) {
+    return switch (evSpec.kind) {
+      EvidenceKind.passPosition ||
+      EvidenceKind.locksMap ||
+      EvidenceKind.constantString ||
+      EvidenceKind.orderedSectionList ||
+      EvidenceKind.editSectionTarget => true,
+      EvidenceKind.nonblankText || EvidenceKind.structuredJson => false,
+    };
+  }
+  return false;
+}
 
 /// A named workflow check registered with the engine.
 ///
@@ -614,15 +636,18 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
           if (!ctx.graph.byId.containsKey(depId)) continue;
           final depKind = ctx.graph.kindOf(depId);
           final depStatus = ctx.graph.statusOf(depId);
-          if (depKind.doneStatus != null && depStatus != depKind.doneStatus) {
+          if (depKind.doneStatus == null || depStatus != depKind.doneStatus) {
+            final expected = depKind.doneStatus == null
+                ? 'a completed status'
+                : '"${depKind.doneStatus}"';
             return Diagnostic(
               location: ctx.id,
               field: 'depends',
               rule: 'graph.unfinished_dependency',
               reason:
-                  'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not "${depKind.doneStatus}".',
+                  'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not $expected.',
               repair:
-                  'Finish "$depId" before running "${ctx.action}" on "${ctx.id}".',
+                  'Complete "$depId" before running "${ctx.action}" on "${ctx.id}".',
             );
           }
         }
@@ -636,15 +661,17 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
         if (kindSpec.allowedChildren.isEmpty) return null;
         final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
         if (children.isEmpty) {
-          final doneLabel = kindSpec.doneStatus ?? 'done';
+          final doneLabel = kindSpec.doneStatus == null
+              ? 'completed'
+              : '"${kindSpec.doneStatus}"';
           return Diagnostic(
             location: ctx.id,
             field: 'status',
             rule: 'graph.no_done_child',
             reason:
-                '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one "$doneLabel" child.',
+                '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one $doneLabel child.',
             repair:
-                'Create and finish at least one child under "${ctx.id}", or drop it.',
+                'Create and complete at least one child under "${ctx.id}", or close it.',
           );
         }
         var doneCount = 0;

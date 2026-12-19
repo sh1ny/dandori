@@ -1,0 +1,36 @@
+schema: 1
+type: schema
+defaults:
+  formatVersion: 1
+  summaryMaxScalarLength: 240
+  summaryFieldName: summary
+  fieldOrder:
+    - format
+    - id
+    - kind
+    - status
+    - summary
+    - owner
+    - assignee
+    - parent
+    - depends
+    - design
+    - history
+    - locks
+  cliChannel: cli
+  bootstrapChannel: bootstrap
+  createAction: create
+  editAction: edit
+  editSectionField: section
+  importAction: import
+  lockExtraFields:
+    - title
+    - summary
+    - identity
+  titleLockKey: title
+  identityLockKey: identity
+  identityLockFields:
+    - format
+    - id
+    - kind
+    - owner

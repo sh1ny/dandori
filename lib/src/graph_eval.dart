@@ -728,12 +728,7 @@ Future<TriggerActionResult> executeTriggerActions({
             );
           }
           final evSpec = workflow.evidenceFields[evId];
-          final isProtected =
-              protectedActionOutputFields.contains(evId) ||
-              (evSpec != null &&
-                  evSpec.kind != EvidenceKind.nonblankText &&
-                  evSpec.kind != EvidenceKind.structuredJson);
-          if (isProtected) {
+          if (isProtectedActionOutputField(workflow, evId)) {
             return fail(
               Diagnostic(
                 location: id,

@@ -802,15 +802,19 @@ class DandoriEngine {
       );
     }
 
-    final noReady = buildNoReadyPayload(
+    final noReady = buildNoReadyDetails(
       graph,
       planId: resolvedPlanId,
       person: person,
     );
     if (args.json) {
-      return _okJson(noReady);
+      return _okJson(noReady.payload);
     }
-    return (code: 0, out: renderNoReadyPlain(noReady), err: '');
+    return (
+      code: 0,
+      out: renderNoReadyPlain(noReady.payload, parents: noReady.parents),
+      err: '',
+    );
   }
 
   Future<Result> _runCreate(
@@ -3391,7 +3395,7 @@ class DandoriEngine {
     return null;
   }
 
-  Map<String, Object?>? _computeClosedParentHint({
+  ParentGuidance? _computeClosedParentHint({
     required Snapshot snapshot,
     required KindSpec kindSpec,
     required String previousStatus,
@@ -3405,7 +3409,7 @@ class DandoriEngine {
     if (parentId == null) return null;
     final afterGraph = _analyzeSnapshot(snapshot);
     if (!afterGraph.byId.containsKey(parentId)) return null;
-    return buildWaitingParentGuidance(afterGraph, parentId);
+    return buildWaitingParentGuidanceDetails(afterGraph, parentId);
   }
 
   Result _writeSuccessResult({
@@ -3417,7 +3421,7 @@ class DandoriEngine {
     String? note,
     Map<String, Object?> extraData = const {},
     String? extraPlain,
-    Map<String, Object?>? parentHint,
+    ParentGuidance? parentHint,
   }) {
     if (json) {
       return _okJson({
@@ -3426,7 +3430,7 @@ class DandoriEngine {
         'revision': revision,
         if (preview) 'preview': true,
         if (note != null) 'note': note,
-        if (parentHint != null) 'parent': parentHint,
+        if (parentHint != null) 'parent': parentHint.data,
         for (final entry in extraData.entries)
           if (!_engineResultBaseKeys.contains(entry.key))
             entry.key: entry.value,

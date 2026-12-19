@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'checks.dart';
 import 'codec.dart';
 import 'configuration.dart';
+import 'default_workflow_bundle.dart';
 import 'engine.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -36,20 +37,17 @@ const Set<String> _reservedMetadataFields = {
   'revision',
 };
 
-const List<String> _defaultFieldOrder = [
-  'format',
-  'id',
-  'kind',
-  'status',
-  'summary',
-  'owner',
-  'assignee',
-  'parent',
-  'depends',
-  'design',
-  'history',
-  'locks',
-];
+/// Parsed defaults loaded from the shipped `lib/workflows/schema-v1.yaml`.
+final Fields _schemaV1Defaults = (() {
+  final doc = parseWorkflowYamlNode((
+    name: 'schema-v1.yaml',
+    bytes: bundledSchemaV1Bytes,
+  )).toPlain();
+  return Map<String, Object?>.unmodifiable(doc['defaults'] as Fields);
+})();
+
+List<String> _schemaDefaultStringList(String key) =>
+    List<String>.unmodifiable((_schemaV1Defaults[key] as List).cast<String>());
 
 const Set<String> _workflowTopLevelKeys = {
   'schema',
@@ -884,7 +882,9 @@ class _WorkflowCompiler {
     }
 
     final workflowId = _reqId(root, 'id', 'workflow');
-    final formatVersion = _optInt(root, 'formatVersion') ?? 1;
+    final formatVersion =
+        _optInt(root, 'formatVersion') ??
+        (_schemaV1Defaults['formatVersion'] as int);
     if (formatVersion < 1) {
       _fail(
         root['formatVersion']!,
@@ -892,38 +892,56 @@ class _WorkflowCompiler {
       );
     }
     final summaryMaxScalarLength =
-        _optInt(root, 'summaryMaxScalarLength') ?? 240;
+        _optInt(root, 'summaryMaxScalarLength') ??
+        (_schemaV1Defaults['summaryMaxScalarLength'] as int);
     if (summaryMaxScalarLength < 1) {
       _fail(
         root['summaryMaxScalarLength']!,
         'summaryMaxScalarLength must be positive.',
       );
     }
-    final summaryFieldName = _optString(root, 'summaryFieldName') ?? 'summary';
+    final summaryFieldName =
+        _optString(root, 'summaryFieldName') ??
+        (_schemaV1Defaults['summaryFieldName'] as String);
     final fieldOrderNode = _optList(root, 'fieldOrder');
     final fieldOrder = fieldOrderNode == null
-        ? List<String>.unmodifiable(_defaultFieldOrder)
+        ? _schemaDefaultStringList('fieldOrder')
         : List<String>.unmodifiable(
             _stringList(fieldOrderNode, 'fieldOrder', unique: true),
           );
-    final cliChannel = _optString(root, 'cliChannel') ?? 'cli';
+    final cliChannel =
+        _optString(root, 'cliChannel') ??
+        (_schemaV1Defaults['cliChannel'] as String);
     final bootstrapChannel =
-        _optString(root, 'bootstrapChannel') ?? 'bootstrap';
-    final createAction = _optString(root, 'createAction') ?? 'create';
-    final editAction = _optString(root, 'editAction') ?? 'edit';
-    final editSectionField = _optString(root, 'editSectionField') ?? 'section';
-    final importAction = _optString(root, 'importAction') ?? 'import';
+        _optString(root, 'bootstrapChannel') ??
+        (_schemaV1Defaults['bootstrapChannel'] as String);
+    final createAction =
+        _optString(root, 'createAction') ??
+        (_schemaV1Defaults['createAction'] as String);
+    final editAction =
+        _optString(root, 'editAction') ??
+        (_schemaV1Defaults['editAction'] as String);
+    final editSectionField =
+        _optString(root, 'editSectionField') ??
+        (_schemaV1Defaults['editSectionField'] as String);
+    final importAction =
+        _optString(root, 'importAction') ??
+        (_schemaV1Defaults['importAction'] as String);
     final lockExtraNode = _optList(root, 'lockExtraFields');
     final lockExtraFields = lockExtraNode == null
-        ? List<String>.unmodifiable(const ['title', 'summary', 'identity'])
+        ? _schemaDefaultStringList('lockExtraFields')
         : List<String>.unmodifiable(
             _stringList(lockExtraNode, 'lockExtraFields', unique: true),
           );
-    final titleLockKey = _optString(root, 'titleLockKey') ?? 'title';
-    final identityLockKey = _optString(root, 'identityLockKey') ?? 'identity';
+    final titleLockKey =
+        _optString(root, 'titleLockKey') ??
+        (_schemaV1Defaults['titleLockKey'] as String);
+    final identityLockKey =
+        _optString(root, 'identityLockKey') ??
+        (_schemaV1Defaults['identityLockKey'] as String);
     final identityLockNode = _optList(root, 'identityLockFields');
     final identityLockFields = identityLockNode == null
-        ? List<String>.unmodifiable(const ['format', 'id', 'kind', 'owner'])
+        ? _schemaDefaultStringList('identityLockFields')
         : List<String>.unmodifiable(
             _stringList(identityLockNode, 'identityLockFields', unique: true),
           );
@@ -1896,13 +1914,11 @@ class _WorkflowCompiler {
       final successNote = _optString(tmap, 'successNote');
 
       // Enforce that any transition granting children (owner acceptance) or
-      // requiring an attested constant assurance cannot drop terminalConfirm.
+      // requiring an engine constant attestation cannot drop terminalConfirm.
       final requiresAttestation =
           grantsChildren ||
           requiredFields.any(
-            (f) =>
-                f == 'assurance' &&
-                evidenceFields[f]?.kind == EvidenceKind.constantString,
+            (f) => evidenceFields[f]?.kind == EvidenceKind.constantString,
           );
       if (requiresAttestation &&
           !guards.any((g) => g.name == 'terminalConfirm')) {
@@ -2173,6 +2189,12 @@ class _WorkflowCompiler {
             case null:
               break;
           }
+        }
+        if (pf.allowsDependencyTarget && doneStatus == null) {
+          _fail(
+            pf.node,
+            'Format "${pf.id}" enables allowsDependencyTarget but declares no step with role: done.',
+          );
         }
         // If no explicit role: done step exists, leave doneStatus null unless
         // there is a single terminal step? Wait: leaving doneStatus null when
@@ -2523,12 +2545,7 @@ class _WorkflowCompiler {
         }
         for (final evId in binding.outputs.evidence) {
           final evSpec = workflow.evidenceFields[evId];
-          final isProtected =
-              protectedActionOutputFields.contains(evId) ||
-              (evSpec != null &&
-                  evSpec.kind != EvidenceKind.nonblankText &&
-                  evSpec.kind != EvidenceKind.structuredJson);
-          if (isProtected) {
+          if (isProtectedActionOutputField(workflow, evId)) {
             _fail(
               tnode,
               'workflow.protected_output: Action "${binding.id}" in $context cannot declare protected output field "$evId".',

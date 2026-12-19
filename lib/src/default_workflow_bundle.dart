@@ -1,5 +1,5 @@
 // GENERATED CODE - DO NOT MODIFY BY HAND.
-// Source: lib/workflows/default.yaml
+// Sources: lib/workflows/default.yaml, lib/workflows/schema-v1.yaml
 // Run: dart run tool/bundle_default_workflow.dart
 
 import 'dart:convert';
@@ -318,4 +318,20 @@ final Uint8List bundledDefaultWorkflowBytes = base64Decode(
   'a2VkLCBmcm9tOiB0YXNrLWJsb2NrZWQsIHRvOiB0YXNrLWRyb3BwZWR9Cmxvb3BzOgogIC0g'
   'e2lkOiBwbGFuLXJldHVybnMsIGxpbWl0OiAxMDB9CiAgLSB7aWQ6IHdvcmstYmxvY2tzLCBs'
   'aW1pdDogMTAwfQo=',
+);
+
+/// Exact UTF-8 bytes of the shipped `lib/workflows/schema-v1.yaml`.
+final Uint8List bundledSchemaV1Bytes = base64Decode(
+  'c2NoZW1hOiAxCnR5cGU6IHNjaGVtYQpkZWZhdWx0czoKICBmb3JtYXRWZXJzaW9uOiAxCiAg'
+  'c3VtbWFyeU1heFNjYWxhckxlbmd0aDogMjQwCiAgc3VtbWFyeUZpZWxkTmFtZTogc3VtbWFy'
+  'eQogIGZpZWxkT3JkZXI6CiAgICAtIGZvcm1hdAogICAgLSBpZAogICAgLSBraW5kCiAgICAt'
+  'IHN0YXR1cwogICAgLSBzdW1tYXJ5CiAgICAtIG93bmVyCiAgICAtIGFzc2lnbmVlCiAgICAt'
+  'IHBhcmVudAogICAgLSBkZXBlbmRzCiAgICAtIGRlc2lnbgogICAgLSBoaXN0b3J5CiAgICAt'
+  'IGxvY2tzCiAgY2xpQ2hhbm5lbDogY2xpCiAgYm9vdHN0cmFwQ2hhbm5lbDogYm9vdHN0cmFw'
+  'CiAgY3JlYXRlQWN0aW9uOiBjcmVhdGUKICBlZGl0QWN0aW9uOiBlZGl0CiAgZWRpdFNlY3Rp'
+  'b25GaWVsZDogc2VjdGlvbgogIGltcG9ydEFjdGlvbjogaW1wb3J0CiAgbG9ja0V4dHJhRmll'
+  'bGRzOgogICAgLSB0aXRsZQogICAgLSBzdW1tYXJ5CiAgICAtIGlkZW50aXR5CiAgdGl0bGVM'
+  'b2NrS2V5OiB0aXRsZQogIGlkZW50aXR5TG9ja0tleTogaWRlbnRpdHkKICBpZGVudGl0eUxv'
+  'Y2tGaWVsZHM6CiAgICAtIGZvcm1hdAogICAgLSBpZAogICAgLSBraW5kCiAgICAtIG93bmVy'
+  'Cg==',
 );
