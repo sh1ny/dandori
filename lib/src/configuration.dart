@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'checks.dart';
 import 'codec.dart';
 import 'default_workflow_bundle.dart';
+import 'git_comparison.dart';
 import 'integrity.dart';
 import 'plugin_transport.dart';
 import 'skills.dart';
@@ -27,7 +28,7 @@ abstract interface class ComparisonSource {
   Future<List<int>> blob(String object);
 }
 
-ComparisonSource gitComparison(String root) => throw UnimplementedError();
+ComparisonSource gitComparison(String root) => LocalGitComparisonSource(root);
 
 typedef WorkflowHandler = ({
   String name,
