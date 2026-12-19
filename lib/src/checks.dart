@@ -391,7 +391,7 @@ class CheckRegistry {
     }
     final allTransitions = <String>{};
     for (final kind in workflow.allKindSpecs) {
-      final seenVerdictRoles = <VerdictRole>{};
+      final seenVerdictRoles = <(String, VerdictRole)>{};
       for (final transition in kind.transitions.values) {
         if (reservedCommands.contains(transition.action)) {
           throw FormatException(
@@ -406,11 +406,17 @@ class CheckRegistry {
           );
         }
         allTransitions.add(transition.action);
-        if (transition.verdictRole != null &&
-            !seenVerdictRoles.add(transition.verdictRole!)) {
-          throw FormatException(
-            'Workflow kind "${kind.name}" declares duplicate verdictRole "${transition.verdictRole!.name}".',
-          );
+        if (transition.verdictRole != null) {
+          final fromStatuses = transition.from.isEmpty
+              ? const <String>['']
+              : transition.from;
+          for (final from in fromStatuses) {
+            if (!seenVerdictRoles.add((from, transition.verdictRole!))) {
+              throw FormatException(
+                'Workflow kind "${kind.name}" declares duplicate verdictRole "${transition.verdictRole!.name}" from status "$from".',
+              );
+            }
+          }
         }
         var structuredFieldCount = 0;
         for (final fieldName in transition.requiredFields) {

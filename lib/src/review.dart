@@ -1450,7 +1450,11 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
   final isPassTransition = role == VerdictRole.pass;
 
   if (mustRequest && isPassTransition) {
-    final requestAction = _siblingReviewAction(kindSpec, VerdictRole.request);
+    final requestAction = _siblingReviewAction(
+      kindSpec,
+      transition,
+      VerdictRole.request,
+    );
     final reasons = <String>[
       if (remainingBlockers.isNotEmpty)
         'open blockers: ${remainingBlockers.map((f) => f.id).join(', ')}',
@@ -1472,7 +1476,11 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
   }
 
   if (!mustRequest && !isPassTransition) {
-    final passAction = _siblingReviewAction(kindSpec, VerdictRole.pass);
+    final passAction = _siblingReviewAction(
+      kindSpec,
+      transition,
+      VerdictRole.pass,
+    );
     final requiredText = passAction == null
         ? 'a pass transition is required'
         : 'required action is "$passAction"';
@@ -1736,9 +1744,17 @@ String? _locksFieldName(Workflow workflow, TransitionSpec transition) {
   return null;
 }
 
-String? _siblingReviewAction(KindSpec kindSpec, VerdictRole targetRole) {
+String? _siblingReviewAction(
+  KindSpec kindSpec,
+  TransitionSpec current,
+  VerdictRole targetRole,
+) {
+  final fromStatuses = current.from;
   for (final t in kindSpec.transitions.values) {
-    if (t.verdictRole == targetRole) return t.action;
+    if (t.verdictRole != targetRole) continue;
+    if (fromStatuses.isEmpty || t.from.any(fromStatuses.contains)) {
+      return t.action;
+    }
   }
   return null;
 }

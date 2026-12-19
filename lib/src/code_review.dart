@@ -1021,9 +1021,14 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     roundTreeDigest = roundCmp.result!.treeDigest;
   }
 
-  // Compute rank from completed child tasks, submitter hits, diff signals, and prior pinned rank.
+  // Compute rank from completed child tasks, proposal floor, submitter hits,
+  // diff signals, and prior pinned rank.
   final taskAnalysis = _analyzeCompletedChildTasks(ctx.graph, ctx.id);
-  var effectiveRank = taskAnalysis.floorRank;
+  final proposalFloorRank =
+      proposalPolicyStateOf(ctx.graph, ctx.id)?.maxRank ?? 0;
+  var effectiveRank = taskAnalysis.floorRank > proposalFloorRank
+      ? taskAnalysis.floorRank
+      : proposalFloorRank;
   if (diffResult.maxRuleRank > effectiveRank) {
     effectiveRank = diffResult.maxRuleRank;
   }
