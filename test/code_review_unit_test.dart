@@ -348,6 +348,22 @@ void main() {
       await c.restart();
       final pkt = await c.packet('correctness');
       expect(jsonEncode(pkt['findings']), contains('2.correctness.1'));
+      // Proves offline replay preserved 2.correctness.1 as an open blocker.
+      await c.verdict(code: 1);
+      await c.verdict(decisions: [decision('2.correctness.1', 'resolved')]);
+      expect(c.status, 'reviewed');
     },
   );
+
+  test('offline finish replay refuses a testedTreeDigest differing from pinned pass digest', () async {
+    final c = await Scene.open();
+    await c.submit();
+    await c.verdict();
+    await c.finish();
+    expect(c.status, 'done');
+    await c.s.invalidHistory(c.id, (events) {
+      final report = events.last['report'] as Fields;
+      report['testedTreeDigest'] = '0' * 64;
+    });
+  });
 }

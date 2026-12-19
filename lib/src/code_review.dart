@@ -1870,16 +1870,18 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       diagnostics: [cumCmp.error!],
     );
   }
-  final validCitations = <(String, String, int)>{
+  final cumulativeCitations = <(String, String, int)>{
     for (final d in cumCmp.result!.diffLines) (d.path, d.side, d.line),
   };
   final validMetadataPaths = <String>{
     for (final e in cumCmp.result!.eofChanges) e.path,
   };
+  late final Set<(String, String, int)> validCitations;
   late final Set<(String, String, int)> roundCitations;
   late final Set<String> roundMetadataPaths;
   if (expectedRound == 1) {
-    roundCitations = validCitations;
+    validCitations = cumulativeCitations;
+    roundCitations = cumulativeCitations;
     roundMetadataPaths = validMetadataPaths;
   } else {
     final roundCmp = await compareCodeTrees(
@@ -1904,7 +1906,14 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     roundMetadataPaths = <String>{
       for (final e in roundCmp.result!.eofChanges) e.path,
     };
-    validCitations.addAll(roundCitations);
+    // In round 2+, restrict old-side citations to the round diff (roundBase ->
+    // candidate) so line numbers are unambiguous against the previous review
+    // snapshot; allow new-side citations from either cumulative or round diff.
+    validCitations = <(String, String, int)>{
+      for (final c in cumulativeCitations)
+        if (c.$2 == 'new') c,
+      ...roundCitations,
+    };
     validMetadataPaths.addAll(roundMetadataPaths);
   }
 
@@ -2886,6 +2895,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
         );
       }
       ancestryProof = <String, Object?>{
+        'checkedHead': headBefore,
         'headDescendsFromCandidate': true,
         'testedDescendsFromCandidate': true,
       };
@@ -2926,9 +2936,11 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
         );
       }
       ancestryProof = <String, Object?>{
+        'checkedHead': headBefore,
         'headDescendsFromCandidate': true,
         'prHeadDescendsFromCandidate': true,
         'mergeSecondParentMatchesHead': true,
+        'mergeParents': mergeParents,
       };
     }
 
@@ -3013,6 +3025,8 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
       (st.latestPassTreeDigest != null &&
           testedTreeDigest != st.latestPassTreeDigest) ||
       ancestry is! Map<String, Object?> ||
+      ancestry['checkedHead'] is! String ||
+      !_commitShaPattern.hasMatch(ancestry['checkedHead'] as String) ||
       ancestry['headDescendsFromCandidate'] != true) {
     return Diagnostic(
       location: ctx.id,
@@ -3035,12 +3049,21 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
   } else {
     final pr = report['pr'];
     final head = report['head'];
+    final mergeParents = ancestry['mergeParents'];
+    final validParents =
+        mergeParents is List &&
+        mergeParents.length >= 2 &&
+        mergeParents.every(
+          (p) => p is String && _commitShaPattern.hasMatch(p),
+        ) &&
+        mergeParents[1] == head;
     if (pr is! int ||
         pr < 1 ||
         head is! String ||
         !_commitShaPattern.hasMatch(head) ||
         ancestry['prHeadDescendsFromCandidate'] != true ||
-        ancestry['mergeSecondParentMatchesHead'] != true) {
+        ancestry['mergeSecondParentMatchesHead'] != true ||
+        !validParents) {
       return Diagnostic(
         location: ctx.id,
         field: '${ctx.fieldLabel}.report',

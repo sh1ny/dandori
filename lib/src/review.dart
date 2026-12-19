@@ -35,10 +35,6 @@ const Set<String> blockingReviewClasses = {
 };
 const Set<String> validReviewDecisionResults = {'open', 'resolved', 'advice'};
 
-const Set<String> _validSeverities = validReviewSeverities;
-const Set<String> _validClasses = validReviewClasses;
-const Set<String> _validDecisionResults = validReviewDecisionResults;
-
 const Set<String> _reportInputKeys = {
   'id',
   'revision',
@@ -58,9 +54,6 @@ const Set<String> reviewFindingKeys = {
 };
 const Set<String> reviewCitationKeys = {'side', 'unit', 'line'};
 const Set<String> reviewDecisionKeys = {'id', 'result', 'reason'};
-const Set<String> _findingKeys = reviewFindingKeys;
-const Set<String> _citationKeys = reviewCitationKeys;
-const Set<String> _decisionKeys = reviewDecisionKeys;
 const Set<String> _snapshotPairKeys = {'name', 'text'};
 
 /// Shared blocking rule for both plan review and code review:
@@ -1176,7 +1169,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
   for (var i = 0; i < rawDecisions.length; i++) {
     final entry = rawDecisions[i];
     if (entry is! Map<String, Object?> ||
-        !_hasExactKeys(entry, _decisionKeys)) {
+        !_hasExactKeys(entry, reviewDecisionKeys)) {
       return (
         diagnostic: fail(
           'review.decision_shape',
@@ -1197,7 +1190,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
         ),
       );
     }
-    if (result is! String || !_validDecisionResults.contains(result)) {
+    if (result is! String || !validReviewDecisionResults.contains(result)) {
       return (
         diagnostic: fail(
           'review.decision_result',
@@ -1263,88 +1256,30 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     }
   }
 
-  // Validate new findings.
+  // Validate new findings using the shared core validator.
   for (var i = 0; i < rawFindings.length; i++) {
     final entry = rawFindings[i];
     final findingId = '$expectedRound.${i + 1}';
-    if (entry is! Map<String, Object?> || !_hasExactKeys(entry, _findingKeys)) {
-      return (
-        diagnostic: fail(
-          'review.finding_shape',
-          'Finding $findingId must be an object with severity, class, likelihood, trigger, effect, and at.',
-          'Provide all six required fields and no extra keys for finding $findingId.',
-        ),
-      );
+    final coreCheck = validateReviewFindingCore(
+      entry,
+      label: 'Finding $findingId',
+      fail: fail,
+    );
+    if (coreCheck.diagnostic != null) {
+      return (diagnostic: coreCheck.diagnostic);
     }
-    final severity = entry['severity'];
-    if (severity is! String || !_validSeverities.contains(severity)) {
-      return (
-        diagnostic: fail(
-          'review.finding_severity',
-          'Finding $findingId has invalid severity "$severity".',
-          'Use one of: critical, major, moderate, suggestion.',
-        ),
-      );
-    }
-    final findingClass = entry['class'];
-    if (findingClass is! String || !_validClasses.contains(findingClass)) {
-      return (
-        diagnostic: fail(
-          'review.finding_class',
-          'Finding $findingId has invalid class "$findingClass".',
-          'Use one of: behavior, security, criterion, contradiction, other.',
-        ),
-      );
-    }
-    for (final key in const ['likelihood', 'trigger', 'effect']) {
-      final text = entry[key];
-      if (text is! String || text.trim().isEmpty) {
-        return (
-          diagnostic: fail(
-            'review.finding_$key',
-            'Finding $findingId requires a nonblank string for "$key".',
-            'Describe a concrete "$key" for finding $findingId.',
-          ),
-        );
-      }
-    }
-    final at = entry['at'];
-    if (at is! Map<String, Object?> || !_hasExactKeys(at, _citationKeys)) {
-      return (
-        diagnostic: fail(
-          'review.citation_shape',
-          'Finding $findingId citation "at" must have side, unit, and line.',
-          'Supply exact keys side, unit, and line for "at".',
-        ),
-      );
-    }
-    final side = at['side'];
-    final unit = at['unit'];
-    final line = at['line'];
-    if (side is! String || (side != 'old' && side != 'new')) {
-      return (
-        diagnostic: fail(
-          'review.citation_side',
-          'Finding $findingId citation side "$side" must be "old" or "new".',
-          'Cite a valid line on side "new" (or a deleted "old" line from round 2).',
-        ),
-      );
-    }
+    final core = coreCheck.finding!;
+    final severity = core.severity;
+    final findingClass = core.findingClass;
+    final side = core.side;
+    final unit = core.unit;
+    final line = core.line;
     if (unit is! String || unit.trim().isEmpty) {
       return (
         diagnostic: fail(
           'review.citation_unit',
           'Finding $findingId citation unit must be a nonblank string.',
           'Cite a valid comparison unit from the review packet.',
-        ),
-      );
-    }
-    if (line is! int || line < 1) {
-      return (
-        diagnostic: fail(
-          'review.citation_line',
-          'Finding $findingId citation line "$line" must be a positive integer.',
-          'Use a one-based positive line integer from the review packet.',
         ),
       );
     }
@@ -1418,9 +1353,9 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
       position: i + 1,
       severity: severity,
       findingClass: findingClass,
-      likelihood: entry['likelihood'] as String,
-      trigger: entry['trigger'] as String,
-      effect: entry['effect'] as String,
+      likelihood: core.likelihood,
+      trigger: core.trigger,
+      effect: core.effect,
       at: {'side': side, 'unit': unit, 'line': line},
       disposition: blocks ? 'open' : 'advice',
     );
