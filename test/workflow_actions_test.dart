@@ -73,18 +73,53 @@ WorkflowHandler action(List<String> log, {String fault = ''}) => (
 );
 
 void main() {
-  test('transition permissions cannot override a locked section', () async {
-    final log = <String>[];
-    final yaml = triggered.replaceFirst(
-      '        sections:',
-      '        lockedSections: [notes]\n        sections:',
-    );
-    await expectLater(
-      compileBook(yaml: yaml, handlers: [action(log)]),
-      throwsA(invalidDefinition),
-    );
-    expect(log, isEmpty);
-  });
+  test(
+    'the same authorized action may edit Notes only before locking',
+    () async {
+      final yaml =
+          chapter
+              .replaceFirst(
+                '        sections:',
+                '        lockedSections: [notes]\n        sections:',
+              )
+              .replaceFirst('transitions:', '''transitions:
+  - id: seal-copy
+    command: seal
+    actor: author
+    lockEffect: computeAndSet
+    requiredFields: [locks]
+    edges: [{id: freeze, from: writing, to: checking}]''')
+              .replaceFirst(
+                '    command: publish',
+                '''    command: publish
+    writesSections: [notes]
+    triggers:
+      - id: record
+        on: transition
+        actions:
+          - {id: mark, name: local.note, params: {label: stamp}, outputs: {sections: [notes]}}''',
+              ) +
+          'evidenceFields:\n  - {id: locks, kind: locksMap}\n';
+      final log = <String>[];
+      final runner = await compileBook(yaml: yaml, handlers: [action(log)]);
+      final unlocked = Book(runner);
+      await unlocked.run(createChapter());
+      await unlocked.move('submit', agent: author);
+      await unlocked.move('publish');
+      expect(log, ['stamp']);
+      expect(unlocked.item.sections['Notes'], 'Sent');
+
+      final locked = Book(runner);
+      await locked.run(createChapter());
+      await locked.move('seal', agent: author);
+      expect(locked.item.fields['status'], 'checking');
+      expect(locked.item.fields['locks'], contains('Notes'));
+      final before = locked.s.snapshot();
+      await locked.move('publish', code: 1);
+      expect(locked.s.snapshot(), before);
+      expect(locked.item.sections['Notes'], 'None.');
+    },
+  );
 
   for (final receipt in <Object>['printed', 17, '   ']) {
     test(

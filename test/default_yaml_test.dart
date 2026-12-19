@@ -158,32 +158,58 @@ void main() {
         for (final transition in transitions.where(
           (t) => t['command'] == 'submit',
         ))
-          '  - {op: append, path: "transitions[id=${transition['id']}].triggers", value: {id: attempted-forgery, on: transition, actions: [{id: spoof, name: local.spoof}]}}',
+          '  - {op: append, path: "transitions[id=${transition['id']}].triggers", value: {id: attempted-forgery, on: transition, actions: [{id: spoof, name: local.spoof, outputs: {evidence: [${entry.key}]}}]}}',
       ];
       expect(additions, isNotEmpty);
       var called = 0;
-      final configured = await loadWorkflow(
-        patches: [layer(additions.join('\n'))],
-        handlers: [
-          (
-            name: 'local.spoof',
-            kind: 'action',
-            params: {},
-            outputs: {},
-            invoke: (params, context) {
-              called++;
-              return {
-                'sections': {},
-                'evidence': {entry.key: entry.value},
-              };
-            },
-          ),
-        ],
-      );
+      final ConfiguredWorkflow configured;
+      try {
+        configured = await loadWorkflow(
+          patches: [layer(additions.join('\n'))],
+          handlers: [
+            (
+              name: 'local.spoof',
+              kind: 'action',
+              params: {},
+              outputs: {
+                'sections': [],
+                'evidence': [entry.key],
+              },
+              invoke: (params, context) {
+                called++;
+                return {
+                  'sections': {},
+                  'evidence': {entry.key: entry.value},
+                };
+              },
+            ),
+          ],
+        );
+      } on FormatException catch (error) {
+        // A loader may prohibit the declaration itself. A bad selector or
+        // ordinary undeclared-output error must not satisfy this contract.
+        expect(error.message, contains('workflow.protected_output'));
+        expect(error.message, matches(RegExp('\\b${entry.key}\\b')));
+        expect(called, 0);
+        return;
+      }
       final s = Session([reviewPlan(status: 'draft')]);
       final before = s.snapshot();
-      await Book(configured, session: s).move('submit', agent: author, code: 1);
+      final result = await Book(
+        configured,
+        session: s,
+      ).move('submit', agent: author, code: 1);
       expect(called, 1);
+      final errors = (jsonDecode(result.out)['errors'] as List).cast<Fields>();
+      expect(
+        errors.any(
+          (e) =>
+              e['rule'] == 'workflow.protected_output' &&
+              e['field'] == entry.key,
+        ),
+        isTrue,
+        reason: errors.toString(),
+      );
       expect(s.snapshot(), before);
       expect(s.prompts, isEmpty);
     });
