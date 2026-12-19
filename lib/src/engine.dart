@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import 'approval.dart';
 import 'checks.dart';
 import 'codec.dart';
 import 'configuration.dart' show WorkflowSource;
@@ -51,6 +52,8 @@ const Set<String> engineSingleValueOptions = {
   'text-file',
   'parent',
   'assignee',
+  'approval-channel',
+  'approval-ref',
 };
 
 /// Repeatable CLI options accepted by [DandoriEngine].
@@ -316,6 +319,7 @@ class DandoriEngine {
     required DateTime Function() now,
     required Terminal terminal,
     required Future<List<int>> Function(String path) readText,
+    bool skipTerminalConfirm = false,
   }) async {
     final jsonRequested = arguments.contains('--json');
     try {
@@ -380,6 +384,9 @@ class DandoriEngine {
       }
       if (cmd == workflow.importAction) {
         return await _runImport(parsed, store, now);
+      }
+      if (cmd == 'approval-request') {
+        return await _runApprovalRequest(parsed, store);
       }
       final readStepName = workflow.readCommands[cmd];
       if (readStepName != null) {
@@ -713,6 +720,151 @@ class DandoriEngine {
       return _okJson(payload);
     }
     return (code: 0, out: renderItemPlain(payload, graph), err: '');
+  }
+
+  Future<Result> _runApprovalRequest(_ParsedArgs args, Store store) async {
+    const allowedOptions = {'approval-channel'};
+    if (args.positionals.length != 1 ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json') ||
+        args.options.keys.any((k) => !allowedOptions.contains(k))) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'approval-request',
+            rule: 'cli.usage',
+            reason: 'approval-request expects <id> with optional --approval-channel and --json.',
+            repair: 'Run "dandori approval-request <id> [--approval-channel <channel>] [--json]".',
+          ),
+        ],
+      );
+    }
+
+    final graph = await store.locked(
+      (snapshot) async => _analyzeSnapshot(snapshot),
+    );
+    final resolved = resolveGlobalId(graph, args.positionals.single);
+    if (!resolved.isOk) {
+      return _errorResult(
+        code: resolved.failure!.code,
+        json: args.json,
+        diagnostics: [resolved.failure!.diagnostic],
+      );
+    }
+
+    final id = resolved.id!;
+    final affecting = graph.diagnosticsAffecting(id);
+    if (affecting.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: affecting);
+    }
+
+    final kindSpec = graph.kindOf(id);
+    final status = graph.statusOf(id);
+    final matching = [
+      for (final t in kindSpec.transitions.values)
+        if (t.from.contains(status) && t.approvals.isNotEmpty) t,
+    ];
+    if (matching.length != 1) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: id,
+            rule: 'approval.unavailable',
+            reason:
+                'Item "$id" in status "$status" has no single approval-bearing transition available.',
+            repair: 'Advance the item to an approval step before requesting approval.',
+          ),
+        ],
+      );
+    }
+
+    final transition = matching.single;
+    final requestedChannel = args.options['approval-channel'];
+    final effectiveChannel = requestedChannel ?? 'terminal';
+    final binding = transition.approvalById(effectiveChannel);
+    if (binding == null) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: id,
+            field: 'approval-channel',
+            rule: 'approval.channel',
+            reason: requestedChannel == null
+                ? 'Transition "${transition.action}" requires an explicit --approval-channel.'
+                : 'Approval channel "$requestedChannel" is not allowed for "${transition.action}".',
+            repair:
+                'Use one of: ${transition.approvals.map((a) => a.id).join(', ')}.',
+          ),
+        ],
+      );
+    }
+
+    final Fields subject;
+    try {
+      subject = buildApprovalSubject(
+        graph: graph,
+        id: id,
+        transition: transition,
+      );
+    } on FormatException catch (error) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: [
+          Diagnostic(
+            location: id,
+            rule: 'approval.subject',
+            reason: error.message,
+            repair: 'Ensure the item has a current passing review with locks.',
+          ),
+        ],
+      );
+    }
+
+    final extraData = <String, Object?>{};
+    final promptSections = <String>[];
+    for (final checkName in transition.checks) {
+      final registered = registry.lookup(checkName);
+      if (registered.augmentPrompt != null) {
+        final aug = registered.augmentPrompt!(
+          PromptAugmentContext(graph: graph, id: id, transition: transition),
+        );
+        if (aug.promptSection != null && aug.promptSection!.isNotEmpty) {
+          promptSections.add(aug.promptSection!);
+        }
+        extraData.addAll(aug.extraResultData);
+      }
+    }
+
+    final payload = <String, Object?>{
+      'id': id,
+      'channel': binding.id,
+      'provider': binding.provider,
+      'subject': subject,
+      ...extraData,
+      if (!extraData.containsKey('advice')) 'advice': const <Object>[],
+    };
+    if (args.json) {
+      return _okJson(payload);
+    }
+    final buffer = StringBuffer()
+      ..writeln('Approval request for $id')
+      ..writeln('Channel: ${binding.id} (${binding.provider})')
+      ..writeln('Transition: ${subject['transition']}')
+      ..writeln('Owner: ${subject['owner']}')
+      ..writeln('Revision: ${subject['revision']}')
+      ..writeln('Pass: ${subject['pass']}')
+      ..writeln('Lock digest: ${subject['lockDigest']}');
+    for (final section in promptSections) {
+      buffer.writeln(section);
+    }
+    return (code: 0, out: buffer.toString(), err: '');
   }
 
   Future<Result> _runNext(_ParsedArgs args, Store store) async {
@@ -2315,6 +2467,8 @@ class DandoriEngine {
       'person',
       'agent',
       'revision',
+      'approval-channel',
+      'approval-ref',
       ...cliEvidenceOptions,
     };
     if (args.positionals.length != 1 ||
@@ -2459,6 +2613,99 @@ class DandoriEngine {
         );
       }
 
+      final requestedChannel = args.options['approval-channel'];
+      final requestedRef = args.options['approval-ref'];
+      ApprovalChannelSpec? approvalBinding;
+      if (transition.approvals.isNotEmpty) {
+        final effectiveChannel = requestedChannel ?? 'terminal';
+        final found = transition.approvalById(effectiveChannel);
+        if (found == null) {
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: 'approval-channel',
+                  rule: 'approval.channel',
+                  reason: requestedChannel == null
+                      ? '"$action" requires an explicit --approval-channel.'
+                      : 'Approval channel "$requestedChannel" is not allowed for "$action".',
+                  repair:
+                      'Use one of: ${transition.approvals.map((a) => a.id).join(', ')}.',
+                ),
+              ],
+            ),
+            staged: null,
+          );
+        }
+        if (found.provider == 'terminal') {
+          if (requestedRef != null) {
+            return (
+              done: _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [
+                  Diagnostic(
+                    location: id,
+                    field: 'approval-ref',
+                    rule: 'approval.mixed_input',
+                    reason: 'Terminal approval channel does not accept --approval-ref.',
+                    repair: 'Omit --approval-ref when approving at a terminal.',
+                  ),
+                ],
+              ),
+              staged: null,
+            );
+          }
+        } else {
+          if (requestedRef == null || requestedRef.trim().isEmpty) {
+            return (
+              done: _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [
+                  Diagnostic(
+                    location: id,
+                    field: 'approval-ref',
+                    rule: 'approval.missing_ref',
+                    reason:
+                        'External approval channel "${found.id}" requires a nonblank --approval-ref.',
+                    repair:
+                        'Pass --approval-ref <reference> for channel "${found.id}".',
+                  ),
+                ],
+              ),
+              staged: null,
+            );
+          }
+        }
+        approvalBinding = found;
+      } else if (requestedChannel != null || requestedRef != null) {
+        return (
+          done: _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: id,
+                field: requestedChannel != null
+                    ? 'approval-channel'
+                    : 'approval-ref',
+                rule: 'approval.unsupported',
+                reason: 'Action "$action" does not declare approval channels.',
+                repair: 'Omit --approval-channel and --approval-ref.',
+              ),
+            ],
+          ),
+          staged: null,
+        );
+      }
+
+      final skipTerminalConfirm =
+          approvalBinding != null && approvalBinding.provider != 'terminal';
+
       final checkError = await _checkTransitionSyncPreconditions(
         graph: graph,
         id: id,
@@ -2468,6 +2715,7 @@ class DandoriEngine {
         cliOptions: args.options,
         terminal: terminal,
         readText: readText,
+        skipTerminalConfirm: skipTerminalConfirm,
       );
       if (checkError.error != null) {
         return (
@@ -2517,9 +2765,13 @@ class DandoriEngine {
         }
       }
 
-      final needsInteractivePrompt = transition.checks.any(
-        (name) => registry.lookup(name).requiresInteractiveTerminal,
-      );
+      final needsInteractivePrompt =
+          !skipTerminalConfirm &&
+          (transition.checks.any(
+                (name) => registry.lookup(name).requiresInteractiveTerminal,
+              ) ||
+              (approvalBinding != null &&
+                  approvalBinding.provider == 'terminal'));
       final currentStatus = graph.statusOf(id);
       final replay = graph.replays[id]!;
       final hasAsyncHandlers = _transitionHasAsyncHandlers(
@@ -2529,7 +2781,36 @@ class DandoriEngine {
         replay.statusBeforeLatestBlock,
       );
 
-      if (hasAsyncHandlers || needsInteractivePrompt) {
+      Fields? approvalSubject;
+      if (approvalBinding != null) {
+        try {
+          approvalSubject = buildApprovalSubject(
+            graph: graph,
+            id: id,
+            transition: transition,
+          );
+        } on FormatException catch (error) {
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  rule: 'approval.subject',
+                  reason: error.message,
+                  repair: 'Ensure the item has a current passing review with locks.',
+                ),
+              ],
+            ),
+            staged: null,
+          );
+        }
+      }
+
+      if (hasAsyncHandlers ||
+          needsInteractivePrompt ||
+          approvalBinding != null) {
         String? promptText;
         if (needsInteractivePrompt && !args.dryRun) {
           final promptBuffer = StringBuffer()
@@ -2564,6 +2845,10 @@ class DandoriEngine {
             needsInteractivePrompt: needsInteractivePrompt,
             promptText: promptText,
             hasAsyncHandlers: hasAsyncHandlers,
+            approvalBinding: approvalBinding,
+            approvalRef: requestedRef,
+            approvalSubject: approvalSubject,
+            skipTerminalConfirm: skipTerminalConfirm,
           ),
         );
       }
@@ -2835,7 +3120,95 @@ class DandoriEngine {
     }
 
     String? typedRef;
-    if (staged.needsInteractivePrompt) {
+    Fields? approvalReceipt;
+    final approvalBinding = staged.approvalBinding;
+    if (approvalBinding != null && approvalBinding.provider != 'terminal') {
+      final handler = registry.handler(approvalBinding.provider);
+      if (handler == null || handler.kind != 'approval') {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              field: 'approval-channel',
+              rule: 'approval.provider_missing',
+              reason:
+                  'Approval provider "${approvalBinding.provider}" is not registered.',
+              repair: 'Grant the provider executable with --plugin and retry.',
+            ),
+          ],
+        );
+      }
+      final Fields rawReply;
+      try {
+        rawReply = await handler.invoke({
+          'channel': approvalBinding.id,
+          'reference': staged.approvalRef!,
+          'subject': staged.approvalSubject!,
+        }, const {});
+      } on PluginCallException catch (error) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              field: 'approval-channel',
+              rule: 'approval.provider_error',
+              reason:
+                  'Approval provider "${approvalBinding.provider}" failed: ${error.message}',
+              repair: 'Check the approval provider and decision reference, then retry.',
+            ),
+          ],
+        );
+      } catch (error) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              field: 'approval-channel',
+              rule: 'approval.provider_error',
+              reason:
+                  'Approval provider "${approvalBinding.provider}" failed: $error',
+              repair: 'Check the approval provider and decision reference, then retry.',
+            ),
+          ],
+        );
+      }
+      final String decisionId;
+      try {
+        decisionId = validateApprovalProviderReply(
+          reply: rawReply,
+          expectedSubject: staged.approvalSubject!,
+          expectedChannel: approvalBinding.id,
+          expectedRef: staged.approvalRef!,
+          expectedOwner: staged.graph.byId[id]!.item.fields['owner'] as String,
+        );
+      } on FormatException catch (error) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              field: 'approval-channel',
+              rule: 'approval.rejected',
+              reason: error.message,
+              repair: 'Ensure an affirmative owner decision exists for this exact subject.',
+            ),
+          ],
+        );
+      }
+      approvalReceipt = <String, Object?>{
+        'provider': approvalBinding.provider,
+        'subject': staged.approvalSubject!,
+        'reference': staged.approvalRef!,
+        'decisionId': decisionId,
+      };
+    } else if (staged.needsInteractivePrompt) {
       final answer = await terminal.confirm(staged.promptText!);
       if (answer == null) {
         return _errorResult(
@@ -2869,6 +3242,12 @@ class DandoriEngine {
         );
       }
       typedRef = trimmedAnswer.substring(expectedPrefix.length);
+      if (approvalBinding != null && approvalBinding.provider == 'terminal') {
+        approvalReceipt = <String, Object?>{
+          'provider': 'terminal',
+          'subject': staged.approvalSubject!,
+        };
+      }
     }
 
     // Phase 3: reacquire lock, verify configuration & snapshot unchanged, and
@@ -2879,7 +3258,9 @@ class DandoriEngine {
         return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
       }
       final existingRecords = snapshot.list().toList();
-      if (staged.hasAsyncHandlers &&
+      if ((staged.hasAsyncHandlers ||
+              staged.needsInteractivePrompt ||
+              approvalBinding != null) &&
           !_snapshotsEqual(
             staged.beforeFingerprint,
             _snapshotFingerprint(existingRecords),
@@ -2953,6 +3334,7 @@ class DandoriEngine {
           cliOptions: args.options,
           terminal: terminal,
           readText: readText,
+          skipTerminalConfirm: staged.skipTerminalConfirm,
         );
         if (recheckError.error != null) {
           return _errorResult(
@@ -2994,6 +3376,13 @@ class DandoriEngine {
         }
       }
 
+      if (approvalReceipt != null) {
+        finalExtraResultData = {
+          ...finalExtraResultData,
+          'approval': approvalReceipt,
+        };
+      }
+
       final candidate = _buildTransitionCandidate(
         graph: graph,
         id: id,
@@ -3004,6 +3393,8 @@ class DandoriEngine {
         extraEventFields: finalEventFields,
         sectionEdits: finalSectionEdits,
         overrideTargetStatus: selectedTargetStatus,
+        overrideChannel: approvalBinding?.id,
+        approvalReceipt: approvalReceipt,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -3125,6 +3516,7 @@ class DandoriEngine {
     required Map<String, String> cliOptions,
     required Terminal terminal,
     required Future<List<int>> Function(String path) readText,
+    bool skipTerminalConfirm = false,
   }) async {
     ({
       ({int code, List<Diagnostic> diagnostics})? error,
@@ -3252,6 +3644,9 @@ class DandoriEngine {
 
     for (final checkName in transition.checks) {
       final registered = registry.lookup(checkName);
+      if (skipTerminalConfirm && registered.requiresInteractiveTerminal) {
+        continue;
+      }
       if (registered.snapshot != null) {
         final diag = registered.snapshot!(
           SnapshotCheckContext(
@@ -3347,6 +3742,8 @@ class DandoriEngine {
     Map<String, Object?> extraEventFields = const {},
     Map<String, String> sectionEdits = const {},
     String? overrideTargetStatus,
+    String? overrideChannel,
+    Fields? approvalReceipt,
   }) {
     final stored = graph.byId[id]!;
     final replay = graph.replays[id]!;
@@ -3364,8 +3761,9 @@ class DandoriEngine {
       'to': targetStatus,
       'person': actor.person,
       'agent': actor.agent,
-      'channel': workflow.cliChannel,
+      'channel': overrideChannel ?? workflow.cliChannel,
       'at': timestamp,
+      if (approvalReceipt != null) 'approval': approvalReceipt,
     };
 
     for (final fieldName in transition.requiredFields) {

@@ -1,4 +1,3 @@
-@Tags(['pending'])
 library;
 
 import 'support/triage.dart';

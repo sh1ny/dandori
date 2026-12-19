@@ -308,6 +308,13 @@ class EditRule {
   final bool allowSummary;
 }
 
+class ApprovalChannelSpec {
+  const ApprovalChannelSpec({required this.id, required this.provider});
+
+  final String id;
+  final String provider;
+}
+
 class TransitionSpec {
   const TransitionSpec({
     this.id,
@@ -331,6 +338,7 @@ class TransitionSpec {
     this.edges = const [],
     this.guards = const [],
     this.triggers = const [],
+    this.approvals = const [],
   });
 
   final String? id;
@@ -354,6 +362,14 @@ class TransitionSpec {
   final List<EdgeSpec> edges;
   final List<GuardSpec> guards;
   final List<TriggerSpec> triggers;
+  final List<ApprovalChannelSpec> approvals;
+
+  ApprovalChannelSpec? approvalById(String id) {
+    for (final a in approvals) {
+      if (a.id == id) return a;
+    }
+    return null;
+  }
 
   Set<String> get targetStatuses => edges.isNotEmpty
       ? {

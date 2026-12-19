@@ -142,6 +142,7 @@ const Set<String> _transitionKeys = {
   'grantsChildren',
   'suggest',
   'successNote',
+  'approvals',
   'triggers',
 };
 
@@ -157,6 +158,7 @@ const Set<String> _edgeKeys = {
 const Set<String> _gateKeys = {'id', 'checks'};
 const Set<String> _checkRefKeys = {'id', 'name', 'params'};
 const Set<String> _guardKeys = {'id', 'name', 'params'};
+const Set<String> _approvalBindingKeys = {'id', 'provider'};
 const Set<String> _loopKeys = {'id', 'limit'};
 const Set<String> _providerKeys = {'id'};
 const Set<String> _skillKeys = {'id', 'version', 'directory', 'sha256'};
@@ -2392,13 +2394,86 @@ class _WorkflowCompiler {
       final suggest = _optBool(tmap, 'suggest', true);
       final successNote = _optString(tmap, 'successNote');
 
+      // Parse optional approvals allowlist.
+      final approvals = <ApprovalChannelSpec>[];
+      final approvalsNode = _optList(tmap, 'approvals');
+      if (approvalsNode != null) {
+        if (approvalsNode.items.isEmpty) {
+          _fail(
+            approvalsNode,
+            'Transition "$tid" approvals list must not be empty when declared.',
+          );
+        }
+        final seenApprovalIds = <String>{};
+        for (final aItem in approvalsNode.items) {
+          final amap = _asMap(aItem, 'transition "$tid" approval');
+          _checkClosedKeys(
+            amap,
+            _approvalBindingKeys,
+            'transition "$tid" approval',
+          );
+          final aid = _reqId(amap, 'id', 'transition "$tid" approval');
+          if (aid == cliChannel || aid == bootstrapChannel) {
+            _fail(
+              amap['id']!,
+              'Transition "$tid" approval channel "$aid" is reserved for CLI/bootstrap events.',
+            );
+          }
+          if (!seenApprovalIds.add(aid)) {
+            _fail(
+              amap,
+              'Duplicate approval channel ID "$aid" on transition "$tid".',
+            );
+          }
+          final providerNode = amap['provider'];
+          final provider = _reqString(amap, 'provider');
+          if (provider == 'terminal') {
+            if (aid != 'terminal') {
+              _fail(
+                amap['id']!,
+                'Transition "$tid" terminal approval provider must bind to channel ID "terminal", got "$aid".',
+              );
+            }
+          } else {
+            if (aid == 'terminal') {
+              _fail(
+                providerNode!,
+                'Transition "$tid" channel ID "terminal" is reserved for the built-in "terminal" provider.',
+              );
+            }
+            final dot = provider.indexOf('.');
+            if (dot <= 0 ||
+                dot != provider.lastIndexOf('.') ||
+                dot == provider.length - 1) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" approval provider "$provider" must be "terminal" or "<providerId>.<name>".',
+              );
+            }
+            final providerId = provider.substring(0, dot);
+            if (!seenProviders.contains(providerId)) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" approval provider "$provider" references undeclared provider "$providerId".',
+              );
+            }
+          }
+          approvals.add(ApprovalChannelSpec(id: aid, provider: provider));
+        }
+      }
+
       // Any transition that records an engine constant attestation field must
-      // pair it with the terminalConfirm guard so patches cannot drop the
-      // interactive confirmation while keeping the attestation claim.
+      // pair it with either an explicit approvals allowlist or the
+      // terminalConfirm guard. If terminal is in approvals, terminalConfirm
+      // remains required so patches cannot drop interactive confirmation.
       final requiresAttestation = requiredFields.any(
         (f) => evidenceFields[f]?.kind == EvidenceKind.constantString,
       );
+      final hasTerminalApproval = approvals.any(
+        (a) => a.provider == 'terminal',
+      );
       if (requiresAttestation &&
+          (approvals.isEmpty || hasTerminalApproval) &&
           !guards.any((g) => g.name == 'terminalConfirm')) {
         _fail(
           tmap,
@@ -2455,6 +2530,7 @@ class _WorkflowCompiler {
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
+        approvals: List<ApprovalChannelSpec>.unmodifiable(approvals),
       );
 
       parsedTransitions.add(

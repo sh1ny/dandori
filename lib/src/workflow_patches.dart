@@ -24,6 +24,7 @@ const Set<String> _knownIdListFields = {
   'transitions',
   'edges',
   'guards',
+  'approvals',
   'triggers',
   'actions',
   'loops',

@@ -156,6 +156,7 @@ const Set<String> engineEnvelopeOutputFields = {
   'seal',
   'title',
   'revision',
+  'approval',
 };
 
 /// Returns true when [fieldName] is protected from custom action output writes
@@ -310,6 +311,7 @@ class CheckRegistry {
     'next',
     'replace',
     'setup',
+    'approval-request',
   };
 
   /// Verifies that every check and read step referenced by [workflow] is
