@@ -204,6 +204,35 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   return (workflow: parsed.workflow, registry: registry);
 }
 
+/// Async variant of [compileWorkflowNode] that validates the workflow schema
+/// and provider declarations first, invokes [resolveProviders] to validate
+/// grants and describe external providers, then validates all handler bindings
+/// and contracts against the unified [CheckRegistry].
+Future<({Workflow workflow, CheckRegistry registry})> compileWorkflowNodeAsync(
+  YamlMapNode root, {
+  List<WorkflowHandler> handlers = const [],
+  required Future<List<HandlerSpec>> Function(List<String> providers)
+  resolveProviders,
+  CheckRegistry? baseRegistry,
+}) async {
+  final compiler = _WorkflowCompiler(root);
+  final parsed = compiler.compile();
+
+  final localHandlers = <HandlerSpec>[
+    for (final h in handlers) parseWorkflowHandlerSpec(h),
+  ];
+  final pluginHandlers = await resolveProviders(parsed.workflow.providers);
+  final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers([
+    ...localHandlers,
+    ...pluginHandlers,
+  ]);
+
+  compiler.validateHandlersAndContracts(parsed.workflow, parsed, registry);
+  registry.validateWorkflow(parsed.workflow);
+
+  return (workflow: parsed.workflow, registry: registry);
+}
+
 HandlerSpec parseWorkflowHandlerSpec(WorkflowHandler handler) {
   if (handler.name.trim().isEmpty) {
     throw const FormatException('Workflow handler name must be nonblank.');

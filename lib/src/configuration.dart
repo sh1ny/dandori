@@ -4,6 +4,7 @@ import 'checks.dart';
 import 'codec.dart';
 import 'default_workflow_bundle.dart';
 import 'integrity.dart';
+import 'plugin_transport.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'workflow_loader.dart';
@@ -109,7 +110,15 @@ Future<ConfiguredWorkflow> loadWorkflow({
 
   final ({Workflow workflow, CheckRegistry registry}) compiled;
   try {
-    compiled = compileWorkflowNode(effectiveNode, handlers: handlers);
+    compiled = await compileWorkflowNodeAsync(
+      effectiveNode,
+      handlers: handlers,
+      resolveProviders: (providers) => resolveAndDescribePlugins(
+        requiredProviders: providers,
+        grants: plugins,
+        host: host ?? const NativePluginHost(),
+      ),
+    );
   } on FormatException catch (error) {
     if (patchSummary?.lastLayerName != null) {
       throw FormatException(
