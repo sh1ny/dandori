@@ -1162,7 +1162,8 @@ class DandoriEngine {
             ],
           );
         }
-        if (graph.statusOf(depId) == depKind.droppedStatus) {
+        if (depKind.droppedStatus != null &&
+            graph.statusOf(depId) == depKind.droppedStatus) {
           return _errorResult(
             code: 1,
             json: args.json,

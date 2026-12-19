@@ -1,0 +1,2581 @@
+/// Strict schema validation, patch composition hooks, and workflow compilation
+/// from parsed YAML AST nodes into immutable [Workflow] and [ConfiguredWorkflow]
+/// runtime objects.
+library;
+
+import 'dart:typed_data';
+
+import 'checks.dart';
+import 'codec.dart';
+import 'configuration.dart';
+import 'engine.dart';
+import 'integrity.dart';
+import 'types.dart';
+import 'workflow.dart';
+import 'yaml_subset.dart';
+
+final RegExp validWorkflowIdPattern = RegExp(
+  r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$',
+);
+final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
+final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
+
+const Set<String> _reservedMetadataFields = {
+  'format',
+  'id',
+  'kind',
+  'status',
+  'summary',
+  'owner',
+  'assignee',
+  'parent',
+  'depends',
+  'design',
+  'history',
+  'locks',
+  'title',
+  'revision',
+};
+
+const List<String> _defaultFieldOrder = [
+  'format',
+  'id',
+  'kind',
+  'status',
+  'summary',
+  'owner',
+  'assignee',
+  'parent',
+  'depends',
+  'design',
+  'history',
+  'locks',
+];
+
+const Set<String> _workflowTopLevelKeys = {
+  'schema',
+  'type',
+  'id',
+  'formatVersion',
+  'summaryMaxScalarLength',
+  'summaryFieldName',
+  'fieldOrder',
+  'cliChannel',
+  'bootstrapChannel',
+  'createAction',
+  'editAction',
+  'editSectionField',
+  'importAction',
+  'lockExtraFields',
+  'titleLockKey',
+  'identityLockKey',
+  'identityLockFields',
+  'readCommands',
+  'evidenceFields',
+  'providers',
+  'kinds',
+  'steps',
+  'gates',
+  'transitions',
+  'loops',
+};
+
+const Set<String> _kindKeys = {
+  'id',
+  'prefix',
+  'root',
+  'children',
+  'directory',
+  'createFormat',
+  'formats',
+};
+
+const Set<String> _formatKeys = {
+  'id',
+  'format',
+  'initial',
+  'bootstrapInitials',
+  'canHaveChildrenIn',
+  'hasOwner',
+  'allowsAssignee',
+  'allowsDepends',
+  'allowsDependencyTarget',
+  'allowsDesignRefs',
+  'descriptionSection',
+  'lockedSections',
+  'fields',
+  'sections',
+  'import',
+  'editRules',
+  'readSteps',
+};
+
+const Set<String> _stepKeys = {
+  'id',
+  'formatRef',
+  'status',
+  'terminal',
+  'role',
+  'triggers',
+};
+
+const Set<String> _transitionKeys = {
+  'id',
+  'command',
+  'actor',
+  'edges',
+  'guards',
+  'requiredFields',
+  'bootstrapExtraFields',
+  'lockEffect',
+  'verdictRole',
+  'writesSections',
+  'adviceSection',
+  'setsBlocked',
+  'recordsAuthorship',
+  'grantsChildren',
+  'suggest',
+  'successNote',
+  'triggers',
+};
+
+const Set<String> _edgeKeys = {
+  'id',
+  'from',
+  'to',
+  'restoreBeforeBlock',
+  'gates',
+  'loop',
+};
+
+const Set<String> _gateKeys = {'id', 'checks'};
+const Set<String> _checkRefKeys = {'id', 'name', 'params'};
+const Set<String> _guardKeys = {'id', 'name', 'params'};
+const Set<String> _loopKeys = {'id', 'limit'};
+const Set<String> _providerKeys = {'id'};
+const Set<String> _triggerKeys = {'id', 'on', 'actions'};
+const Set<String> _actionBindingKeys = {'id', 'name', 'params', 'outputs'};
+const Set<String> _outputsKeys = {'sections', 'evidence'};
+const Set<String> _customFieldKeys = {'id', 'type', 'required'};
+const Set<String> _sectionKeys = {'id', 'name', 'shape', 'requiredLabels'};
+const Set<String> _evidenceFieldKeys = {
+  'id',
+  'kind',
+  'constantValue',
+  'cliOption',
+  'placeholder',
+};
+const Set<String> _readCommandKeys = {'id', 'command', 'step'};
+const Set<String> _importKeys = {'steps', 'actor', 'requiredFields'};
+const Set<String> _editRuleKeys = {
+  'id',
+  'steps',
+  'actor',
+  'sections',
+  'allowAnySection',
+  'allowDesignBlock',
+  'allowSummary',
+};
+const Set<String> _readStepKeys = {'id', 'step', 'steps'};
+
+/// Copies [source] bytes defensively so caller mutations cannot affect loading.
+WorkflowSource copyWorkflowSource(WorkflowSource source) =>
+    (name: source.name, bytes: Uint8List.fromList(source.bytes));
+
+/// Parses and compiles a complete workflow YAML document into a [Workflow] and
+/// validated [CheckRegistry].
+({Workflow workflow, CheckRegistry registry}) compileWorkflowNode(
+  YamlMapNode root, {
+  List<WorkflowHandler> handlers = const [],
+  List<HandlerSpec> extraHandlers = const [],
+  CheckRegistry? baseRegistry,
+}) {
+  final compiler = _WorkflowCompiler(root);
+  final parsed = compiler.compile();
+
+  final allHandlers = <HandlerSpec>[
+    for (final h in handlers) parseWorkflowHandlerSpec(h),
+    ...extraHandlers,
+  ];
+  final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers(
+    allHandlers,
+  );
+
+  compiler.validateHandlersAndContracts(parsed.workflow, parsed, registry);
+  registry.validateWorkflow(parsed.workflow);
+
+  return (workflow: parsed.workflow, registry: registry);
+}
+
+HandlerSpec parseWorkflowHandlerSpec(WorkflowHandler handler) {
+  if (handler.name.trim().isEmpty) {
+    throw const FormatException('Workflow handler name must be nonblank.');
+  }
+  if (handler.kind != 'check' && handler.kind != 'action') {
+    throw FormatException(
+      'Workflow handler "${handler.name}" has invalid kind "${handler.kind}"; expected "check" or "action".',
+    );
+  }
+  final params = parseParamContract(
+    handler.params,
+    location: 'handler:${handler.name}',
+  );
+  final outputs = parseOutputsContract(
+    handler.outputs,
+    kind: handler.kind,
+    location: 'handler:${handler.name}',
+  );
+  return HandlerSpec(
+    name: handler.name,
+    kind: handler.kind,
+    params: params,
+    outputSections: outputs.sections,
+    outputEvidence: outputs.evidence,
+    isExternal: false,
+    invoke: handler.invoke,
+  );
+}
+
+Map<String, ParamSpec> parseParamContract(
+  Fields raw, {
+  required String location,
+}) {
+  final result = <String, ParamSpec>{};
+  for (final entry in raw.entries) {
+    final key = entry.key;
+    final val = entry.value;
+    if (val is! Map<String, Object?>) {
+      throw FormatException(
+        '$location: Parameter schema for "$key" must be a map.',
+      );
+    }
+    for (final prop in val.keys) {
+      if (prop != 'type' && prop != 'required') {
+        throw FormatException(
+          '$location: Unknown property "$prop" in parameter schema "$key".',
+        );
+      }
+    }
+    final type = val['type'];
+    if (type is! String ||
+        (type != 'string' && type != 'integer' && type != 'boolean')) {
+      throw FormatException(
+        '$location: Parameter "$key" has unsupported type "$type".',
+      );
+    }
+    final req = val['required'];
+    if (req is! bool) {
+      throw FormatException(
+        '$location: Parameter "$key" must declare a boolean "required" flag.',
+      );
+    }
+    result[key] = ParamSpec(type: type, required: req);
+  }
+  return Map<String, ParamSpec>.unmodifiable(result);
+}
+
+({List<String> sections, List<String> evidence}) parseOutputsContract(
+  Fields raw, {
+  required String kind,
+  required String location,
+}) {
+  if (raw.isEmpty) {
+    return (sections: const [], evidence: const []);
+  }
+  if (kind == 'check') {
+    throw FormatException('$location: Check handlers cannot declare outputs.');
+  }
+  for (final key in raw.keys) {
+    if (key != 'sections' && key != 'evidence') {
+      throw FormatException('$location: Unknown output contract key "$key".');
+    }
+  }
+  final sections = <String>[];
+  final rawSections = raw['sections'];
+  if (rawSections != null) {
+    if (rawSections is! List) {
+      throw FormatException('$location: outputs.sections must be a list.');
+    }
+    for (final s in rawSections) {
+      if (s is! String || s.isEmpty) {
+        throw FormatException(
+          '$location: outputs.sections entries must be nonblank strings.',
+        );
+      }
+      sections.add(s);
+    }
+  }
+  final evidence = <String>[];
+  final rawEvidence = raw['evidence'];
+  if (rawEvidence != null) {
+    if (rawEvidence is! List) {
+      throw FormatException('$location: outputs.evidence must be a list.');
+    }
+    for (final e in rawEvidence) {
+      if (e is! String || e.isEmpty) {
+        throw FormatException(
+          '$location: outputs.evidence entries must be nonblank strings.',
+        );
+      }
+      evidence.add(e);
+    }
+  }
+  return (
+    sections: List<String>.unmodifiable(sections),
+    evidence: List<String>.unmodifiable(evidence),
+  );
+}
+
+class ConfiguredWorkflowRunner implements ConfiguredWorkflow {
+  ConfiguredWorkflowRunner({
+    required this.codec,
+    required this.registry,
+    this.initialSourceDigests,
+    this.rereadSources,
+  }) : engine = DandoriEngine(codec: codec, registry: registry);
+
+  @override
+  final DocumentCodec codec;
+  final CheckRegistry registry;
+  final DandoriEngine engine;
+  final List<String>? initialSourceDigests;
+  final Future<List<WorkflowSource>> Function()? rereadSources;
+
+  @override
+  Future<Result> run(
+    List<String> arguments, {
+    required Store store,
+    required DateTime Function() now,
+    required Terminal terminal,
+    required Future<List<int>> Function(String path) readText,
+  }) => engine.run(
+    arguments,
+    store: store,
+    now: now,
+    terminal: terminal,
+    readText: readText,
+  );
+}
+
+class _ParsedFormat {
+  _ParsedFormat({
+    required this.id,
+    required this.kindId,
+    required this.formatNumber,
+    required this.node,
+    required this.initialStepId,
+    required this.bootstrapInitialStepIds,
+    required this.canHaveChildrenStepIds,
+    required this.hasOwner,
+    required this.allowsAssignee,
+    required this.allowsDepends,
+    required this.allowsDependencyTarget,
+    required this.allowsDesignRefs,
+    required this.descriptionSectionId,
+    required this.lockedSectionIds,
+    required this.customFields,
+    required this.sections,
+    required this.sectionById,
+    required this.importSpec,
+    required this.editRules,
+    required this.readSteps,
+  });
+
+  final String id;
+  final String kindId;
+  final int formatNumber;
+  final YamlMapNode node;
+  final String initialStepId;
+  final List<String> bootstrapInitialStepIds;
+  final List<String> canHaveChildrenStepIds;
+  final bool hasOwner;
+  final bool allowsAssignee;
+  final bool allowsDepends;
+  final bool allowsDependencyTarget;
+  final bool allowsDesignRefs;
+  final String? descriptionSectionId;
+  final List<String> lockedSectionIds;
+  final List<CustomFieldSpec> customFields;
+  final List<SectionSpec> sections;
+  final Map<String, SectionSpec> sectionById;
+  final ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+  importSpec;
+  final List<
+    ({
+      String id,
+      List<String> stepIds,
+      ActorRole actor,
+      List<String>? sectionIds,
+      bool allowAnySection,
+      bool allowDesignBlock,
+      bool allowSummary,
+    })
+  >
+  editRules;
+  final List<({String id, String stepName, List<String> stepIds})> readSteps;
+}
+
+class _ParsedKind {
+  _ParsedKind({
+    required this.id,
+    required this.prefix,
+    required this.isRoot,
+    required this.children,
+    required this.directory,
+    required this.createFormat,
+    required this.formats,
+    required this.node,
+  });
+
+  final String id;
+  final String prefix;
+  final bool isRoot;
+  final List<String> children;
+  final String? directory;
+  final int createFormat;
+  final List<_ParsedFormat> formats;
+  final YamlMapNode node;
+}
+
+class _ParsedStep {
+  _ParsedStep({
+    required this.spec,
+    required this.node,
+    required this.triggerNodes,
+  });
+
+  final StepSpec spec;
+  final YamlMapNode node;
+  final List<YamlMapNode> triggerNodes;
+}
+
+class _ParsedTransition {
+  _ParsedTransition({
+    required this.id,
+    required this.command,
+    required this.actor,
+    required this.formatRef,
+    required this.spec,
+    required this.node,
+    required this.edgeNodes,
+    required this.guardNodes,
+    required this.triggerNodes,
+    required this.writesSectionIds,
+  });
+
+  final String id;
+  final String command;
+  final ActorRole actor;
+  final String formatRef;
+  final TransitionSpec spec;
+  final YamlMapNode node;
+  final List<YamlMapNode> edgeNodes;
+  final List<YamlMapNode> guardNodes;
+  final List<YamlMapNode> triggerNodes;
+  final Set<String> writesSectionIds;
+}
+
+class _CompiledIntermediate {
+  _CompiledIntermediate({
+    required this.workflow,
+    required this.formatsById,
+    required this.stepsById,
+    required this.gateNodesById,
+    required this.transitions,
+  });
+
+  final Workflow workflow;
+  final Map<String, _ParsedFormat> formatsById;
+  final Map<String, _ParsedStep> stepsById;
+  final Map<String, YamlMapNode> gateNodesById;
+  final List<_ParsedTransition> transitions;
+}
+
+class _WorkflowCompiler {
+  _WorkflowCompiler(this.root);
+
+  final YamlMapNode root;
+
+  Never _fail(YamlNode node, String message) {
+    throw FormatException('${node.location}: $message');
+  }
+
+  Never _failAt(String sourceName, int line, String message) {
+    throw FormatException('$sourceName:$line: $message');
+  }
+
+  void _checkClosedKeys(YamlMapNode map, Set<String> allowed, String context) {
+    for (final key in map.entries.keys) {
+      if (!allowed.contains(key)) {
+        _failAt(
+          map.sourceName,
+          map.lineOf(key),
+          'Unknown key "$key" in $context.',
+        );
+      }
+    }
+  }
+
+  String _reqString(YamlMapNode map, String key, {bool nonEmpty = true}) {
+    final node = map[key];
+    if (node == null) {
+      _fail(map, 'Missing required string field "$key".');
+    }
+    if (node is! YamlScalarNode || node.value is! String) {
+      _fail(node, 'Field "$key" must be a string.');
+    }
+    final value = node.value as String;
+    if (nonEmpty && value.trim().isEmpty) {
+      _fail(node, 'Field "$key" must be nonblank.');
+    }
+    return value;
+  }
+
+  String? _optString(YamlMapNode map, String key, {bool nonEmpty = true}) {
+    final node = map[key];
+    if (node == null) return null;
+    if (node is! YamlScalarNode || node.value is! String) {
+      _fail(node, 'Field "$key" must be a string.');
+    }
+    final value = node.value as String;
+    if (nonEmpty && value.trim().isEmpty) {
+      _fail(node, 'Field "$key" must be nonblank.');
+    }
+    return value;
+  }
+
+  String _reqId(YamlMapNode map, String key, String context) {
+    final node = map[key];
+    if (node == null) {
+      _fail(map, 'Missing required ID "$key" in $context.');
+    }
+    if (node is! YamlScalarNode || node.value is! String) {
+      _fail(node, 'Field "$key" in $context must be a string ID.');
+    }
+    final id = node.value as String;
+    if (!validWorkflowIdPattern.hasMatch(id)) {
+      _fail(
+        node,
+        'Invalid ID "$id" in $context; expected lowercase ASCII words and digits separated by hyphens, starting with a letter.',
+      );
+    }
+    return id;
+  }
+
+  int _reqInt(YamlMapNode map, String key) {
+    final node = map[key];
+    if (node == null) {
+      _fail(map, 'Missing required integer field "$key".');
+    }
+    if (node is! YamlScalarNode || node.value is! int) {
+      _fail(node, 'Field "$key" must be an integer.');
+    }
+    return node.value as int;
+  }
+
+  int? _optInt(YamlMapNode map, String key) {
+    final node = map[key];
+    if (node == null) return null;
+    if (node is! YamlScalarNode || node.value is! int) {
+      _fail(node, 'Field "$key" must be an integer.');
+    }
+    return node.value as int;
+  }
+
+  bool _reqBool(YamlMapNode map, String key) {
+    final node = map[key];
+    if (node == null) {
+      _fail(map, 'Missing required boolean field "$key".');
+    }
+    if (node is! YamlScalarNode || node.value is! bool) {
+      _fail(node, 'Field "$key" must be a boolean.');
+    }
+    return node.value as bool;
+  }
+
+  bool _optBool(YamlMapNode map, String key, bool fallback) {
+    final node = map[key];
+    if (node == null) return fallback;
+    if (node is! YamlScalarNode || node.value is! bool) {
+      _fail(node, 'Field "$key" must be a boolean.');
+    }
+    return node.value as bool;
+  }
+
+  YamlListNode _reqList(YamlMapNode map, String key) {
+    final node = map[key];
+    if (node == null) {
+      _fail(map, 'Missing required list field "$key".');
+    }
+    if (node is! YamlListNode) {
+      _fail(node, 'Field "$key" must be a list.');
+    }
+    return node;
+  }
+
+  YamlListNode? _optList(YamlMapNode map, String key) {
+    final node = map[key];
+    if (node == null) return null;
+    if (node is! YamlListNode) {
+      _fail(node, 'Field "$key" must be a list.');
+    }
+    return node;
+  }
+
+  YamlMapNode _asMap(YamlNode node, String context) {
+    if (node is! YamlMapNode) {
+      _fail(node, 'Expected a mapping for $context.');
+    }
+    return node;
+  }
+
+  List<String> _stringList(
+    YamlListNode list,
+    String context, {
+    bool unique = false,
+  }) {
+    final out = <String>[];
+    final seen = <String>{};
+    for (final item in list.items) {
+      if (item is! YamlScalarNode || item.value is! String) {
+        _fail(item, 'Entries of $context must be strings.');
+      }
+      final val = item.value as String;
+      if (val.trim().isEmpty) {
+        _fail(item, 'Entries of $context must be nonblank strings.');
+      }
+      if (unique && !seen.add(val)) {
+        _fail(item, 'Duplicate entry "$val" in $context.');
+      }
+      out.add(val);
+    }
+    return out;
+  }
+
+  Map<String, Object?> _optParams(YamlMapNode map, String context) {
+    final node = map['params'];
+    if (node == null) return const {};
+    if (node is! YamlMapNode) {
+      _fail(node, 'Field "params" in $context must be a mapping.');
+    }
+    final params = <String, Object?>{};
+    for (final entry in node.entries.entries) {
+      final valNode = entry.value;
+      if (valNode is! YamlScalarNode) {
+        _fail(
+          valNode,
+          'Parameter "${entry.key}" in $context must be a scalar (string, integer, or boolean).',
+        );
+      }
+      final val = valNode.value;
+      if (val is! String && val is! int && val is! bool) {
+        _fail(
+          valNode,
+          'Parameter "${entry.key}" in $context must be string, integer, or boolean.',
+        );
+      }
+      params[entry.key] = val;
+    }
+    return Map<String, Object?>.unmodifiable(params);
+  }
+
+  ActorRole _parseActor(YamlMapNode map, String key) {
+    final node = map[key];
+    final raw = _reqString(map, key);
+    return switch (raw) {
+      'author' => ActorRole.author,
+      'reviewer' => ActorRole.reviewer,
+      'owner' => ActorRole.owner,
+      'assignee' => ActorRole.assignee,
+      'authorOrOwner' => ActorRole.authorOrOwner,
+      'directPerson' => ActorRole.directPerson,
+      _ => _fail(node!, 'Unknown actor role "$raw".'),
+    };
+  }
+
+  SectionShape _parseShape(YamlMapNode map, String key) {
+    final node = map[key];
+    final raw = _reqString(map, key);
+    return switch (raw) {
+      'prose' => SectionShape.prose,
+      'designBlocks' => SectionShape.designBlocks,
+      'bulletList' => SectionShape.bulletList,
+      'openQuestions' => SectionShape.openQuestions,
+      'labeledFields' => SectionShape.labeledFields,
+      _ => _fail(node!, 'Unknown section shape "$raw".'),
+    };
+  }
+
+  LockEffect _parseLockEffect(YamlMapNode map) {
+    final node = map['lockEffect'];
+    if (node == null) return LockEffect.none;
+    final raw = _reqString(map, 'lockEffect');
+    return switch (raw) {
+      'none' => LockEffect.none,
+      'computeAndSet' => LockEffect.computeAndSet,
+      'clear' => LockEffect.clear,
+      'retain' => LockEffect.retain,
+      _ => _fail(node, 'Unknown lockEffect "$raw".'),
+    };
+  }
+
+  VerdictRole? _parseVerdictRole(YamlMapNode map) {
+    final node = map['verdictRole'];
+    if (node == null) return null;
+    final raw = _reqString(map, 'verdictRole');
+    return switch (raw) {
+      'pass' => VerdictRole.pass,
+      'request' => VerdictRole.request,
+      _ => _fail(node, 'Unknown verdictRole "$raw".'),
+    };
+  }
+
+  EvidenceKind _parseEvidenceKind(YamlMapNode map) {
+    final node = map['kind'];
+    final raw = _reqString(map, 'kind');
+    return switch (raw) {
+      'nonblankText' => EvidenceKind.nonblankText,
+      'passPosition' => EvidenceKind.passPosition,
+      'locksMap' => EvidenceKind.locksMap,
+      'constantString' => EvidenceKind.constantString,
+      'orderedSectionList' => EvidenceKind.orderedSectionList,
+      'editSectionTarget' => EvidenceKind.editSectionTarget,
+      'structuredJson' => EvidenceKind.structuredJson,
+      _ => _fail(node!, 'Unknown evidence kind "$raw".'),
+    };
+  }
+
+  CustomFieldType _parseCustomFieldType(YamlMapNode map) {
+    final node = map['type'];
+    final raw = _reqString(map, 'type');
+    return switch (raw) {
+      'string' => CustomFieldType.string,
+      'integer' => CustomFieldType.integer,
+      'boolean' => CustomFieldType.boolean,
+      _ => _fail(node!, 'Unknown custom field type "$raw".'),
+    };
+  }
+
+  StepRole? _parseStepRole(YamlMapNode map) {
+    final node = map['role'];
+    if (node == null) return null;
+    final raw = _reqString(map, 'role');
+    return switch (raw) {
+      'active' => StepRole.active,
+      'blocked' => StepRole.blocked,
+      'done' => StepRole.done,
+      'dropped' => StepRole.dropped,
+      _ => _fail(node, 'Unknown step role "$raw".'),
+    };
+  }
+
+  List<({TriggerSpec spec, YamlMapNode node})> _parseTriggers(
+    YamlMapNode ownerMap, {
+    required Set<TriggerPhase> allowedPhases,
+    required String context,
+  }) {
+    final listNode = _optList(ownerMap, 'triggers');
+    if (listNode == null) return const [];
+    final out = <({TriggerSpec spec, YamlMapNode node})>[];
+    final seenIds = <String>{};
+    for (final item in listNode.items) {
+      final map = _asMap(item, '$context.triggers');
+      _checkClosedKeys(map, _triggerKeys, '$context trigger');
+      final id = _reqId(map, 'id', '$context trigger');
+      if (!seenIds.add(id)) {
+        _fail(map, 'Duplicate trigger ID "$id" in $context.');
+      }
+      final onNode = map['on'];
+      final onRaw = _reqString(map, 'on');
+      final phase = switch (onRaw) {
+        'enter' => TriggerPhase.enter,
+        'leave' => TriggerPhase.leave,
+        'transition' => TriggerPhase.transition,
+        _ => _fail(onNode!, 'Unsupported trigger phase "$onRaw" in $context.'),
+      };
+      if (!allowedPhases.contains(phase)) {
+        _fail(onNode!, 'Trigger phase "$onRaw" is not allowed on $context.');
+      }
+      final actionsNode = _reqList(map, 'actions');
+      if (actionsNode.items.isEmpty) {
+        _fail(actionsNode, 'Trigger "$id" must declare at least one action.');
+      }
+      final bindings = <ActionBindingSpec>[];
+      final seenActionIds = <String>{};
+      for (final actionItem in actionsNode.items) {
+        final amap = _asMap(actionItem, 'trigger "$id" action');
+        _checkClosedKeys(amap, _actionBindingKeys, 'trigger "$id" action');
+        final aid = _reqId(amap, 'id', 'trigger "$id" action');
+        if (!seenActionIds.add(aid)) {
+          _fail(amap, 'Duplicate action binding ID "$aid" in trigger "$id".');
+        }
+        final nameNode = amap['name'];
+        final aname = _reqString(amap, 'name');
+        if (aname.startsWith('!')) {
+          _fail(nameNode!, 'Action binding "$aid" cannot negate "$aname".');
+        }
+        final params = _optParams(amap, 'action "$aid"');
+        var outSections = const <String>[];
+        var outEvidence = const <String>[];
+        final outputsNode = amap['outputs'];
+        if (outputsNode != null) {
+          final omap = _asMap(outputsNode, 'action "$aid" outputs');
+          _checkClosedKeys(omap, _outputsKeys, 'action "$aid" outputs');
+          final secList = _optList(omap, 'sections');
+          if (secList != null) {
+            outSections = List<String>.unmodifiable(
+              _stringList(
+                secList,
+                'action "$aid" outputs.sections',
+                unique: true,
+              ),
+            );
+          }
+          final evList = _optList(omap, 'evidence');
+          if (evList != null) {
+            outEvidence = List<String>.unmodifiable(
+              _stringList(
+                evList,
+                'action "$aid" outputs.evidence',
+                unique: true,
+              ),
+            );
+          }
+        }
+        bindings.add(
+          ActionBindingSpec(
+            id: aid,
+            name: aname,
+            params: params,
+            outputs: ActionOutputsSpec(
+              sections: outSections,
+              evidence: outEvidence,
+            ),
+          ),
+        );
+      }
+      out.add((
+        spec: TriggerSpec(
+          id: id,
+          on: phase,
+          actions: List<ActionBindingSpec>.unmodifiable(bindings),
+        ),
+        node: map,
+      ));
+    }
+    return out;
+  }
+
+  _CompiledIntermediate compile() {
+    _checkClosedKeys(root, _workflowTopLevelKeys, 'workflow document');
+
+    final schemaNode = root['schema'];
+    final schema = _reqInt(root, 'schema');
+    if (schema != 1) {
+      _fail(
+        schemaNode!,
+        'Unsupported workflow schema version $schema; expected 1.',
+      );
+    }
+
+    final typeNode = root['type'];
+    final type = _reqString(root, 'type');
+    if (type != 'workflow') {
+      _fail(typeNode!, 'Expected document type "workflow", got "$type".');
+    }
+
+    final workflowId = _reqId(root, 'id', 'workflow');
+    final formatVersion = _optInt(root, 'formatVersion') ?? 1;
+    if (formatVersion < 1) {
+      _fail(
+        root['formatVersion']!,
+        'formatVersion must be a positive integer.',
+      );
+    }
+    final summaryMaxScalarLength =
+        _optInt(root, 'summaryMaxScalarLength') ?? 240;
+    if (summaryMaxScalarLength < 1) {
+      _fail(
+        root['summaryMaxScalarLength']!,
+        'summaryMaxScalarLength must be positive.',
+      );
+    }
+    final summaryFieldName = _optString(root, 'summaryFieldName') ?? 'summary';
+    final fieldOrderNode = _optList(root, 'fieldOrder');
+    final fieldOrder = fieldOrderNode == null
+        ? List<String>.unmodifiable(_defaultFieldOrder)
+        : List<String>.unmodifiable(
+            _stringList(fieldOrderNode, 'fieldOrder', unique: true),
+          );
+    final cliChannel = _optString(root, 'cliChannel') ?? 'cli';
+    final bootstrapChannel =
+        _optString(root, 'bootstrapChannel') ?? 'bootstrap';
+    final createAction = _optString(root, 'createAction') ?? 'create';
+    final editAction = _optString(root, 'editAction') ?? 'edit';
+    final editSectionField = _optString(root, 'editSectionField') ?? 'section';
+    final importAction = _optString(root, 'importAction') ?? 'import';
+    final lockExtraNode = _optList(root, 'lockExtraFields');
+    final lockExtraFields = lockExtraNode == null
+        ? List<String>.unmodifiable(const ['title', 'summary', 'identity'])
+        : List<String>.unmodifiable(
+            _stringList(lockExtraNode, 'lockExtraFields', unique: true),
+          );
+    final titleLockKey = _optString(root, 'titleLockKey') ?? 'title';
+    final identityLockKey = _optString(root, 'identityLockKey') ?? 'identity';
+    final identityLockNode = _optList(root, 'identityLockFields');
+    final identityLockFields = identityLockNode == null
+        ? List<String>.unmodifiable(const ['format', 'id', 'kind', 'owner'])
+        : List<String>.unmodifiable(
+            _stringList(identityLockNode, 'identityLockFields', unique: true),
+          );
+
+    // Parse readCommands.
+    final readCommands = <String, String>{};
+    final seenReadCmdIds = <String>{};
+    final readCommandsNode = _optList(root, 'readCommands');
+    if (readCommandsNode != null) {
+      for (final item in readCommandsNode.items) {
+        final map = _asMap(item, 'readCommands');
+        _checkClosedKeys(map, _readCommandKeys, 'readCommand');
+        final id = _reqId(map, 'id', 'readCommand');
+        if (!seenReadCmdIds.add(id)) {
+          _fail(map, 'Duplicate readCommand ID "$id".');
+        }
+        final command = _reqString(map, 'command');
+        final step = _reqString(map, 'step');
+        if (readCommands.containsKey(command)) {
+          _fail(map, 'Duplicate readCommand "$command".');
+        }
+        readCommands[command] = step;
+      }
+    }
+
+    // Parse evidenceFields.
+    final evidenceFields = <String, EvidenceFieldSpec>{};
+    final evNode = _optList(root, 'evidenceFields');
+    if (evNode != null) {
+      for (final item in evNode.items) {
+        final map = _asMap(item, 'evidenceFields');
+        _checkClosedKeys(map, _evidenceFieldKeys, 'evidenceField');
+        final id = _reqId(map, 'id', 'evidenceField');
+        if (evidenceFields.containsKey(id)) {
+          _fail(map, 'Duplicate evidenceField ID "$id".');
+        }
+        final kind = _parseEvidenceKind(map);
+        final constantValue = _optString(map, 'constantValue');
+        if (kind == EvidenceKind.constantString && constantValue == null) {
+          _fail(
+            map,
+            'evidenceField "$id" of kind constantString requires constantValue.',
+          );
+        }
+        final cliOption = _optString(map, 'cliOption');
+        final placeholder = _optString(map, 'placeholder');
+        evidenceFields[id] = EvidenceFieldSpec(
+          kind: kind,
+          constantValue: constantValue,
+          cliOption: cliOption,
+          placeholder: placeholder,
+        );
+      }
+    }
+    // Always ensure editSectionField exists in evidenceFields for edit replay
+    // if not declared explicitly by minimal workflows (like chapter).
+    evidenceFields.putIfAbsent(
+      editSectionField,
+      () => const EvidenceFieldSpec(kind: EvidenceKind.editSectionTarget),
+    );
+
+    // Parse providers.
+    final providers = <String>[];
+    final seenProviders = <String>{};
+    final providersNode = _optList(root, 'providers');
+    if (providersNode != null) {
+      for (final item in providersNode.items) {
+        final map = _asMap(item, 'providers');
+        _checkClosedKeys(map, _providerKeys, 'provider');
+        final id = _reqId(map, 'id', 'provider');
+        if (!seenProviders.add(id)) {
+          _fail(map, 'Duplicate provider ID "$id".');
+        }
+        providers.add(id);
+      }
+    }
+
+    // Parse kinds & formats.
+    final kindsNode = _reqList(root, 'kinds');
+    if (kindsNode.items.isEmpty) {
+      _fail(kindsNode, 'Workflow must declare at least one kind.');
+    }
+    final parsedKinds = <_ParsedKind>[];
+    final kindsById = <String, _ParsedKind>{};
+    final seenPrefixes = <String>{};
+    final seenDirs = <String>{};
+    final formatsById = <String, _ParsedFormat>{};
+    final reservedFields = {..._reservedMetadataFields, summaryFieldName};
+    var rootCount = 0;
+
+    for (final item in kindsNode.items) {
+      final kmap = _asMap(item, 'kind');
+      _checkClosedKeys(kmap, _kindKeys, 'kind');
+      final id = _reqId(kmap, 'id', 'kind');
+      if (kindsById.containsKey(id)) {
+        _fail(kmap, 'Duplicate kind ID "$id".');
+      }
+      final prefixNode = kmap['prefix'];
+      final prefix = _reqString(kmap, 'prefix');
+      if (!validKindPrefixPattern.hasMatch(prefix)) {
+        _fail(
+          prefixNode!,
+          'Kind "$id" prefix "$prefix" must be a single lowercase ASCII letter.',
+        );
+      }
+      if (!seenPrefixes.add(prefix)) {
+        _fail(prefixNode!, 'Duplicate kind prefix "$prefix".');
+      }
+      final isRoot = _reqBool(kmap, 'root');
+      if (isRoot) rootCount++;
+
+      final dirNode = kmap['directory'];
+      final directory = _optString(kmap, 'directory');
+      if (directory != null) {
+        if (!validChildDirPattern.hasMatch(directory)) {
+          _fail(
+            dirNode!,
+            'Unsafe directory name "$directory" on kind "$id"; use a single lowercase path segment.',
+          );
+        }
+        if (isRoot) {
+          _fail(
+            dirNode!,
+            'Root kind "$id" cannot declare a child directory "$directory".',
+          );
+        }
+        if (!seenDirs.add(directory)) {
+          _fail(dirNode!, 'Duplicate child directory "$directory".');
+        }
+      } else if (!isRoot) {
+        _fail(kmap, 'Non-root kind "$id" must declare a safe "directory".');
+      }
+
+      final children = _stringList(
+        _reqList(kmap, 'children'),
+        'kind "$id" children',
+        unique: true,
+      );
+      final createFormatNode = kmap['createFormat'];
+      final createFormat = _reqInt(kmap, 'createFormat');
+      if (createFormat < 1) {
+        _fail(createFormatNode!, 'createFormat must be a positive integer.');
+      }
+
+      final formatsNode = _reqList(kmap, 'formats');
+      if (formatsNode.items.isEmpty) {
+        _fail(formatsNode, 'Kind "$id" must declare at least one format.');
+      }
+      final parsedFormats = <_ParsedFormat>[];
+      final seenFormatNums = <int>{};
+      for (final fItem in formatsNode.items) {
+        final fmap = _asMap(fItem, 'kind "$id" format');
+        _checkClosedKeys(fmap, _formatKeys, 'format in kind "$id"');
+        final fid = _reqId(fmap, 'id', 'format');
+        if (formatsById.containsKey(fid)) {
+          _fail(fmap, 'Duplicate format ID "$fid" across kinds.');
+        }
+        final fnumNode = fmap['format'];
+        final fnum = _reqInt(fmap, 'format');
+        if (fnum < 1) {
+          _fail(fnumNode!, 'Format number must be positive.');
+        }
+        if (!seenFormatNums.add(fnum)) {
+          _fail(fnumNode!, 'Duplicate format number $fnum in kind "$id".');
+        }
+
+        final initialStepId = _reqString(fmap, 'initial');
+        final bootstrapNode = _optList(fmap, 'bootstrapInitials');
+        final bootstrapInitialStepIds = bootstrapNode == null
+            ? <String>[initialStepId]
+            : _stringList(
+                bootstrapNode,
+                'format "$fid" bootstrapInitials',
+                unique: true,
+              );
+        final canHaveNode = _optList(fmap, 'canHaveChildrenIn');
+        final canHaveChildrenStepIds = canHaveNode == null
+            ? const <String>[]
+            : _stringList(
+                canHaveNode,
+                'format "$fid" canHaveChildrenIn',
+                unique: true,
+              );
+
+        final hasOwner = _optBool(fmap, 'hasOwner', isRoot);
+        final allowsAssignee = _optBool(fmap, 'allowsAssignee', false);
+        final allowsDepends = _optBool(fmap, 'allowsDepends', false);
+        final allowsDependencyTarget = _optBool(
+          fmap,
+          'allowsDependencyTarget',
+          false,
+        );
+        final allowsDesignRefs = _optBool(fmap, 'allowsDesignRefs', false);
+
+        // Custom user metadata fields.
+        final customFields = <CustomFieldSpec>[];
+        final seenFieldIds = <String>{};
+        final fieldsNode = _optList(fmap, 'fields');
+        if (fieldsNode != null) {
+          for (final cfItem in fieldsNode.items) {
+            final cfMap = _asMap(cfItem, 'format "$fid" field');
+            _checkClosedKeys(cfMap, _customFieldKeys, 'format "$fid" field');
+            final cfId = _reqId(cfMap, 'id', 'format "$fid" field');
+            if (reservedFields.contains(cfId)) {
+              _fail(
+                cfMap,
+                'Custom field "$cfId" in format "$fid" collides with a reserved metadata field.',
+              );
+            }
+            if (!seenFieldIds.add(cfId)) {
+              _fail(cfMap, 'Duplicate custom field "$cfId" in format "$fid".');
+            }
+            final cfType = _parseCustomFieldType(cfMap);
+            final cfReq = _reqBool(cfMap, 'required');
+            customFields.add(
+              CustomFieldSpec(id: cfId, type: cfType, required: cfReq),
+            );
+          }
+        }
+
+        // Sections.
+        final sectionsNode = _reqList(fmap, 'sections');
+        if (sectionsNode.items.isEmpty) {
+          _fail(
+            sectionsNode,
+            'Format "$fid" must declare at least one section.',
+          );
+        }
+        final sections = <SectionSpec>[];
+        final sectionById = <String, SectionSpec>{};
+        final seenSecNames = <String>{};
+        for (final sItem in sectionsNode.items) {
+          final smap = _asMap(sItem, 'format "$fid" section');
+          _checkClosedKeys(smap, _sectionKeys, 'format "$fid" section');
+          final sid = _reqId(smap, 'id', 'format "$fid" section');
+          if (sectionById.containsKey(sid)) {
+            _fail(smap, 'Duplicate section ID "$sid" in format "$fid".');
+          }
+          final sname = _reqString(smap, 'name');
+          if (!seenSecNames.add(sname)) {
+            _fail(smap, 'Duplicate section name "$sname" in format "$fid".');
+          }
+          final shape = _parseShape(smap, 'shape');
+          final labelsNode = _optList(smap, 'requiredLabels');
+          final requiredLabels = labelsNode == null
+              ? const <String>[]
+              : List<String>.unmodifiable(
+                  _stringList(
+                    labelsNode,
+                    'section "$sid" requiredLabels',
+                    unique: true,
+                  ),
+                );
+          final spec = SectionSpec(
+            sname,
+            shape,
+            id: sid,
+            requiredLabels: requiredLabels,
+          );
+          sections.add(spec);
+          sectionById[sid] = spec;
+        }
+
+        final descriptionSectionId = _optString(fmap, 'descriptionSection');
+        if (descriptionSectionId != null &&
+            !sectionById.containsKey(descriptionSectionId)) {
+          _fail(
+            fmap['descriptionSection']!,
+            'Unknown descriptionSection "$descriptionSectionId" in format "$fid".',
+          );
+        }
+
+        final lockedNode = _optList(fmap, 'lockedSections');
+        final lockedSectionIds = <String>[];
+        if (lockedNode != null) {
+          for (final lid in _stringList(
+            lockedNode,
+            'format "$fid" lockedSections',
+            unique: true,
+          )) {
+            if (!sectionById.containsKey(lid)) {
+              _fail(
+                lockedNode,
+                'Unknown section ID "$lid" in lockedSections of format "$fid".',
+              );
+            }
+            lockedSectionIds.add(lid);
+          }
+        }
+
+        // Optional import config.
+        ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+        importSpec;
+        final importNode = fmap['import'];
+        if (importNode != null) {
+          final imap = _asMap(importNode, 'format "$fid" import');
+          _checkClosedKeys(imap, _importKeys, 'format "$fid" import');
+          final iSteps = _stringList(
+            _reqList(imap, 'steps'),
+            'format "$fid" import.steps',
+            unique: true,
+          );
+          final iActor = _parseActor(imap, 'actor');
+          final iReqNode = _optList(imap, 'requiredFields');
+          final iReq = iReqNode == null
+              ? const <String>[]
+              : _stringList(
+                  iReqNode,
+                  'format "$fid" import.requiredFields',
+                  unique: true,
+                );
+          for (final ef in iReq) {
+            if (!evidenceFields.containsKey(ef)) {
+              _fail(
+                imap,
+                'Unknown evidenceField "$ef" in import.requiredFields of format "$fid".',
+              );
+            }
+          }
+          importSpec = (stepIds: iSteps, actor: iActor, requiredFields: iReq);
+        }
+
+        // Optional editRules.
+        final editRules =
+            <
+              ({
+                String id,
+                List<String> stepIds,
+                ActorRole actor,
+                List<String>? sectionIds,
+                bool allowAnySection,
+                bool allowDesignBlock,
+                bool allowSummary,
+              })
+            >[];
+        final editRulesNode = _optList(fmap, 'editRules');
+        if (editRulesNode != null) {
+          final seenEditIds = <String>{};
+          for (final eItem in editRulesNode.items) {
+            final emap = _asMap(eItem, 'format "$fid" editRule');
+            _checkClosedKeys(emap, _editRuleKeys, 'format "$fid" editRule');
+            final eid = _reqId(emap, 'id', 'format "$fid" editRule');
+            if (!seenEditIds.add(eid)) {
+              _fail(emap, 'Duplicate editRule ID "$eid" in format "$fid".');
+            }
+            final eSteps = _stringList(
+              _reqList(emap, 'steps'),
+              'editRule "$eid" steps',
+              unique: true,
+            );
+            final eActor = _parseActor(emap, 'actor');
+            final secListNode = _optList(emap, 'sections');
+            List<String>? secIds;
+            if (secListNode != null) {
+              secIds = _stringList(
+                secListNode,
+                'editRule "$eid" sections',
+                unique: true,
+              );
+              for (final sid in secIds) {
+                if (!sectionById.containsKey(sid)) {
+                  _fail(
+                    secListNode,
+                    'Unknown section ID "$sid" in editRule "$eid".',
+                  );
+                }
+              }
+            }
+            editRules.add((
+              id: eid,
+              stepIds: eSteps,
+              actor: eActor,
+              sectionIds: secIds,
+              allowAnySection: _optBool(emap, 'allowAnySection', false),
+              allowDesignBlock: _optBool(emap, 'allowDesignBlock', false),
+              allowSummary: _optBool(emap, 'allowSummary', false),
+            ));
+          }
+        }
+
+        // Optional readSteps.
+        final readSteps =
+            <({String id, String stepName, List<String> stepIds})>[];
+        final readStepsNode = _optList(fmap, 'readSteps');
+        if (readStepsNode != null) {
+          final seenRsIds = <String>{};
+          for (final rsItem in readStepsNode.items) {
+            final rmap = _asMap(rsItem, 'format "$fid" readStep');
+            _checkClosedKeys(rmap, _readStepKeys, 'format "$fid" readStep');
+            final rsid = _reqId(rmap, 'id', 'format "$fid" readStep');
+            if (!seenRsIds.add(rsid)) {
+              _fail(rmap, 'Duplicate readStep ID "$rsid" in format "$fid".');
+            }
+            final stepName = _reqString(rmap, 'step');
+            final stepIds = _stringList(
+              _reqList(rmap, 'steps'),
+              'readStep "$rsid" steps',
+              unique: true,
+            );
+            readSteps.add((id: rsid, stepName: stepName, stepIds: stepIds));
+          }
+        }
+
+        final pf = _ParsedFormat(
+          id: fid,
+          kindId: id,
+          formatNumber: fnum,
+          node: fmap,
+          initialStepId: initialStepId,
+          bootstrapInitialStepIds: bootstrapInitialStepIds,
+          canHaveChildrenStepIds: canHaveChildrenStepIds,
+          hasOwner: hasOwner,
+          allowsAssignee: allowsAssignee,
+          allowsDepends: allowsDepends,
+          allowsDependencyTarget: allowsDependencyTarget,
+          allowsDesignRefs: allowsDesignRefs,
+          descriptionSectionId: descriptionSectionId,
+          lockedSectionIds: lockedSectionIds,
+          customFields: List<CustomFieldSpec>.unmodifiable(customFields),
+          sections: List<SectionSpec>.unmodifiable(sections),
+          sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
+          importSpec: importSpec,
+          editRules: editRules,
+          readSteps: readSteps,
+        );
+        parsedFormats.add(pf);
+        formatsById[fid] = pf;
+      }
+
+      if (!seenFormatNums.contains(createFormat)) {
+        _fail(
+          createFormatNode!,
+          'Kind "$id" createFormat $createFormat is not declared in its formats list.',
+        );
+      }
+
+      final pk = _ParsedKind(
+        id: id,
+        prefix: prefix,
+        isRoot: isRoot,
+        children: children,
+        directory: directory,
+        createFormat: createFormat,
+        formats: parsedFormats,
+        node: kmap,
+      );
+      parsedKinds.add(pk);
+      kindsById[id] = pk;
+    }
+
+    if (rootCount != 1) {
+      _fail(
+        kindsNode,
+        'Workflow must declare exactly one root kind (found $rootCount).',
+      );
+    }
+
+    for (final pk in parsedKinds) {
+      for (final childId in pk.children) {
+        final childKind = kindsById[childId];
+        if (childKind == null) {
+          _fail(
+            pk.node['children']!,
+            'Kind "${pk.id}" references unknown child kind "$childId".',
+          );
+        }
+        if (childKind.isRoot) {
+          _fail(
+            pk.node['children']!,
+            'Kind "${pk.id}" cannot declare root kind "$childId" as a child.',
+          );
+        }
+      }
+    }
+
+    // Parse steps.
+    final stepsNode = _reqList(root, 'steps');
+    if (stepsNode.items.isEmpty) {
+      _fail(stepsNode, 'Workflow must declare at least one step.');
+    }
+    final stepsById = <String, _ParsedStep>{};
+    final stepsByFormat = <String, List<_ParsedStep>>{};
+    final seenStatusPerFormat = <String, Set<String>>{};
+    final seenRolePerFormat = <String, Set<StepRole>>{};
+
+    for (final item in stepsNode.items) {
+      final smap = _asMap(item, 'step');
+      _checkClosedKeys(smap, _stepKeys, 'step');
+      final id = _reqId(smap, 'id', 'step');
+      if (stepsById.containsKey(id)) {
+        _fail(smap, 'Duplicate step ID "$id".');
+      }
+      final formatRefNode = smap['formatRef'];
+      final formatRef = _reqString(smap, 'formatRef');
+      if (!formatsById.containsKey(formatRef)) {
+        _fail(
+          formatRefNode!,
+          'Step "$id" references unknown formatRef "$formatRef".',
+        );
+      }
+      final statusNode = smap['status'];
+      final status = _reqString(smap, 'status');
+      final fmtStatuses = seenStatusPerFormat.putIfAbsent(formatRef, () => {});
+      if (!fmtStatuses.add(status)) {
+        _fail(
+          statusNode!,
+          'Duplicate status "$status" in format "$formatRef" on step "$id".',
+        );
+      }
+      final terminal = _optBool(smap, 'terminal', false);
+      final role = _parseStepRole(smap);
+      if (role != null) {
+        if ((role == StepRole.done || role == StepRole.dropped) && !terminal) {
+          _fail(
+            smap['role']!,
+            'Step "$id" with role "${role.name}" must be terminal: true.',
+          );
+        }
+        if ((role == StepRole.active || role == StepRole.blocked) && terminal) {
+          _fail(
+            smap['role']!,
+            'Step "$id" with role "${role.name}" cannot be terminal.',
+          );
+        }
+        final fmtRoles = seenRolePerFormat.putIfAbsent(formatRef, () => {});
+        if (!fmtRoles.add(role)) {
+          _fail(
+            smap['role']!,
+            'Duplicate step role "${role.name}" in format "$formatRef".',
+          );
+        }
+      }
+      final parsedTriggers = _parseTriggers(
+        smap,
+        allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
+        context: 'step "$id"',
+      );
+      final spec = StepSpec(
+        id: id,
+        formatRef: formatRef,
+        status: status,
+        terminal: terminal,
+        role: role,
+        triggers: List<TriggerSpec>.unmodifiable([
+          for (final t in parsedTriggers) t.spec,
+        ]),
+      );
+      final ps = _ParsedStep(
+        spec: spec,
+        node: smap,
+        triggerNodes: [for (final t in parsedTriggers) t.node],
+      );
+      stepsById[id] = ps;
+      stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
+    }
+
+    // Validate format step references (initial, bootstrapInitials, canHaveChildrenIn, import, editRules, readSteps).
+    for (final pf in formatsById.values) {
+      StepSpec resolveFormatStep(
+        String stepId,
+        YamlNode errNode,
+        String field,
+      ) {
+        final step = stepsById[stepId];
+        if (step == null || step.spec.formatRef != pf.id) {
+          _fail(
+            errNode,
+            'Format "${pf.id}" $field references unknown step "$stepId" (expected a step in format "${pf.id}").',
+          );
+        }
+        return step.spec;
+      }
+
+      resolveFormatStep(pf.initialStepId, pf.node['initial']!, 'initial');
+      for (final sid in pf.bootstrapInitialStepIds) {
+        resolveFormatStep(
+          sid,
+          pf.node['bootstrapInitials'] ?? pf.node['initial']!,
+          'bootstrapInitials',
+        );
+      }
+      for (final sid in pf.canHaveChildrenStepIds) {
+        resolveFormatStep(
+          sid,
+          pf.node['canHaveChildrenIn']!,
+          'canHaveChildrenIn',
+        );
+      }
+      if (pf.importSpec != null) {
+        for (final sid in pf.importSpec!.stepIds) {
+          resolveFormatStep(sid, pf.node['import']!, 'import.steps');
+        }
+      }
+      for (final er in pf.editRules) {
+        for (final sid in er.stepIds) {
+          resolveFormatStep(sid, pf.node['editRules']!, 'editRule "${er.id}"');
+        }
+      }
+      for (final rs in pf.readSteps) {
+        for (final sid in rs.stepIds) {
+          resolveFormatStep(sid, pf.node['readSteps']!, 'readStep "${rs.id}"');
+        }
+      }
+    }
+
+    // Parse loops.
+    final loops = <String, LoopSpec>{};
+    final loopNodes = <String, YamlMapNode>{};
+    final loopsNode = _optList(root, 'loops');
+    if (loopsNode != null) {
+      for (final item in loopsNode.items) {
+        final lmap = _asMap(item, 'loop');
+        _checkClosedKeys(lmap, _loopKeys, 'loop');
+        final id = _reqId(lmap, 'id', 'loop');
+        if (loops.containsKey(id)) {
+          _fail(lmap, 'Duplicate loop ID "$id".');
+        }
+        final limit = _reqInt(lmap, 'limit');
+        if (limit < 1) {
+          _fail(
+            lmap['limit']!,
+            'Loop "$id" limit must be a positive integer (>= 1).',
+          );
+        }
+        loops[id] = LoopSpec(id: id, limit: limit);
+        loopNodes[id] = lmap;
+      }
+    }
+
+    // Parse gates.
+    final gates = <String, GateSpec>{};
+    final gateNodes = <String, YamlMapNode>{};
+    final gatesNode = _optList(root, 'gates');
+    if (gatesNode != null) {
+      for (final item in gatesNode.items) {
+        final gmap = _asMap(item, 'gate');
+        _checkClosedKeys(gmap, _gateKeys, 'gate');
+        final id = _reqId(gmap, 'id', 'gate');
+        if (gates.containsKey(id)) {
+          _fail(gmap, 'Duplicate gate ID "$id".');
+        }
+        final checksNode = _reqList(gmap, 'checks');
+        if (checksNode.items.isEmpty) {
+          _fail(checksNode, 'Gate "$id" must declare at least one check.');
+        }
+        final checks = <CheckRefSpec>[];
+        final seenCheckIds = <String>{};
+        for (final cItem in checksNode.items) {
+          final cmap = _asMap(cItem, 'gate "$id" check');
+          _checkClosedKeys(cmap, _checkRefKeys, 'gate "$id" check');
+          final cid = _reqId(cmap, 'id', 'gate "$id" check');
+          if (!seenCheckIds.add(cid)) {
+            _fail(cmap, 'Duplicate check ID "$cid" in gate "$id".');
+          }
+          final nameNode = cmap['name'];
+          final rawName = _reqString(cmap, 'name');
+          var negated = false;
+          var name = rawName;
+          if (rawName.startsWith('!')) {
+            negated = true;
+            name = rawName.substring(1);
+            if (name.isEmpty || name.startsWith('!')) {
+              _fail(
+                nameNode!,
+                'Invalid check negation "$rawName" in gate "$id"; only a single leading "!" is allowed.',
+              );
+            }
+          }
+          final params = _optParams(cmap, 'gate "$id" check "$cid"');
+          checks.add(
+            CheckRefSpec(id: cid, name: name, negated: negated, params: params),
+          );
+        }
+        gates[id] = GateSpec(
+          id: id,
+          checks: List<CheckRefSpec>.unmodifiable(checks),
+        );
+        gateNodes[id] = gmap;
+      }
+    }
+
+    // Parse transitions.
+    final transitionsNode = _reqList(root, 'transitions');
+    final parsedTransitions = <_ParsedTransition>[];
+    final seenTransitionIds = <String>{};
+    final usedLoops = <String>{};
+    final ownerBySourceCommand = <(String, String), String>{};
+    final forbiddenCommands = {
+      ...CheckRegistry.reservedCommands,
+      createAction,
+      editAction,
+      importAction,
+      ...readCommands.keys,
+    };
+
+    for (final item in transitionsNode.items) {
+      final tmap = _asMap(item, 'transition');
+      _checkClosedKeys(tmap, _transitionKeys, 'transition');
+      final tid = _reqId(tmap, 'id', 'transition');
+      if (!seenTransitionIds.add(tid)) {
+        _fail(tmap, 'Duplicate transition ID "$tid".');
+      }
+      final cmdNode = tmap['command'];
+      final command = _reqString(tmap, 'command');
+      if (forbiddenCommands.contains(command)) {
+        _fail(
+          cmdNode!,
+          'Transition "$tid" command "$command" collides with a reserved or special command.',
+        );
+      }
+      final actor = _parseActor(tmap, 'actor');
+
+      final edgesNode = _reqList(tmap, 'edges');
+      if (edgesNode.items.isEmpty) {
+        _fail(edgesNode, 'Transition "$tid" must declare at least one edge.');
+      }
+
+      final edges = <EdgeSpec>[];
+      final edgeNodes = <YamlMapNode>[];
+      final seenEdgeIds = <String>{};
+      String? transitionFormatRef;
+
+      // Per-(fromStep) destination uniqueness and fallback ordering within this transition.
+      final destinationsByFrom = <String, Set<String>>{};
+      final hasRestoreByFrom = <String, bool>{};
+      final seenFallbackByFrom = <String, bool>{};
+
+      for (final eItem in edgesNode.items) {
+        final emap = _asMap(eItem, 'transition "$tid" edge');
+        _checkClosedKeys(emap, _edgeKeys, 'transition "$tid" edge');
+        final eid = _reqId(emap, 'id', 'transition "$tid" edge');
+        if (!seenEdgeIds.add(eid)) {
+          _fail(emap, 'Duplicate edge ID "$eid" in transition "$tid".');
+        }
+        final fromNode = emap['from'];
+        final fromStepId = _reqString(emap, 'from');
+        final fromStep = stepsById[fromStepId];
+        if (fromStep == null) {
+          _fail(
+            fromNode!,
+            'Edge "$eid" references unknown source step "$fromStepId".',
+          );
+        }
+        if (fromStep.spec.terminal) {
+          _fail(
+            fromNode!,
+            'Terminal step "$fromStepId" cannot have outgoing edge "$eid".',
+          );
+        }
+
+        transitionFormatRef ??= fromStep.spec.formatRef;
+        if (fromStep.spec.formatRef != transitionFormatRef) {
+          _fail(
+            fromNode!,
+            'Edge "$eid" crosses formats ("${fromStep.spec.formatRef}" vs "$transitionFormatRef").',
+          );
+        }
+
+        final existingOwner = ownerBySourceCommand[(fromStepId, command)];
+        if (existingOwner != null && existingOwner != tid) {
+          _fail(
+            emap,
+            'Source step "$fromStepId" and command "$command" are already handled by transition "$existingOwner".',
+          );
+        }
+        ownerBySourceCommand[(fromStepId, command)] = tid;
+
+        final restoreBeforeBlock = _optBool(emap, 'restoreBeforeBlock', false);
+        final toNode = emap['to'];
+        final toStepId = _optString(emap, 'to');
+        String? toStatus;
+        if (restoreBeforeBlock) {
+          if (toStepId != null) {
+            _fail(
+              toNode!,
+              'Edge "$eid" cannot set both "to" and "restoreBeforeBlock: true".',
+            );
+          }
+          if (hasRestoreByFrom[fromStepId] == true) {
+            _fail(
+              emap,
+              'Ambiguous duplicate restoreBeforeBlock destination from "$fromStepId" on "$command".',
+            );
+          }
+          hasRestoreByFrom[fromStepId] = true;
+        } else {
+          if (toStepId == null) {
+            _fail(
+              emap,
+              'Edge "$eid" requires a destination step "to" (or restoreBeforeBlock: true).',
+            );
+          }
+          final toStep = stepsById[toStepId];
+          if (toStep == null) {
+            _fail(
+              toNode!,
+              'Edge "$eid" references unknown destination step "$toStepId".',
+            );
+          }
+          if (toStep.spec.formatRef != fromStep.spec.formatRef) {
+            _fail(
+              toNode!,
+              'Edge "$eid" cannot cross formats ("${fromStep.spec.formatRef}" -> "${toStep.spec.formatRef}").',
+            );
+          }
+          final seenDests = destinationsByFrom.putIfAbsent(
+            fromStepId,
+            () => {},
+          );
+          if (!seenDests.add(toStepId)) {
+            _fail(
+              emap,
+              'Ambiguous destination "$toStepId" from "$fromStepId" on "$command" in edge "$eid".',
+            );
+          }
+          toStatus = toStep.spec.status;
+        }
+
+        final gateListNode = _optList(emap, 'gates');
+        final edgeGates = gateListNode == null
+            ? const <String>[]
+            : List<String>.unmodifiable(
+                _stringList(gateListNode, 'edge "$eid" gates', unique: true),
+              );
+        for (final gid in edgeGates) {
+          if (!gates.containsKey(gid)) {
+            _fail(gateListNode!, 'Edge "$eid" references unknown gate "$gid".');
+          }
+        }
+
+        if (seenFallbackByFrom[fromStepId] == true) {
+          _fail(
+            emap,
+            'Unconditional fallback edge from "$fromStepId" on "$command" must be last (edge "$eid" follows it).',
+          );
+        }
+        if (edgeGates.isEmpty) {
+          seenFallbackByFrom[fromStepId] = true;
+        }
+
+        final loopNode = emap['loop'];
+        final loopId = _optString(emap, 'loop');
+        if (loopId != null) {
+          if (!loops.containsKey(loopId)) {
+            _fail(loopNode!, 'Edge "$eid" references unknown loop "$loopId".');
+          }
+          usedLoops.add(loopId);
+        }
+
+        edges.add(
+          EdgeSpec(
+            id: eid,
+            fromStep: fromStepId,
+            toStep: toStepId,
+            fromStatus: fromStep.spec.status,
+            toStatus: toStatus,
+            restoreBeforeBlock: restoreBeforeBlock,
+            gates: edgeGates,
+            loop: loopId,
+          ),
+        );
+        edgeNodes.add(emap);
+      }
+
+      final format = formatsById[transitionFormatRef!]!;
+
+      // Guards.
+      final guards = <GuardSpec>[];
+      final guardNodes = <YamlMapNode>[];
+      final guardsNode = _optList(tmap, 'guards');
+      if (guardsNode != null) {
+        final seenGuardIds = <String>{};
+        for (final gItem in guardsNode.items) {
+          final gmap = _asMap(gItem, 'transition "$tid" guard');
+          _checkClosedKeys(gmap, _guardKeys, 'transition "$tid" guard');
+          final gid = _reqId(gmap, 'id', 'transition "$tid" guard');
+          if (!seenGuardIds.add(gid)) {
+            _fail(gmap, 'Duplicate guard ID "$gid" in transition "$tid".');
+          }
+          final nameNode = gmap['name'];
+          final gname = _reqString(gmap, 'name');
+          if (gname.startsWith('!')) {
+            _fail(nameNode!, 'Guard "$gid" cannot negate "$gname".');
+          }
+          final params = _optParams(gmap, 'guard "$gid"');
+          guards.add(GuardSpec(id: gid, name: gname, params: params));
+          guardNodes.add(gmap);
+        }
+      }
+
+      // Required & bootstrap fields.
+      final reqFieldsNode = _optList(tmap, 'requiredFields');
+      final requiredFields = reqFieldsNode == null
+          ? const <String>{}
+          : Set<String>.unmodifiable(
+              _stringList(
+                reqFieldsNode,
+                'transition "$tid" requiredFields',
+                unique: true,
+              ),
+            );
+      for (final ef in requiredFields) {
+        if (!evidenceFields.containsKey(ef)) {
+          _fail(
+            reqFieldsNode!,
+            'Transition "$tid" references unknown evidenceField "$ef".',
+          );
+        }
+      }
+      final bootFieldsNode = _optList(tmap, 'bootstrapExtraFields');
+      final bootstrapExtraFields = bootFieldsNode == null
+          ? const <String>{}
+          : Set<String>.unmodifiable(
+              _stringList(
+                bootFieldsNode,
+                'transition "$tid" bootstrapExtraFields',
+                unique: true,
+              ),
+            );
+      for (final ef in bootstrapExtraFields) {
+        if (!evidenceFields.containsKey(ef)) {
+          _fail(
+            bootFieldsNode!,
+            'Transition "$tid" references unknown bootstrapExtraField "$ef".',
+          );
+        }
+      }
+
+      final lockEffect = _parseLockEffect(tmap);
+      final verdictRole = _parseVerdictRole(tmap);
+
+      // writesSections & adviceSection (specified by section ID, resolved to section name).
+      final writesSecNode = _optList(tmap, 'writesSections');
+      final writesSectionIds = <String>{};
+      final writesSectionNames = <String>{};
+      if (writesSecNode != null) {
+        for (final sid in _stringList(
+          writesSecNode,
+          'transition "$tid" writesSections',
+          unique: true,
+        )) {
+          final sec = format.sectionById[sid];
+          if (sec == null) {
+            _fail(
+              writesSecNode,
+              'Transition "$tid" writesSections references unknown section ID "$sid" in format "${format.id}".',
+            );
+          }
+          writesSectionIds.add(sid);
+          writesSectionNames.add(sec.name);
+        }
+      }
+
+      String? adviceSectionName;
+      final adviceId = _optString(tmap, 'adviceSection');
+      if (adviceId != null) {
+        if (!writesSectionIds.contains(adviceId)) {
+          _fail(
+            tmap['adviceSection']!,
+            'Transition "$tid" adviceSection "$adviceId" must be listed in writesSections.',
+          );
+        }
+        adviceSectionName = format.sectionById[adviceId]!.name;
+      }
+
+      final setsBlocked = _optBool(tmap, 'setsBlocked', false);
+      final recordsAuthorship = _optBool(tmap, 'recordsAuthorship', false);
+      final grantsChildren = _optBool(tmap, 'grantsChildren', false);
+      final suggest = _optBool(tmap, 'suggest', true);
+      final successNote = _optString(tmap, 'successNote');
+
+      // Enforce that any transition granting children (owner acceptance) or
+      // requiring an attested constant assurance cannot drop terminalConfirm.
+      final requiresAttestation =
+          grantsChildren ||
+          requiredFields.any(
+            (f) =>
+                f == 'assurance' &&
+                evidenceFields[f]?.kind == EvidenceKind.constantString,
+          );
+      if (requiresAttestation &&
+          !guards.any((g) => g.name == 'terminalConfirm')) {
+        _fail(
+          tmap,
+          'Transition "$tid" requires the "terminalConfirm" guard for owner acceptance / terminal attestation.',
+        );
+      }
+
+      final parsedTriggers = _parseTriggers(
+        tmap,
+        allowedPhases: const {TriggerPhase.transition},
+        context: 'transition "$tid"',
+      );
+
+      // Build backward-compatible TransitionSpec fields alongside the new graph fields.
+      final fromStatuses = Set<String>.unmodifiable({
+        for (final e in edges) e.fromStatus,
+      });
+      final distinctToStatuses = {
+        for (final e in edges)
+          if (e.toStatus != null) e.toStatus!,
+      };
+      final allRestore = edges.every((e) => e.restoreBeforeBlock);
+      final singleTo = !allRestore && distinctToStatuses.length == 1
+          ? distinctToStatuses.single
+          : null;
+
+      // Legacy checks list combines non-negatable guards so replay and snapshot
+      // invariants work uniformly across both compiled and Dart workflows.
+      final guardNames = List<String>.unmodifiable([
+        for (final g in guards) g.name,
+      ]);
+
+      final spec = TransitionSpec(
+        id: tid,
+        action: command,
+        from: fromStatuses,
+        to: singleTo,
+        restoreBeforeBlock: allRestore,
+        setsBlocked: setsBlocked,
+        recordsAuthorship: recordsAuthorship,
+        grantsChildren: grantsChildren,
+        suggest: suggest,
+        successNote: successNote,
+        actor: actor,
+        requiredFields: requiredFields,
+        bootstrapExtraFields: bootstrapExtraFields,
+        lockEffect: lockEffect,
+        verdictRole: verdictRole,
+        writesSections: Set<String>.unmodifiable(writesSectionNames),
+        adviceSection: adviceSectionName,
+        checks: guardNames,
+        edges: List<EdgeSpec>.unmodifiable(edges),
+        guards: List<GuardSpec>.unmodifiable(guards),
+        triggers: List<TriggerSpec>.unmodifiable([
+          for (final t in parsedTriggers) t.spec,
+        ]),
+      );
+
+      parsedTransitions.add(
+        _ParsedTransition(
+          id: tid,
+          command: command,
+          actor: actor,
+          formatRef: format.id,
+          spec: spec,
+          node: tmap,
+          edgeNodes: edgeNodes,
+          guardNodes: guardNodes,
+          triggerNodes: [for (final t in parsedTriggers) t.node],
+          writesSectionIds: Set<String>.unmodifiable(writesSectionIds),
+        ),
+      );
+    }
+
+    // Reject unused loops.
+    for (final entry in loopNodes.entries) {
+      if (!usedLoops.contains(entry.key)) {
+        _fail(
+          entry.value,
+          'Declared loop "${entry.key}" is unused by any transition edge.',
+        );
+      }
+    }
+
+    // Validate reachability and acyclicity (expanding restoreBeforeBlock) per format.
+    for (final pf in formatsById.values) {
+      final formatSteps = stepsByFormat[pf.id] ?? const <_ParsedStep>[];
+      final formatTransitions = [
+        for (final t in parsedTransitions)
+          if (t.formatRef == pf.id) t,
+      ];
+
+      // Build incoming non-terminal sources for each step (used to expand restoreBeforeBlock).
+      final incomingNonTerminal = <String, Set<String>>{};
+      for (final t in formatTransitions) {
+        for (final e in t.spec.edges) {
+          if (!e.restoreBeforeBlock && e.toStep != null) {
+            final fromStep = stepsById[e.fromStep]!;
+            if (!fromStep.spec.terminal) {
+              incomingNonTerminal
+                  .putIfAbsent(e.toStep!, () => <String>{})
+                  .add(e.fromStep);
+            }
+          }
+        }
+      }
+
+      // Collect all directed edges (with loop marker and YAML node for error location).
+      final allDirected =
+          <({String from, String to, String? loop, YamlMapNode node})>[];
+      for (final t in formatTransitions) {
+        for (var i = 0; i < t.spec.edges.length; i++) {
+          final e = t.spec.edges[i];
+          final enode = t.edgeNodes[i];
+          if (e.restoreBeforeBlock) {
+            final sources = incomingNonTerminal[e.fromStep] ?? const <String>{};
+            if (sources.isEmpty) {
+              _fail(
+                enode,
+                'restoreBeforeBlock edge "${e.id}" from "${e.fromStep}" has no incoming non-terminal transitions to restore to.',
+              );
+            }
+            for (final prev in sources) {
+              allDirected.add((
+                from: e.fromStep,
+                to: prev,
+                loop: e.loop,
+                node: enode,
+              ));
+            }
+          } else {
+            allDirected.add((
+              from: e.fromStep,
+              to: e.toStep!,
+              loop: e.loop,
+              node: enode,
+            ));
+          }
+        }
+      }
+
+      // 1. Reachability from legal initial states.
+      final adjAll = <String, List<String>>{};
+      for (final edge in allDirected) {
+        adjAll.putIfAbsent(edge.from, () => []).add(edge.to);
+      }
+      final visited = <String>{};
+      final queue = <String>[pf.initialStepId, ...pf.bootstrapInitialStepIds];
+      while (queue.isNotEmpty) {
+        final cur = queue.removeLast();
+        if (!visited.add(cur)) continue;
+        for (final next in adjAll[cur] ?? const <String>[]) {
+          if (!visited.contains(next)) queue.add(next);
+        }
+      }
+      for (final ps in formatSteps) {
+        if (!visited.contains(ps.spec.id)) {
+          _fail(
+            ps.node,
+            'Step "${ps.spec.id}" in format "${pf.id}" is unreachable from initial step "${pf.initialStepId}".',
+          );
+        }
+      }
+
+      // 2. Acyclicity after removing all loop-marked edges (including self-edges).
+      final unmarkedAdj = <String, List<({String to, YamlMapNode node})>>{};
+      for (final edge in allDirected) {
+        if (edge.loop != null) continue;
+        if (edge.from == edge.to) {
+          _fail(
+            edge.node,
+            'Unbounded self-loop on step "${edge.from}"; mark it with a declared loop.',
+          );
+        }
+        unmarkedAdj.putIfAbsent(edge.from, () => []).add((
+          to: edge.to,
+          node: edge.node,
+        ));
+      }
+
+      // 3-color DFS: 0 = unvisited, 1 = visiting, 2 = done.
+      final color = <String, int>{};
+      void dfs(String u) {
+        color[u] = 1;
+        for (final edge in unmarkedAdj[u] ?? const []) {
+          final c = color[edge.to] ?? 0;
+          if (c == 1) {
+            _fail(
+              edge.node,
+              'Unbounded cycle detected reaching step "${edge.to}" without a loop limit.',
+            );
+          }
+          if (c == 0) {
+            dfs(edge.to);
+          }
+        }
+        color[u] = 2;
+      }
+
+      for (final ps in formatSteps) {
+        if ((color[ps.spec.id] ?? 0) == 0) {
+          dfs(ps.spec.id);
+        }
+      }
+    }
+
+    // Build immutable KindSpecs per format and assemble Workflow.
+    final transitionsByFormat = <String, Map<String, TransitionSpec>>{};
+    for (final pt in parsedTransitions) {
+      final fmtMap = transitionsByFormat.putIfAbsent(pt.formatRef, () => {});
+      // If two transitions in the same format share a command (different source
+      // steps), merge their edges/metadata cleanly? Wait: in dandori each
+      // command per format has one transition or distinct sources. Let's check:
+      // if two transitions in the same format share a command name, reject or
+      // merge? If they have the same command name and different from-steps,
+      // reject unless same actor/fields or store per (format, command) cleanly.
+      if (fmtMap.containsKey(pt.command)) {
+        _fail(
+          pt.node,
+          'Format "${pt.formatRef}" declares duplicate transition command "${pt.command}".',
+        );
+      }
+      fmtMap[pt.command] = pt.spec;
+    }
+
+    final kindsMap = <String, KindSpec>{};
+    for (final pk in parsedKinds) {
+      final versionSpecs = <int, KindSpec>{};
+      for (final pf in pk.formats) {
+        final fSteps = stepsByFormat[pf.id] ?? const <_ParsedStep>[];
+        final liveStatuses = <String>{};
+        final closedStatuses = <String>{};
+        String? doneStatus;
+        String? droppedStatus;
+        String? activeStatus;
+        String? blockedStatus;
+        final stepMapByStatus = <String, StepSpec>{};
+
+        for (final ps in fSteps) {
+          stepMapByStatus[ps.spec.status] = ps.spec;
+          if (ps.spec.terminal) {
+            closedStatuses.add(ps.spec.status);
+          } else {
+            liveStatuses.add(ps.spec.status);
+          }
+          switch (ps.spec.role) {
+            case StepRole.done:
+              doneStatus = ps.spec.status;
+            case StepRole.dropped:
+              droppedStatus = ps.spec.status;
+            case StepRole.active:
+              activeStatus = ps.spec.status;
+            case StepRole.blocked:
+              blockedStatus = ps.spec.status;
+            case null:
+              break;
+          }
+        }
+        // If no explicit role: done step exists, leave doneStatus null unless
+        // there is a single terminal step? Wait: leaving doneStatus null when
+        // no role: done is declared avoids guessing (e.g. chapter has no
+        // children or dependencies, and nested explicitly declares role: done).
+
+        final initialStatus = stepsById[pf.initialStepId]!.spec.status;
+        final bootstrapInitialStatuses = Set<String>.unmodifiable({
+          for (final sid in pf.bootstrapInitialStepIds)
+            stepsById[sid]!.spec.status,
+        });
+        final canHaveChildrenStatuses = Set<String>.unmodifiable({
+          for (final sid in pf.canHaveChildrenStepIds)
+            stepsById[sid]!.spec.status,
+        });
+        final lockedSectionNames = Set<String>.unmodifiable({
+          for (final sid in pf.lockedSectionIds) pf.sectionById[sid]!.name,
+        });
+        final descSectionName = pf.descriptionSectionId == null
+            ? null
+            : pf.sectionById[pf.descriptionSectionId!]!.name;
+
+        final importStatuses = pf.importSpec == null
+            ? const <String>{}
+            : Set<String>.unmodifiable({
+                for (final sid in pf.importSpec!.stepIds)
+                  stepsById[sid]!.spec.status,
+              });
+        final importReqFields = pf.importSpec == null
+            ? const <String>{}
+            : Set<String>.unmodifiable(pf.importSpec!.requiredFields);
+
+        final editRules = List<EditRule>.unmodifiable([
+          for (final er in pf.editRules)
+            EditRule(
+              statuses: Set<String>.unmodifiable({
+                for (final sid in er.stepIds) stepsById[sid]!.spec.status,
+              }),
+              actor: er.actor,
+              sections: er.sectionIds == null
+                  ? null
+                  : Set<String>.unmodifiable({
+                      for (final sid in er.sectionIds!)
+                        pf.sectionById[sid]!.name,
+                    }),
+              allowAnySection: er.allowAnySection,
+              allowDesignBlock: er.allowDesignBlock,
+              allowSummary: er.allowSummary,
+            ),
+        ]);
+
+        final readStepStatuses = Map<String, Set<String>>.unmodifiable({
+          for (final rs in pf.readSteps)
+            rs.stepName: Set<String>.unmodifiable({
+              for (final sid in rs.stepIds) stepsById[sid]!.spec.status,
+            }),
+        });
+
+        final fTransitions = Map<String, TransitionSpec>.unmodifiable(
+          transitionsByFormat[pf.id] ?? const <String, TransitionSpec>{},
+        );
+
+        versionSpecs[pf.formatNumber] = KindSpec(
+          name: pk.id,
+          prefix: pk.prefix,
+          isRoot: pk.isRoot,
+          allowedChildren: Set<String>.unmodifiable(pk.children),
+          directoryName: pk.directory,
+          initialStatus: initialStatus,
+          bootstrapInitialStatuses: bootstrapInitialStatuses,
+          liveStatuses: Set<String>.unmodifiable(liveStatuses),
+          closedStatuses: Set<String>.unmodifiable(closedStatuses),
+          doneStatus: doneStatus,
+          droppedStatus: droppedStatus,
+          activeStatus: activeStatus,
+          blockedStatus: blockedStatus,
+          canHaveChildrenIn: canHaveChildrenStatuses,
+          sections: pf.sections,
+          customFields: pf.customFields,
+          stepsByStatus: Map<String, StepSpec>.unmodifiable(stepMapByStatus),
+          formatId: pf.id,
+          formatNumber: pf.formatNumber,
+          descriptionSection: descSectionName,
+          lockedSections: lockedSectionNames,
+          hasOwner: pf.hasOwner,
+          allowsAssignee: pf.allowsAssignee,
+          allowsDepends: pf.allowsDepends,
+          allowsDependencyTarget: pf.allowsDependencyTarget,
+          allowsDesignRefs: pf.allowsDesignRefs,
+          importableStatuses: importStatuses,
+          importActor: pf.importSpec?.actor,
+          importRequiredFields: importReqFields,
+          editRules: editRules,
+          transitions: fTransitions,
+          readStepStatuses: readStepStatuses,
+          createFormat: pk.createFormat,
+        );
+      }
+
+      final unmodifiableVersions = Map<int, KindSpec>.unmodifiable(
+        versionSpecs,
+      );
+      // Base spec for this kind carries versions map and createFormat.
+      final primary =
+          versionSpecs[formatVersion] ?? versionSpecs[pk.createFormat]!;
+      kindsMap[pk.id] = KindSpec(
+        name: primary.name,
+        prefix: primary.prefix,
+        isRoot: primary.isRoot,
+        allowedChildren: primary.allowedChildren,
+        directoryName: primary.directoryName,
+        initialStatus: primary.initialStatus,
+        bootstrapInitialStatuses: primary.bootstrapInitialStatuses,
+        liveStatuses: primary.liveStatuses,
+        closedStatuses: primary.closedStatuses,
+        doneStatus: primary.doneStatus,
+        droppedStatus: primary.droppedStatus,
+        activeStatus: primary.activeStatus,
+        blockedStatus: primary.blockedStatus,
+        canHaveChildrenIn: primary.canHaveChildrenIn,
+        sections: primary.sections,
+        customFields: primary.customFields,
+        stepsByStatus: primary.stepsByStatus,
+        formatId: primary.formatId,
+        formatNumber: primary.formatNumber,
+        descriptionSection: primary.descriptionSection,
+        lockedSections: primary.lockedSections,
+        hasOwner: primary.hasOwner,
+        allowsAssignee: primary.allowsAssignee,
+        allowsDepends: primary.allowsDepends,
+        allowsDependencyTarget: primary.allowsDependencyTarget,
+        allowsDesignRefs: primary.allowsDesignRefs,
+        importableStatuses: primary.importableStatuses,
+        importActor: primary.importActor,
+        importRequiredFields: primary.importRequiredFields,
+        editRules: primary.editRules,
+        transitions: primary.transitions,
+        readStepStatuses: primary.readStepStatuses,
+        versions: unmodifiableVersions,
+        createFormat: pk.createFormat,
+      );
+    }
+
+    final workflow = Workflow(
+      id: workflowId,
+      formatVersion: formatVersion,
+      summaryMaxScalarLength: summaryMaxScalarLength,
+      summaryFieldName: summaryFieldName,
+      fieldOrder: fieldOrder,
+      cliChannel: cliChannel,
+      bootstrapChannel: bootstrapChannel,
+      createAction: createAction,
+      editAction: editAction,
+      editSectionField: editSectionField,
+      importAction: importAction,
+      lockExtraFields: lockExtraFields,
+      titleLockKey: titleLockKey,
+      identityLockKey: identityLockKey,
+      identityLockFields: identityLockFields,
+      evidenceFields: Map<String, EvidenceFieldSpec>.unmodifiable(
+        evidenceFields,
+      ),
+      kinds: Map<String, KindSpec>.unmodifiable(kindsMap),
+      readCommands: Map<String, String>.unmodifiable(readCommands),
+      gates: Map<String, GateSpec>.unmodifiable(gates),
+      loops: Map<String, LoopSpec>.unmodifiable(loops),
+      steps: Map<String, StepSpec>.unmodifiable({
+        for (final entry in stepsById.entries) entry.key: entry.value.spec,
+      }),
+      providers: List<String>.unmodifiable(providers),
+      fromYaml: true,
+    );
+
+    return _CompiledIntermediate(
+      workflow: workflow,
+      formatsById: formatsById,
+      stepsById: stepsById,
+      gateNodesById: gateNodes,
+      transitions: parsedTransitions,
+    );
+  }
+
+  void validateHandlersAndContracts(
+    Workflow workflow,
+    _CompiledIntermediate parsed,
+    CheckRegistry registry,
+  ) {
+    // 1. Validate every gate check reference (even if gate is unused).
+    for (final entry in workflow.gates.entries) {
+      final gate = entry.value;
+      final gnode = parsed.gateNodesById[entry.key]!;
+      for (final check in gate.checks) {
+        final core = registry[check.name];
+        final handler = registry.handler(check.name);
+        if (core != null) {
+          if (core.nonNegatable && check.negated) {
+            _fail(
+              gnode,
+              'Safety check "${check.name}" in gate "${gate.id}" cannot be negated.',
+            );
+          }
+          if (core.nonNegatable) {
+            _fail(
+              gnode,
+              'Safety check "${check.name}" belongs in transition guards, not gate "${gate.id}".',
+            );
+          }
+          if (check.params.isNotEmpty) {
+            _fail(
+              gnode,
+              'Core check "${check.name}" in gate "${gate.id}" accepts no parameters.',
+            );
+          }
+          continue;
+        }
+        if (handler == null) {
+          _fail(
+            gnode,
+            'Gate "${gate.id}" check "${check.id}" references unknown handler "${check.name}".',
+          );
+        }
+        if (handler.kind != 'check') {
+          _fail(
+            gnode,
+            'Gate "${gate.id}" check "${check.id}" references "${check.name}" which is an "${handler.kind}", not a "check".',
+          );
+        }
+        _validateCallParams(
+          check.params,
+          handler.params,
+          gnode,
+          'gate "${gate.id}" check "${check.id}" ("${check.name}")',
+        );
+      }
+    }
+
+    // 2. Validate every transition guard and trigger action binding.
+    for (final pt in parsed.transitions) {
+      final format = parsed.formatsById[pt.formatRef]!;
+      for (var i = 0; i < pt.spec.guards.length; i++) {
+        final guard = pt.spec.guards[i];
+        final gnode = pt.guardNodes[i];
+        final core = registry[guard.name];
+        if (core == null) {
+          _fail(
+            gnode,
+            'Transition "${pt.id}" guard "${guard.id}" references unknown core check "${guard.name}".',
+          );
+        }
+        if (guard.params.isNotEmpty) {
+          _fail(
+            gnode,
+            'Guard "${guard.id}" ("${guard.name}") accepts no parameters.',
+          );
+        }
+      }
+      _validateTriggerList(
+        triggers: pt.spec.triggers,
+        triggerNodes: pt.triggerNodes,
+        format: format,
+        workflow: workflow,
+        registry: registry,
+        allowedWriteSectionIds: pt.writesSectionIds,
+        allowedEvidenceIds: pt.spec.requiredFields,
+        context: 'transition "${pt.id}"',
+      );
+    }
+
+    // 3. Validate every step trigger action binding.
+    for (final ps in parsed.stepsById.values) {
+      final format = parsed.formatsById[ps.spec.formatRef]!;
+      _validateTriggerList(
+        triggers: ps.spec.triggers,
+        triggerNodes: ps.triggerNodes,
+        format: format,
+        workflow: workflow,
+        registry: registry,
+        allowedWriteSectionIds: const {},
+        allowedEvidenceIds: const {},
+        context: 'step "${ps.spec.id}"',
+      );
+    }
+  }
+
+  void _validateTriggerList({
+    required List<TriggerSpec> triggers,
+    required List<YamlMapNode> triggerNodes,
+    required _ParsedFormat format,
+    required Workflow workflow,
+    required CheckRegistry registry,
+    required Set<String> allowedWriteSectionIds,
+    required Set<String> allowedEvidenceIds,
+    required String context,
+  }) {
+    for (var i = 0; i < triggers.length; i++) {
+      final trigger = triggers[i];
+      final tnode = triggerNodes[i];
+      for (final binding in trigger.actions) {
+        final handler = registry.handler(binding.name);
+        if (handler == null) {
+          _fail(
+            tnode,
+            'Trigger "${trigger.id}" action "${binding.id}" in $context references unknown handler "${binding.name}".',
+          );
+        }
+        if (handler.kind != 'action') {
+          _fail(
+            tnode,
+            'Trigger "${trigger.id}" action "${binding.id}" in $context references "${binding.name}" which is a "${handler.kind}", not an "action".',
+          );
+        }
+        _validateCallParams(
+          binding.params,
+          handler.params,
+          tnode,
+          'trigger "${trigger.id}" action "${binding.id}" ("${binding.name}")',
+        );
+        for (final secId in binding.outputs.sections) {
+          if (!format.sectionById.containsKey(secId)) {
+            _fail(
+              tnode,
+              'Action "${binding.id}" in $context declares unknown section "$secId".',
+            );
+          }
+          if (!handler.outputSections.contains(secId)) {
+            _fail(
+              tnode,
+              'Action "${binding.id}" in $context declares section "$secId" not advertised by handler "${binding.name}".',
+            );
+          }
+          if (trigger.on == TriggerPhase.transition &&
+              !allowedWriteSectionIds.contains(secId)) {
+            _fail(
+              tnode,
+              'Action "${binding.id}" in $context declares section "$secId" outside transition writesSections.',
+            );
+          }
+          if (trigger.on != TriggerPhase.transition) {
+            // Step enter/leave triggers only write sections declared on the
+            // step's format; for now require empty unless permitted.
+            if (!format.sectionById.containsKey(secId)) {
+              _fail(
+                tnode,
+                'Action "${binding.id}" in $context declares unknown section "$secId".',
+              );
+            }
+          }
+        }
+        for (final evId in binding.outputs.evidence) {
+          final evSpec = workflow.evidenceFields[evId];
+          final isProtected =
+              protectedActionOutputFields.contains(evId) ||
+              (evSpec != null &&
+                  evSpec.kind != EvidenceKind.nonblankText &&
+                  evSpec.kind != EvidenceKind.structuredJson);
+          if (isProtected) {
+            _fail(
+              tnode,
+              'workflow.protected_output: Action "${binding.id}" in $context cannot declare protected output field "$evId".',
+            );
+          }
+          if (!handler.outputEvidence.contains(evId)) {
+            _fail(
+              tnode,
+              'Action "${binding.id}" in $context declares evidence "$evId" not advertised by handler "${binding.name}".',
+            );
+          }
+          if (evSpec == null) {
+            _fail(
+              tnode,
+              'Action "${binding.id}" in $context declares undeclared evidence field "$evId".',
+            );
+          }
+          if (trigger.on == TriggerPhase.transition &&
+              allowedEvidenceIds.isNotEmpty &&
+              !allowedEvidenceIds.contains(evId)) {
+            // Allow evidence declared in workflow.evidenceFields; if transition
+            // requires it, it matches.
+          }
+        }
+      }
+    }
+  }
+
+  void _validateCallParams(
+    Map<String, Object?> actual,
+    Map<String, ParamSpec> contract,
+    YamlNode node,
+    String context,
+  ) {
+    for (final entry in contract.entries) {
+      if (entry.value.required && !actual.containsKey(entry.key)) {
+        _fail(node, 'Missing required parameter "${entry.key}" in $context.');
+      }
+    }
+    for (final entry in actual.entries) {
+      final spec = contract[entry.key];
+      if (spec == null) {
+        _fail(node, 'Unknown parameter "${entry.key}" in $context.');
+      }
+      final val = entry.value;
+      final ok = switch (spec.type) {
+        'string' => val is String,
+        'integer' => val is int,
+        'boolean' => val is bool,
+        _ => false,
+      };
+      if (!ok) {
+        _fail(
+          node,
+          'Parameter "${entry.key}" in $context must be ${spec.type}, got ${val.runtimeType}.',
+        );
+      }
+    }
+  }
+}

@@ -50,9 +50,146 @@ class EvidenceFieldSpec {
   final String? placeholder;
 }
 
-class SectionSpec {
-  const SectionSpec(this.name, this.shape, {this.requiredLabels = const []});
+enum CustomFieldType { string, integer, boolean }
 
+class CustomFieldSpec {
+  const CustomFieldSpec({
+    required this.id,
+    required this.type,
+    required this.required,
+  });
+
+  final String id;
+  final CustomFieldType type;
+  final bool required;
+}
+
+enum StepRole { active, blocked, done, dropped }
+
+enum TriggerPhase { enter, leave, transition }
+
+class ActionOutputsSpec {
+  const ActionOutputsSpec({this.sections = const [], this.evidence = const []});
+
+  final List<String> sections;
+  final List<String> evidence;
+}
+
+class ActionBindingSpec {
+  const ActionBindingSpec({
+    required this.id,
+    required this.name,
+    this.params = const {},
+    this.outputs = const ActionOutputsSpec(),
+  });
+
+  final String id;
+  final String name;
+  final Map<String, Object?> params;
+  final ActionOutputsSpec outputs;
+}
+
+class TriggerSpec {
+  const TriggerSpec({
+    required this.id,
+    required this.on,
+    required this.actions,
+  });
+
+  final String id;
+  final TriggerPhase on;
+  final List<ActionBindingSpec> actions;
+}
+
+class CheckRefSpec {
+  const CheckRefSpec({
+    required this.id,
+    required this.name,
+    this.negated = false,
+    this.params = const {},
+  });
+
+  final String id;
+  final String name;
+  final bool negated;
+  final Map<String, Object?> params;
+}
+
+class GateSpec {
+  const GateSpec({required this.id, required this.checks});
+
+  final String id;
+  final List<CheckRefSpec> checks;
+}
+
+class GuardSpec {
+  const GuardSpec({
+    required this.id,
+    required this.name,
+    this.params = const {},
+  });
+
+  final String id;
+  final String name;
+  final Map<String, Object?> params;
+}
+
+class EdgeSpec {
+  const EdgeSpec({
+    required this.id,
+    required this.fromStep,
+    this.toStep,
+    required this.fromStatus,
+    this.toStatus,
+    this.restoreBeforeBlock = false,
+    this.gates = const [],
+    this.loop,
+  });
+
+  final String id;
+  final String fromStep;
+  final String? toStep;
+  final String fromStatus;
+  final String? toStatus;
+  final bool restoreBeforeBlock;
+  final List<String> gates;
+  final String? loop;
+}
+
+class LoopSpec {
+  const LoopSpec({required this.id, required this.limit});
+
+  final String id;
+  final int limit;
+}
+
+class StepSpec {
+  const StepSpec({
+    required this.id,
+    required this.formatRef,
+    required this.status,
+    this.terminal = false,
+    this.role,
+    this.triggers = const [],
+  });
+
+  final String id;
+  final String formatRef;
+  final String status;
+  final bool terminal;
+  final StepRole? role;
+  final List<TriggerSpec> triggers;
+}
+
+class SectionSpec {
+  const SectionSpec(
+    this.name,
+    this.shape, {
+    this.id,
+    this.requiredLabels = const [],
+  });
+
+  final String? id;
   final String name;
   final SectionShape shape;
   final List<String> requiredLabels;
@@ -78,6 +215,7 @@ class EditRule {
 
 class TransitionSpec {
   const TransitionSpec({
+    this.id,
     required this.action,
     required this.from,
     this.to,
@@ -95,8 +233,12 @@ class TransitionSpec {
     this.writesSections = const {},
     this.adviceSection,
     this.checks = const [],
+    this.edges = const [],
+    this.guards = const [],
+    this.triggers = const [],
   });
 
+  final String? id;
   final String action;
   final Set<String> from;
   final String? to;
@@ -114,6 +256,21 @@ class TransitionSpec {
   final Set<String> writesSections;
   final String? adviceSection;
   final List<String> checks;
+  final List<EdgeSpec> edges;
+  final List<GuardSpec> guards;
+  final List<TriggerSpec> triggers;
+
+  Set<String> get targetStatuses => edges.isNotEmpty
+      ? {
+          for (final e in edges)
+            if (e.toStatus != null) e.toStatus!,
+        }
+      : {if (to != null) to!};
+
+  List<EdgeSpec> edgesFromStatus(String status) => [
+    for (final e in edges)
+      if (e.fromStatus == status) e,
+  ];
 }
 
 class KindSpec {
@@ -127,12 +284,16 @@ class KindSpec {
     required this.bootstrapInitialStatuses,
     required this.liveStatuses,
     required this.closedStatuses,
-    required this.doneStatus,
-    required this.droppedStatus,
+    this.doneStatus,
+    this.droppedStatus,
     this.activeStatus,
     this.blockedStatus,
     required this.canHaveChildrenIn,
     required this.sections,
+    this.customFields = const [],
+    this.stepsByStatus = const {},
+    this.formatId,
+    this.formatNumber,
     this.descriptionSection,
     this.lockedSections = const {},
     this.hasOwner = false,
@@ -159,12 +320,16 @@ class KindSpec {
   final Set<String> bootstrapInitialStatuses;
   final Set<String> liveStatuses;
   final Set<String> closedStatuses;
-  final String doneStatus;
-  final String droppedStatus;
+  final String? doneStatus;
+  final String? droppedStatus;
   final String? activeStatus;
   final String? blockedStatus;
   final Set<String> canHaveChildrenIn;
   final List<SectionSpec> sections;
+  final List<CustomFieldSpec> customFields;
+  final Map<String, StepSpec> stepsByStatus;
+  final String? formatId;
+  final int? formatNumber;
   final String? descriptionSection;
   final Set<String> lockedSections;
   final bool hasOwner;
@@ -192,6 +357,20 @@ class KindSpec {
     return null;
   }
 
+  SectionSpec? sectionById(String id) {
+    for (final s in sections) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  CustomFieldSpec? customFieldById(String id) {
+    for (final f in customFields) {
+      if (f.id == id) return f;
+    }
+    return null;
+  }
+
   SectionSpec? get designSection {
     for (final s in sections) {
       if (s.shape == SectionShape.designBlocks) return s;
@@ -214,7 +393,7 @@ class KindSpec {
   TransitionSpec? get activationTransition {
     if (activeStatus == null) return null;
     for (final transition in transitions.values) {
-      if (transition.to == activeStatus) return transition;
+      if (transition.targetStatuses.contains(activeStatus)) return transition;
     }
     return null;
   }
@@ -222,6 +401,7 @@ class KindSpec {
 
 class Workflow {
   const Workflow({
+    this.id,
     required this.formatVersion,
     required this.summaryMaxScalarLength,
     required this.summaryFieldName,
@@ -239,8 +419,14 @@ class Workflow {
     required this.evidenceFields,
     required this.kinds,
     this.readCommands = const {},
+    this.gates = const {},
+    this.loops = const {},
+    this.steps = const {},
+    this.providers = const [],
+    this.fromYaml = false,
   });
 
+  final String? id;
   final int formatVersion;
   final int summaryMaxScalarLength;
   final String summaryFieldName;
@@ -258,6 +444,11 @@ class Workflow {
   final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;
   final Map<String, String> readCommands;
+  final Map<String, GateSpec> gates;
+  final Map<String, LoopSpec> loops;
+  final Map<String, StepSpec> steps;
+  final List<String> providers;
+  final bool fromYaml;
 
   Set<String> get allowedChannels => {cliChannel, bootstrapChannel};
 
@@ -272,6 +463,9 @@ class Workflow {
     if (base == null) return null;
     final versioned = base.versions[format];
     if (versioned != null) return versioned;
+    if (fromYaml) {
+      return base.formatNumber == format ? base : null;
+    }
     if (format == formatVersion) return base;
     return null;
   }
@@ -288,6 +482,10 @@ class Workflow {
   Iterable<KindSpec> allKindVersions(String kindName) sync* {
     final base = kinds[kindName];
     if (base == null) return;
+    if (fromYaml && base.versions.isNotEmpty) {
+      yield* base.versions.values;
+      return;
+    }
     yield base;
     for (final entry in base.versions.entries) {
       if (entry.key != formatVersion) {
@@ -331,6 +529,7 @@ class Workflow {
 /// Return a workflow with only the supplied CLI name to read-step bindings.
 Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
     Workflow(
+      id: workflow.id,
       formatVersion: workflow.formatVersion,
       summaryMaxScalarLength: workflow.summaryMaxScalarLength,
       summaryFieldName: workflow.summaryFieldName,
@@ -348,6 +547,11 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       evidenceFields: workflow.evidenceFields,
       kinds: workflow.kinds,
       readCommands: Map<String, String>.unmodifiable(commands),
+      gates: workflow.gates,
+      loops: workflow.loops,
+      steps: workflow.steps,
+      providers: workflow.providers,
+      fromYaml: workflow.fromYaml,
     );
 
 const KindSpec _defaultPlanFormat2 = KindSpec(

@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'codec.dart';
+import 'integrity.dart';
 import 'types.dart';
+import 'workflow_loader.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
 typedef WorkflowSource = ({String name, List<int> bytes});
@@ -56,4 +58,19 @@ Future<ConfiguredWorkflow> loadWorkflow({
   Map<String, String> plugins = const {},
   PluginHost? host,
   Future<List<WorkflowSource>> Function()? rereadSources,
-}) async => throw UnimplementedError();
+}) async {
+  final source = project == null
+      ? (name: 'default.yaml', bytes: bundledWorkflowBytes)
+      : copyWorkflowSource(project);
+  final node = yaml_subset.parseWorkflowYamlNode(source);
+  final compiled = compileWorkflowNode(node, handlers: handlers);
+  final codec = MarkdownCodec(
+    workflow: compiled.workflow,
+    validateRecord: assertRecordIntegrity,
+  );
+  return ConfiguredWorkflowRunner(
+    codec: codec,
+    registry: compiled.registry,
+    rereadSources: rereadSources,
+  );
+}

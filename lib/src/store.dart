@@ -278,7 +278,6 @@ class _LockHandle {
 class _MarkdownSnapshot implements DiagnosticSnapshot {
   _MarkdownSnapshot({
     required this.storeRoot,
-    required Directory? dandoriDir,
     required Directory? plansDir,
     required this.codec,
     required this.rows,
@@ -286,14 +285,12 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     required this.storeDiagnostics,
     required bool storeExists,
     this.ensureLockedStore,
-  }) : _dandoriDir = dandoriDir,
-       _plansDir = plansDir,
+  }) : _plansDir = plansDir,
        _storeExists = storeExists;
 
   @override
   final String storeRoot;
 
-  Directory? _dandoriDir;
   Directory? _plansDir;
   bool _storeExists;
   final ({Directory rootDir, Directory dandoriDir}) Function()?
@@ -319,7 +316,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     ensureLockedStore,
   }) => _MarkdownSnapshot(
     storeRoot: rootPath,
-    dandoriDir: null,
     plansDir: null,
     codec: codec,
     rows: <Stored>[],
@@ -365,7 +361,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       );
       return _MarkdownSnapshot(
         storeRoot: rootDir.path,
-        dandoriDir: dandoriDir,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
@@ -377,7 +372,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     if (plansType == FileSystemEntityType.notFound) {
       return _MarkdownSnapshot(
         storeRoot: rootDir.path,
-        dandoriDir: dandoriDir,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
@@ -397,7 +391,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       );
       return _MarkdownSnapshot(
         storeRoot: rootDir.path,
-        dandoriDir: dandoriDir,
         plansDir: plansDir,
         codec: codec,
         rows: rows,
@@ -641,7 +634,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
 
     return _MarkdownSnapshot(
       storeRoot: rootDir.path,
-      dandoriDir: dandoriDir,
       plansDir: plansDir,
       codec: codec,
       rows: rows,
@@ -787,7 +779,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       // Acquire the exclusive lock before writing, then reload any records
       // created by a concurrent first-create writer and re-validate.
       final initialized = ensureLockedStore!();
-      _dandoriDir = initialized.dandoriDir;
       _plansDir = Directory(_join(initialized.dandoriDir.path, 'plans'));
       final fresh = _MarkdownSnapshot.load(
         rootDir: initialized.rootDir,

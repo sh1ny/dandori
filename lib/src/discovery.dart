@@ -785,8 +785,10 @@ String renderNoReadyPlain(Map<String, Object?> payload) {
 }
 
 TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
+  final done = kindSpec.doneStatus;
+  if (done == null) return null;
   for (final transition in kindSpec.transitions.values) {
-    if (transition.to == kindSpec.doneStatus) return transition;
+    if (transition.targetStatuses.contains(done)) return transition;
   }
   return null;
 }
