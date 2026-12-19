@@ -6,6 +6,7 @@ import 'configuration.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'review.dart';
+import 'test_lock.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -833,6 +834,22 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       prepareAsync: prepareCodeReviewFinishAsync,
     ),
     'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
+    'testLockManifest': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockManifestSnapshot,
+      replay: replayTestLockManifest,
+      prepareAsync: prepareTestLockManifestAsync,
+    ),
+    'ancestorTestLocked': RegisteredCheck(
+      nonNegatable: true,
+      stateInvariant: true,
+      snapshot: checkAncestorTestLocked,
+    ),
+    'testLocked': RegisteredCheck(
+      nonNegatable: true,
+      stateInvariant: true,
+      snapshot: checkTestLocked,
+    ),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(

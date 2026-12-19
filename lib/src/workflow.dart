@@ -19,6 +19,7 @@ enum SectionShape {
 
 enum ActorRole {
   author,
+  creator,
   reviewer,
   owner,
   assignee,
@@ -456,6 +457,22 @@ class TransitionSpec {
   ];
 }
 
+class TestLockSpec {
+  const TestLockSpec({
+    required this.directory,
+    required this.marker,
+    required this.maxFiles,
+    required this.maxFileBytes,
+    required this.maxTotalBytes,
+  });
+
+  final String directory;
+  final String marker;
+  final int maxFiles;
+  final int maxFileBytes;
+  final int maxTotalBytes;
+}
+
 class KindSpec {
   const KindSpec({
     required this.name,
@@ -494,6 +511,7 @@ class KindSpec {
     this.createFormat,
     this.designProfile,
     this.ratingField,
+    this.testLock,
   });
 
   final String name;
@@ -532,6 +550,7 @@ class KindSpec {
   final int? createFormat;
   final String? designProfile;
   final String? ratingField;
+  final TestLockSpec? testLock;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 

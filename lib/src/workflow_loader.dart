@@ -11,6 +11,7 @@ import 'configuration.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
 import 'skills.dart';
+import 'test_lock.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'yaml_subset.dart';
@@ -111,11 +112,20 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
+  'testLock',
   'fields',
   'sections',
   'import',
   'editRules',
   'readSteps',
+};
+
+const Set<String> _testLockKeys = {
+  'directory',
+  'marker',
+  'maxFiles',
+  'maxFileBytes',
+  'maxTotalBytes',
 };
 
 const Set<String> _stepKeys = {
@@ -502,6 +512,7 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
+    required this.testLock,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -526,6 +537,7 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
+  final TestLockSpec? testLock;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -815,6 +827,7 @@ class _WorkflowCompiler {
     final raw = _reqString(map, key);
     return switch (raw) {
       'author' => ActorRole.author,
+      'creator' => ActorRole.creator,
       'reviewer' => ActorRole.reviewer,
       'owner' => ActorRole.owner,
       'assignee' => ActorRole.assignee,
@@ -1869,6 +1882,51 @@ class _WorkflowCompiler {
           }
         }
 
+        TestLockSpec? testLock;
+        final testLockNode = fmap['testLock'];
+        if (testLockNode != null) {
+          final tmap = _asMap(testLockNode, 'format "$fid" testLock');
+          _checkClosedKeys(tmap, _testLockKeys, 'format "$fid" testLock');
+          final directory = _optString(tmap, 'directory') ?? 'test';
+          final dirErr = validateTestLockDirectory(directory);
+          if (dirErr != null) {
+            _fail(tmap['directory'] ?? tmap, 'Format "$fid" testLock $dirErr');
+          }
+          final marker = _optString(tmap, 'marker') ?? "@Tags(['pending'])";
+          final markerErr = validateTestLockMarker(marker);
+          if (markerErr != null) {
+            _fail(tmap['marker'] ?? tmap, 'Format "$fid" testLock $markerErr');
+          }
+          final maxFiles = _optInt(tmap, 'maxFiles') ?? 128;
+          if (maxFiles < 1) {
+            _fail(
+              tmap['maxFiles'] ?? tmap,
+              'Format "$fid" testLock maxFiles must be >= 1.',
+            );
+          }
+          final maxFileBytes = _optInt(tmap, 'maxFileBytes') ?? 2097152;
+          if (maxFileBytes < 1) {
+            _fail(
+              tmap['maxFileBytes'] ?? tmap,
+              'Format "$fid" testLock maxFileBytes must be >= 1.',
+            );
+          }
+          final maxTotalBytes = _optInt(tmap, 'maxTotalBytes') ?? 16777216;
+          if (maxTotalBytes < maxFileBytes) {
+            _fail(
+              tmap['maxTotalBytes'] ?? tmap,
+              'Format "$fid" testLock maxTotalBytes must be >= maxFileBytes.',
+            );
+          }
+          testLock = TestLockSpec(
+            directory: directory,
+            marker: marker,
+            maxFiles: maxFiles,
+            maxFileBytes: maxFileBytes,
+            maxTotalBytes: maxTotalBytes,
+          );
+        }
+
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -1886,6 +1944,7 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
+          testLock: testLock,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -3211,6 +3270,7 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
+          testLock: pf.testLock,
         );
       }
 
@@ -3257,6 +3317,7 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
+        testLock: primary.testLock,
       );
     }
 

@@ -1037,6 +1037,11 @@ String? checkActorRole({
   switch (role) {
     case ActorRole.author:
       return null;
+    case ActorRole.creator:
+      if (createAuthor != null && actor != createAuthor) {
+        return 'actor (${actor.person}, ${actor.agent}) is not the item author (${createAuthor.person}, ${createAuthor.agent}).';
+      }
+      return null;
     case ActorRole.reviewer:
       return null;
     case ActorRole.directPerson:
