@@ -2,7 +2,7 @@
 format: 1
 id: "t-3ad3c1e111b5fb2ca687fbd877c5bc7f"
 kind: "task"
-status: "active"
+status: "done"
 summary: "CI verifies source and bundle byte equality. Standalone and package create the same layouts outside the checkout. Project chapter roots use plan.md and --plan."
 parent: "s-9f7290a6ae1884e601765db4f4807559"
 depends: ["t-267775b4d2530b1d882b4558b051acbb"]
@@ -12,7 +12,8 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T09:40:26Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T09:46:02Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-19T10:47:00Z"}
-seal: {"metadata":"36f2dbf2066b163b87b2d86dfc10891b8868bda6a827344f9992ab2f246ec7a0","structure":"1e35180101159fb8037d5a809be2b7769c0dbb3f762516d23f3528361263d102","Work":"e6c8473dc84d43da1dce4044cda247303ba024bb412f5bd742a5a5fd3212134d","Acceptance":"510f5eb179e73a86686e64db42b24482ca2e04748cf3645578a121b0edb8d9fa","Notes":"97f69e73192a559537d0ef4eac1fb930b7ebec0b2ec9e6c41556ba7a2a0a709c"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-19T10:56:31Z","reason":"Wired CLI startup to loadWorkflow with project layers, ordered --patch, symlink rejection, selected help, and mise build; CI run 50478664725 passed on ubuntu-latest, macos-latest, and windows-latest."}
+seal: {"metadata":"b6778eedd80154345163e7c1dc2431a097bccefc504e7d5f1629149531922d8a","structure":"1e35180101159fb8037d5a809be2b7769c0dbb3f762516d23f3528361263d102","Work":"e6c8473dc84d43da1dce4044cda247303ba024bb412f5bd742a5a5fd3212134d","Acceptance":"510f5eb179e73a86686e64db42b24482ca2e04748cf3645578a121b0edb8d9fa","Notes":"97f69e73192a559537d0ef4eac1fb930b7ebec0b2ec9e6c41556ba7a2a0a709c"}
 ---
 # Bundle the default and resolve CLI project layers
 
