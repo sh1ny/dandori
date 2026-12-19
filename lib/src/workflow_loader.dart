@@ -3040,6 +3040,29 @@ class _WorkflowCompiler {
         context: 'step "${ps.spec.id}"',
       );
     }
+    // 4. Validate transition approval providers against registered approval handlers.
+    for (final kind in workflow.allKindSpecs) {
+      for (final transition in kind.transitions.values) {
+        for (final binding in transition.approvals) {
+          if (binding.provider == 'terminal') continue;
+          final handler = registry.handler(binding.provider);
+          if (handler == null) {
+            _fail(
+              root,
+              'Transition "${transition.id ?? transition.action}" approval channel "${binding.id}" '
+              'references unknown approval provider "${binding.provider}".',
+            );
+          }
+          if (handler.kind != 'approval') {
+            _fail(
+              root,
+              'Transition "${transition.id ?? transition.action}" approval channel "${binding.id}" '
+              'references handler "${binding.provider}" with kind "${handler.kind}", expected "approval".',
+            );
+          }
+        }
+      }
+    }
   }
 
   void _validateTriggerList({
