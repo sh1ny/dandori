@@ -5,7 +5,9 @@ import 'checks.dart';
 import 'codec.dart';
 import 'discovery.dart';
 import 'graph.dart';
+import 'graph_eval.dart';
 import 'integrity.dart';
+import 'json_strict.dart';
 import 'store.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -49,7 +51,7 @@ const Set<String> engineSingleValueOptions = {
 };
 
 /// Repeatable CLI options accepted by [DandoriEngine].
-const Set<String> engineMultiValueOptions = {'design', 'depends'};
+const Set<String> engineMultiValueOptions = {'design', 'depends', 'field'};
 
 /// All CLI option names that consume a following argument value for [workflow].
 Set<String> engineValueOptions(Workflow workflow) => {
@@ -111,11 +113,15 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
   final anyAssignee = workflow.allKindSpecs.any((k) => k.allowsAssignee);
   final anyDesign = workflow.allKindSpecs.any((k) => k.allowsDesignRefs);
   final anyDepends = workflow.allKindSpecs.any((k) => k.allowsDepends);
+  final anyCustomFields = workflow.allKindSpecs.any(
+    (k) => k.customFields.isNotEmpty,
+  );
   final createExtras = <String>[
     if (anyChildKind) '[--parent <ID>]',
     if (anyAssignee) '[--assignee <PERSON>]',
     if (anyDesign) '[--design <REF>]',
     if (anyDepends) '[--depends <ID>]',
+    if (anyCustomFields) '[--field <KEY=JSON>]',
   ];
   final createExtraText = createExtras.isEmpty
       ? ''
@@ -771,11 +777,19 @@ class DandoriEngine {
       resolvedPlanId = candidate;
     }
 
-    final selected = selectNextReadyTask(
+    final ready = await selectNextReadyTaskAsync(
       graph,
       planId: resolvedPlanId,
       person: person,
     );
+    if (ready.error != null) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: [ready.error!],
+      );
+    }
+    final selected = ready.id;
     if (selected != null) {
       final payload = buildItemPayload(graph, selected);
       if (args.json) {
@@ -814,7 +828,7 @@ class DandoriEngine {
       'parent',
       'assignee',
     };
-    const allowedMulti = {'design', 'depends'};
+    const allowedMulti = {'design', 'depends', 'field'};
     final createCmd = workflow.createAction;
     if (args.positionals.isNotEmpty ||
         args.options.keys.any((k) => !allowedOptions.contains(k)) ||
@@ -939,6 +953,143 @@ class DandoriEngine {
     final rawAssignee = args.options['assignee'];
     final rawDesigns = args.multiOptions['design'] ?? const <String>[];
     final rawDepends = args.multiOptions['depends'] ?? const <String>[];
+    final rawFields = args.multiOptions['field'] ?? const <String>[];
+
+    final parsedCustomFields = <String, Object?>{};
+    final reservedFieldKeys = {
+      ...workflow.fieldOrder,
+      'title',
+      'revision',
+      'seal',
+    };
+    for (final entry in rawFields) {
+      final eq = entry.indexOf('=');
+      if (eq <= 0) {
+        return _errorResult(
+          code: 2,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: 'field',
+              rule: 'cli.usage',
+              reason: 'Invalid --field "$entry"; expected KEY=JSON.',
+              repair:
+                  'Pass --field KEY=JSON with a nonblank key and JSON value.',
+            ),
+          ],
+        );
+      }
+      final key = entry.substring(0, eq);
+      final rawJson = entry.substring(eq + 1);
+      if (parsedCustomFields.containsKey(key)) {
+        return _errorResult(
+          code: 2,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: key,
+              rule: 'records.duplicate_field',
+              reason: 'Duplicate --field "$key".',
+              repair: 'Supply each custom field at most once.',
+            ),
+          ],
+        );
+      }
+      if (reservedFieldKeys.contains(key)) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: key,
+              rule: 'records.reserved_field',
+              reason: 'Field "$key" is reserved and cannot be set via --field.',
+              repair: 'Use --field only for workflow-declared custom fields.',
+            ),
+          ],
+        );
+      }
+      final spec = kindSpec.customFieldById(key);
+      if (spec == null) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: key,
+              rule: 'records.unknown_field',
+              reason:
+                  'Unknown custom field "$key" for kind "${kindSpec.name}".',
+              repair:
+                  'Supply only custom fields declared by the workflow format.',
+            ),
+          ],
+        );
+      }
+      final Object? decodedValue;
+      try {
+        decodedValue = strictJsonDecode(rawJson);
+      } on FormatException catch (error) {
+        return _errorResult(
+          code: 2,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: key,
+              rule: 'cli.usage',
+              reason: 'Invalid JSON value for --field "$key": ${error.message}',
+              repair: 'Provide a valid JSON literal for --field "$key".',
+            ),
+          ],
+        );
+      }
+      final typeOk = switch (spec.type) {
+        CustomFieldType.string => decodedValue is String,
+        CustomFieldType.integer => decodedValue is int,
+        CustomFieldType.boolean => decodedValue is bool,
+      };
+      if (!typeOk) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: key,
+              rule: 'records.field_type',
+              reason:
+                  'Custom field "$key" expects ${spec.type.name}, got ${decodedValue.runtimeType}.',
+              repair: 'Provide a JSON ${spec.type.name} for --field "$key".',
+            ),
+          ],
+        );
+      }
+      parsedCustomFields[key] = decodedValue;
+    }
+    for (final cf in kindSpec.customFields) {
+      if (cf.required && !parsedCustomFields.containsKey(cf.id)) {
+        return _errorResult(
+          code: 2,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: createCmd,
+              field: cf.id,
+              rule: 'records.missing_field',
+              reason:
+                  'Missing required custom field "${cf.id}" for kind "${kindSpec.name}".',
+              repair:
+                  'Pass --field ${cf.id}=<${cf.type.name}> when creating "${kindSpec.name}".',
+            ),
+          ],
+        );
+      }
+    }
 
     if (kindSpec.isRoot) {
       if (rawParent != null ||
@@ -1250,6 +1401,7 @@ class DandoriEngine {
             'at': timestamp,
           },
         ],
+        ...parsedCustomFields,
       };
 
       final Item candidate = (
@@ -2086,6 +2238,7 @@ class DandoriEngine {
         cliOptions: args.options,
         terminal: terminal,
         readText: readText,
+        preview: args.dryRun,
       );
       if (checkError.error != null) {
         return (
@@ -2150,6 +2303,7 @@ class DandoriEngine {
             timestamp: formatUtcTimestamp(now()),
             extraEventFields: extraEventFields,
             sectionEdits: sectionEdits,
+            overrideTargetStatus: checkError.selectedTargetStatus,
           );
           final validation = _validateCandidateInGraph(
             candidate: candidate.item,
@@ -2213,6 +2367,7 @@ class DandoriEngine {
         timestamp: formatUtcTimestamp(now()),
         extraEventFields: extraEventFields,
         sectionEdits: sectionEdits,
+        overrideTargetStatus: checkError.selectedTargetStatus,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -2365,6 +2520,7 @@ class DandoriEngine {
         cliOptions: args.options,
         terminal: terminal,
         readText: readText,
+        preview: args.dryRun,
       );
       if (recheckError.error != null) {
         return _errorResult(
@@ -2409,6 +2565,7 @@ class DandoriEngine {
         timestamp: formatUtcTimestamp(now()),
         extraEventFields: recheckError.eventFields,
         sectionEdits: recheckError.sectionEdits,
+        overrideTargetStatus: recheckError.selectedTargetStatus,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -2455,6 +2612,8 @@ class DandoriEngine {
       Map<String, Object?> eventFields,
       Map<String, String> sectionEdits,
       Map<String, Object?> extraResultData,
+      EdgeSpec? selectedEdge,
+      String? selectedTargetStatus,
     })
   >
   _checkTransitionPreconditions({
@@ -2466,18 +2625,23 @@ class DandoriEngine {
     required Map<String, String> cliOptions,
     required Terminal terminal,
     required Future<List<int>> Function(String path) readText,
+    required bool preview,
   }) async {
     ({
       ({int code, List<Diagnostic> diagnostics})? error,
       Map<String, Object?> eventFields,
       Map<String, String> sectionEdits,
       Map<String, Object?> extraResultData,
+      EdgeSpec? selectedEdge,
+      String? selectedTargetStatus,
     })
     fail(int code, List<Diagnostic> diagnostics) => (
       error: (code: code, diagnostics: diagnostics),
       eventFields: const {},
       sectionEdits: const {},
       extraResultData: const {},
+      selectedEdge: null,
+      selectedTargetStatus: null,
     );
 
     final stored = graph.byId[id]!;
@@ -2670,11 +2834,42 @@ class DandoriEngine {
       }
     }
 
+    EdgeSpec? selectedEdge;
+    String? selectedTargetStatus;
+    if (transition.edges.isNotEmpty) {
+      final inputEvidence = <String, Object?>{};
+      for (final fieldName in transition.requiredFields) {
+        final spec = workflow.evidenceFields[fieldName];
+        if (spec != null &&
+            spec.cliOption != null &&
+            cliOptions.containsKey(spec.cliOption!)) {
+          inputEvidence[fieldName] = cliOptions[spec.cliOption!]!;
+        }
+      }
+      final selection = await selectTransitionEdge(
+        graph: graph,
+        id: id,
+        transition: transition,
+        currentStatus: status,
+        actor: actor,
+        terminal: terminal,
+        inputEvidence: inputEvidence,
+        preview: preview,
+      );
+      if (selection.error != null) {
+        return fail(1, [selection.error!]);
+      }
+      selectedEdge = selection.edge;
+      selectedTargetStatus = selection.targetStatus;
+    }
+
     return (
       error: null,
       eventFields: eventFields,
       sectionEdits: sectionEdits,
       extraResultData: extraResultData,
+      selectedEdge: selectedEdge,
+      selectedTargetStatus: selectedTargetStatus,
     );
   }
 
@@ -2687,12 +2882,15 @@ class DandoriEngine {
     required String timestamp,
     Map<String, Object?> extraEventFields = const {},
     Map<String, String> sectionEdits = const {},
+    String? overrideTargetStatus,
   }) {
     final stored = graph.byId[id]!;
     final replay = graph.replays[id]!;
-    final targetStatus = transition.restoreBeforeBlock
-        ? replay.statusBeforeLatestBlock!
-        : transition.to!;
+    final targetStatus =
+        overrideTargetStatus ??
+        (transition.restoreBeforeBlock
+            ? replay.statusBeforeLatestBlock!
+            : transition.to!);
 
     final newFields = _cloneFields(stored.item.fields);
     newFields['status'] = targetStatus;

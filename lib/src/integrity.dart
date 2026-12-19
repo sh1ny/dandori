@@ -1,5 +1,6 @@
 import 'checks.dart';
 import 'codec.dart';
+import 'graph_eval.dart' show matchEdgeForHistoryEvent;
 import 'types.dart';
 import 'workflow.dart';
 
@@ -14,6 +15,7 @@ class Diagnostic {
     required this.reason,
     required this.repair,
     this.field,
+    this.extra = const {},
   });
 
   final String location;
@@ -21,6 +23,7 @@ class Diagnostic {
   final String rule;
   final String reason;
   final String repair;
+  final Map<String, Object?> extra;
 
   Map<String, Object?> toJson() => {
     'location': location,
@@ -28,6 +31,7 @@ class Diagnostic {
     'rule': rule,
     'reason': reason,
     'repair': repair,
+    ...extra,
   };
 
   String toPlainLine() {
@@ -190,6 +194,7 @@ ReplayResult replayRecordHistory(
   String? statusBeforeLatestBlock;
   var seenNonBootstrapChannel = false;
   final replayState = <String, Object?>{};
+  final loopCounts = <String, int>{};
 
   void fail(String rule, String reason, String repair, {String? field}) {
     diagnostics.add(
@@ -524,17 +529,69 @@ ReplayResult replayRecordHistory(
       break;
     }
 
-    final expectedTo = transition.restoreBeforeBlock
-        ? statusBeforeLatestBlock
-        : transition.to;
-    if (expectedTo == null || to != expectedTo) {
-      fail(
-        'states.transition',
-        'Action "$action" at event $pos must transition to "$expectedTo", found "$to".',
-        'Correct the transition target in history.',
-        field: fieldLabel,
+    EdgeSpec? matchedEdge;
+    if (transition.edges.isNotEmpty) {
+      matchedEdge = matchEdgeForHistoryEvent(
+        transition: transition,
+        fromStatus: currentStatus!,
+        toStatus: to,
       );
-      break;
+      if (matchedEdge == null) {
+        fail(
+          'states.transition',
+          'Action "$action" at event $pos has no edge from "$currentStatus" to "$to".',
+          'Correct the transition target in history.',
+          field: fieldLabel,
+        );
+        break;
+      }
+      if (matchedEdge.restoreBeforeBlock) {
+        if (statusBeforeLatestBlock == null || to != statusBeforeLatestBlock) {
+          fail(
+            'states.transition',
+            'Action "$action" at event $pos must restore status "$statusBeforeLatestBlock", found "$to".',
+            'Correct the restored status in history.',
+            field: fieldLabel,
+          );
+          break;
+        }
+      }
+      if (matchedEdge.loop != null) {
+        final loopSpec = workflow.loops[matchedEdge.loop!]!;
+        final nextCount = (loopCounts[loopSpec.id] ?? 0) + 1;
+        loopCounts[loopSpec.id] = nextCount;
+        if (nextCount > loopSpec.limit) {
+          diagnostics.add(
+            Diagnostic(
+              location: id,
+              field: fieldLabel,
+              rule: 'workflow.loop_limit',
+              reason:
+                  'History event $pos exceeds loop "${loopSpec.id}" limit ($nextCount/${loopSpec.limit}).',
+              repair: 'Restore history within the loop limit or raise the limit by workflow patch.',
+              extra: {
+                'loop': loopSpec.id,
+                'count': nextCount,
+                'limit': loopSpec.limit,
+              },
+            ),
+          );
+          break;
+        }
+      }
+    } else {
+      final expectedTo = transition.restoreBeforeBlock
+          ? statusBeforeLatestBlock
+          : transition.to;
+      if (expectedTo == null || to != expectedTo) {
+        fail(
+          'states.transition',
+          'Action "$action" at event $pos must transition to "$expectedTo", found "$to".',
+          'Correct the transition target in history.',
+          field: fieldLabel,
+        );
+        break;
+      }
     }
 
     final actorError = checkActorRole(
@@ -619,9 +676,11 @@ ReplayResult replayRecordHistory(
     }
     if (checkFailed) break;
 
-    if (transition.setsBlocked) {
+    final toStep = kindSpec.stepsByStatus[to];
+    if (transition.setsBlocked || toStep?.role == StepRole.blocked) {
       statusBeforeLatestBlock = currentStatus;
-    } else if (transition.restoreBeforeBlock) {
+    } else if (transition.restoreBeforeBlock ||
+        (matchedEdge?.restoreBeforeBlock ?? false)) {
       statusBeforeLatestBlock = null;
     }
 

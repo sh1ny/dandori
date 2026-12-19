@@ -1,0 +1,535 @@
+/// Shared decision evaluator for workflow gates, conditional edge selection,
+/// loop budgets, and handler contexts used by both execution and CLI guidance.
+library;
+
+import 'checks.dart';
+import 'graph.dart';
+import 'integrity.dart';
+import 'types.dart';
+import 'workflow.dart';
+
+/// Exception thrown by a plugin transport or handler call carrying structured
+/// failure metadata (`provider`, `method`, `stage`).
+class PluginCallException implements Exception {
+  const PluginCallException({
+    required this.provider,
+    required this.method,
+    required this.stage,
+    required this.message,
+  });
+
+  final String provider;
+  final String method;
+  final String stage;
+  final String message;
+
+  @override
+  String toString() => '$provider.$method [$stage]: $message';
+}
+
+/// Builds the read-only context payload supplied to custom and plugin handlers.
+/// Deliberately omits `history`, sibling records, process `environment`, and
+/// `terminal` input.
+Fields buildHandlerContext({
+  required Workflow workflow,
+  required KindSpec kindSpec,
+  required Item item,
+  required String? revision,
+  required String command,
+  required ActorPair? actor,
+  required String? sourceStepId,
+  required String? destinationStepId,
+  Map<String, Object?> inputEvidence = const {},
+  Map<String, String> stagedSections = const {},
+  Map<String, Object?> stagedEvidence = const {},
+  bool preview = false,
+}) {
+  final customFieldValues = <String, Object?>{
+    for (final cf in kindSpec.customFields)
+      if (item.fields.containsKey(cf.id)) cf.id: item.fields[cf.id],
+  };
+  final sectionValues = <String, String>{
+    for (final sec in kindSpec.sections)
+      (sec.id ?? sec.name): item.sections[sec.name] ?? '',
+  };
+
+  return {
+    'item': {
+      'id': item.fields['id'],
+      'kind': item.fields['kind'],
+      'format': item.fields['format'],
+      'status': item.fields['status'],
+      'title': item.title,
+      workflow.summaryFieldName: item.fields[workflow.summaryFieldName],
+      'fields': customFieldValues,
+      'sections': sectionValues,
+    },
+    'revision': revision,
+    'command': command,
+    'actor': actor == null
+        ? null
+        : {'person': actor.person, 'agent': actor.agent},
+    'source': sourceStepId,
+    'destination': destinationStepId,
+    'evidence': Map<String, Object?>.from(inputEvidence),
+    'staged': {
+      'sections': Map<String, String>.from(stagedSections),
+      'evidence': Map<String, Object?>.from(stagedEvidence),
+    },
+    'preview': preview,
+  };
+}
+
+/// Counts committed crossings of each loop ID in [item]'s history.
+Map<String, int> countCommittedLoopCrossings(
+  Item item,
+  Workflow workflow,
+  KindSpec kindSpec,
+) {
+  final counts = <String, int>{};
+  if (workflow.loops.isEmpty) return counts;
+  final rawHistory = item.fields['history'];
+  if (rawHistory is! List) return counts;
+
+  String? currentStatus;
+  for (var i = 0; i < rawHistory.length; i++) {
+    final event = rawHistory[i];
+    if (event is! Map<String, Object?>) break;
+    final action = event['action'];
+    final to = event['to'];
+    if (action is! String || to is! String) break;
+    if (i == 0) {
+      currentStatus = to;
+      continue;
+    }
+    if (action == workflow.editAction || action == workflow.importAction) {
+      continue;
+    }
+    final transition = kindSpec.transitions[action];
+    if (transition != null && currentStatus != null) {
+      final matched = matchEdgeForHistoryEvent(
+        transition: transition,
+        fromStatus: currentStatus,
+        toStatus: to,
+      );
+      if (matched?.loop != null) {
+        counts[matched!.loop!] = (counts[matched.loop!] ?? 0) + 1;
+      }
+    }
+    currentStatus = to;
+  }
+  return counts;
+}
+
+/// Identifies the unique [EdgeSpec] in [transition] corresponding to a history
+/// event moving from [fromStatus] to [toStatus].
+EdgeSpec? matchEdgeForHistoryEvent({
+  required TransitionSpec transition,
+  required String fromStatus,
+  required String toStatus,
+}) {
+  if (transition.edges.isEmpty) return null;
+  for (final edge in transition.edges) {
+    if (edge.fromStatus != fromStatus) continue;
+    if (edge.restoreBeforeBlock) return edge;
+    if (edge.toStatus == toStatus) return edge;
+  }
+  return null;
+}
+
+/// Result of evaluating a single gate against a snapshot and context.
+typedef GateEvalResult = ({bool passed, String? reason, Diagnostic? error});
+
+/// Evaluates all checks in [gate] in order, short-circuiting on the first false
+/// result. An evaluation error (exception or malformed result) stops evaluation
+/// immediately and returns [error] rather than a false boolean.
+Future<GateEvalResult> evaluateGate({
+  required GraphSnapshot graph,
+  required String id,
+  required TransitionSpec transition,
+  required EdgeSpec edge,
+  required GateSpec gate,
+  required ActorPair? actor,
+  required Terminal? terminal,
+  required Map<String, Object?> inputEvidence,
+  required bool preview,
+  String? resolvedToStepId,
+}) async {
+  final stored = graph.byId[id]!;
+  final kindSpec = graph.kindOf(id);
+  final workflow = graph.workflow;
+  final registry = graph.registry;
+
+  for (final check in gate.checks) {
+    final core = registry[check.name];
+    if (core != null) {
+      if (core.requiresInteractiveTerminal) continue;
+      if (core.snapshot != null) {
+        final diag = core.snapshot!(
+          SnapshotCheckContext(
+            graph: graph,
+            id: id,
+            action: transition.action,
+            actor: actor,
+            terminal: terminal,
+          ),
+        );
+        final rawBool = diag == null;
+        final effective = check.negated ? !rawBool : rawBool;
+        if (!effective) {
+          return (
+            passed: false,
+            reason: check.negated
+                ? 'Negated check "${check.name}" in gate "${gate.id}" did not hold.'
+                : (diag?.reason ??
+                      'Check "${check.name}" in gate "${gate.id}" failed.'),
+            error: null,
+          );
+        }
+      }
+      continue;
+    }
+
+    final handler = registry.handler(check.name);
+    if (handler == null) {
+      return (
+        passed: false,
+        reason: null,
+        error: Diagnostic(
+          location: id,
+          rule: 'workflow.unknown_check',
+          reason: 'Gate "${gate.id}" references unknown check "${check.name}".',
+          repair:
+              'Register handler "${check.name}" before running this workflow.',
+        ),
+      );
+    }
+
+    final context = buildHandlerContext(
+      workflow: workflow,
+      kindSpec: kindSpec,
+      item: stored.item,
+      revision: stored.revision,
+      command: transition.action,
+      actor: actor,
+      sourceStepId: edge.fromStep,
+      destinationStepId: resolvedToStepId ?? edge.toStep,
+      inputEvidence: inputEvidence,
+      preview: preview,
+    );
+
+    final Fields rawResult;
+    try {
+      rawResult = await handler.invoke(check.params, context);
+    } on PluginCallException catch (error) {
+      return (
+        passed: false,
+        reason: null,
+        error: Diagnostic(
+          location: id,
+          rule: 'plugin.call_failed',
+          reason: error.message,
+          repair:
+              'Fix or inspect plugin "${error.provider}" (${error.method} at ${error.stage}) and retry.',
+          extra: {
+            'provider': error.provider,
+            'method': error.method,
+            'stage': error.stage,
+          },
+        ),
+      );
+    } catch (error) {
+      return (
+        passed: false,
+        reason: null,
+        error: Diagnostic(
+          location: id,
+          rule: 'workflow.check_error',
+          reason: 'Check "${check.name}" failed with error: $error',
+          repair: 'Fix the failing check handler "${check.name}" and retry.',
+        ),
+      );
+    }
+
+    // Validate check result contract: closed object with boolean `value` and
+    // optional string/null `reason`.
+    for (final key in rawResult.keys) {
+      if (key != 'value' && key != 'reason') {
+        return (
+          passed: false,
+          reason: null,
+          error: Diagnostic(
+            location: id,
+            rule: 'workflow.check_result',
+            reason: 'Check "${check.name}" returned unknown field "$key".',
+            repair:
+                'Return only "value" (boolean) and optional "reason" (string).',
+          ),
+        );
+      }
+    }
+    final rawValue = rawResult['value'];
+    if (rawValue is! bool) {
+      return (
+        passed: false,
+        reason: null,
+        error: Diagnostic(
+          location: id,
+          rule: 'workflow.check_result',
+          reason: 'Check "${check.name}" must return a boolean "value".',
+          repair: 'Return {"value": true|false} from "${check.name}".',
+        ),
+      );
+    }
+    final rawReason = rawResult['reason'];
+    if (rawReason != null && rawReason is! String) {
+      return (
+        passed: false,
+        reason: null,
+        error: Diagnostic(
+          location: id,
+          rule: 'workflow.check_result',
+          reason: 'Check "${check.name}" returned a non-string "reason".',
+          repair: 'Return a string or omit "reason" from "${check.name}".',
+        ),
+      );
+    }
+
+    final effective = check.negated ? !rawValue : rawValue;
+    if (!effective) {
+      final explanation = (rawReason is String && rawReason.trim().isNotEmpty)
+          ? rawReason
+          : 'Gate "${gate.id}" check "${check.name}" did not hold.';
+      return (passed: false, reason: explanation, error: null);
+    }
+  }
+
+  return (passed: true, reason: null, error: null);
+}
+
+/// Result of selecting one conditional edge for [transition] from [currentStatus].
+typedef EdgeSelectionResult = ({
+  EdgeSpec? edge,
+  String? targetStatus,
+  String? targetStepId,
+  List<String> unmetReasons,
+  Diagnostic? error,
+});
+
+/// Evaluates matching edges of [transition] from [currentStatus] in declaration
+/// order and returns the first whose gates all hold.
+Future<EdgeSelectionResult> selectTransitionEdge({
+  required GraphSnapshot graph,
+  required String id,
+  required TransitionSpec transition,
+  required String currentStatus,
+  required ActorPair? actor,
+  required Terminal? terminal,
+  required Map<String, Object?> inputEvidence,
+  required bool preview,
+  bool checkLoopLimit = true,
+}) async {
+  final kindSpec = graph.kindOf(id);
+  final workflow = graph.workflow;
+  final replay = graph.replays[id];
+  final candidates = transition.edgesFromStatus(currentStatus);
+
+  if (candidates.isEmpty) {
+    return (
+      edge: null,
+      targetStatus: null,
+      targetStepId: null,
+      unmetReasons: const <String>[],
+      error: Diagnostic(
+        location: id,
+        field: 'status',
+        rule: 'states.transition',
+        reason:
+            'Action "${transition.action}" is not allowed on "${kindSpec.name}" "$id" in status "$currentStatus".',
+        repair:
+            'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
+      ),
+    );
+  }
+
+  final unmetReasons = <String>[];
+  for (final edge in candidates) {
+    String? resolvedToStatus;
+    String? resolvedToStepId;
+    if (edge.restoreBeforeBlock) {
+      resolvedToStatus = replay?.statusBeforeLatestBlock;
+      if (resolvedToStatus == null) {
+        return (
+          edge: null,
+          targetStatus: null,
+          targetStepId: null,
+          unmetReasons: const <String>[],
+          error: Diagnostic(
+            location: id,
+            field: 'history',
+            rule: 'states.resume',
+            reason: 'No prior block event found to restore status for "$id".',
+            repair: 'Inspect history for "$id".',
+          ),
+        );
+      }
+      resolvedToStepId = kindSpec.stepsByStatus[resolvedToStatus]?.id;
+    } else {
+      resolvedToStatus = edge.toStatus;
+      resolvedToStepId = edge.toStep;
+    }
+
+    var allGatesHold = true;
+    for (final gateId in edge.gates) {
+      final gate = workflow.gates[gateId]!;
+      final res = await evaluateGate(
+        graph: graph,
+        id: id,
+        transition: transition,
+        edge: edge,
+        gate: gate,
+        actor: actor,
+        terminal: terminal,
+        inputEvidence: inputEvidence,
+        preview: preview,
+        resolvedToStepId: resolvedToStepId,
+      );
+      if (res.error != null) {
+        return (
+          edge: null,
+          targetStatus: null,
+          targetStepId: null,
+          unmetReasons: unmetReasons,
+          error: res.error,
+        );
+      }
+      if (!res.passed) {
+        allGatesHold = false;
+        if (res.reason != null) unmetReasons.add(res.reason!);
+        break;
+      }
+    }
+
+    if (allGatesHold) {
+      // Selected edge! Now check loop budget without falling through to later
+      // edges if exhausted.
+      if (checkLoopLimit && edge.loop != null) {
+        final loopSpec = workflow.loops[edge.loop!]!;
+        final counts = countCommittedLoopCrossings(
+          graph.byId[id]!.item,
+          workflow,
+          kindSpec,
+        );
+        final used = counts[loopSpec.id] ?? 0;
+        if (used >= loopSpec.limit) {
+          return (
+            edge: null,
+            targetStatus: null,
+            targetStepId: null,
+            unmetReasons: unmetReasons,
+            error: Diagnostic(
+              location: id,
+              field: 'loop',
+              rule: 'workflow.loop_limit',
+              reason:
+                  'Loop "${loopSpec.id}" budget exhausted ($used/${loopSpec.limit}) on edge "${edge.id}" of "${transition.action}".',
+              repair:
+                  'Take another available exit or raise loop "${loopSpec.id}" limit via a workflow patch.',
+              extra: {
+                'loop': loopSpec.id,
+                'count': used,
+                'limit': loopSpec.limit,
+              },
+            ),
+          );
+        }
+      }
+
+      return (
+        edge: edge,
+        targetStatus: resolvedToStatus,
+        targetStepId: resolvedToStepId,
+        unmetReasons: const <String>[],
+        error: null,
+      );
+    }
+  }
+
+  return (
+    edge: null,
+    targetStatus: null,
+    targetStepId: null,
+    unmetReasons: unmetReasons,
+    error: Diagnostic(
+      location: id,
+      rule: 'workflow.gate_unmet',
+      reason: unmetReasons.isEmpty
+          ? 'No edge matched for "${transition.action}" on "$id".'
+          : unmetReasons.join('; '),
+      repair: 'Satisfy the unmet gate conditions and retry.',
+    ),
+  );
+}
+
+/// Evaluates whether [id] is ready for its activation transition, surfacing any
+/// handler/tool evaluation error as [error] instead of returning `false`.
+Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
+  GraphSnapshot graph,
+  String id,
+) async {
+  final kindSpec = graph.kindOf(id);
+  final transition = kindSpec.activationTransition;
+  if (transition == null) return (ready: false, error: null);
+  final status = graph.statusOf(id);
+  if (!transition.from.contains(status)) return (ready: false, error: null);
+
+  final rootId = graph.rootPlanById[id];
+  if (rootId == null) return (ready: false, error: null);
+  final rootKind = graph.kindOf(rootId);
+  if (!rootKind.canHaveChildrenIn.contains(graph.statusOf(rootId))) {
+    return (ready: false, error: null);
+  }
+
+  for (final ancestorId in graph.ancestorsOf(id)) {
+    final ancKind = graph.kindOf(ancestorId);
+    if (!ancKind.isLive(graph.statusOf(ancestorId))) {
+      return (ready: false, error: null);
+    }
+  }
+
+  for (final checkName in transition.checks) {
+    final reg = graph.registry.lookup(checkName);
+    if (reg.snapshot != null) {
+      final diag = reg.snapshot!(
+        SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+      );
+      if (diag != null) return (ready: false, error: null);
+    }
+  }
+
+  if (transition.edges.isNotEmpty) {
+    final selection = await selectTransitionEdge(
+      graph: graph,
+      id: id,
+      transition: transition,
+      currentStatus: status,
+      actor: null,
+      terminal: null,
+      inputEvidence: const {},
+      preview: true,
+    );
+    if (selection.error != null) {
+      if (selection.error!.rule == 'workflow.gate_unmet' ||
+          selection.error!.rule == 'workflow.loop_limit') {
+        return (ready: false, error: null);
+      }
+      return (ready: false, error: selection.error);
+    }
+    return (
+      ready: selection.targetStatus == kindSpec.activeStatus,
+      error: null,
+    );
+  }
+
+  return (ready: true, error: null);
+}

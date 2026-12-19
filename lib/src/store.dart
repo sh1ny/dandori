@@ -332,7 +332,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
   }) {
     final workflow = codec.workflow;
     final rootKind = workflow.rootKind;
-    final rootFileName = '${rootKind.name}.md';
+    const rootFileName = 'plan.md';
     final kindByDirName = <String, KindSpec>{
       for (final kind in workflow.kinds.values)
         if (!kind.isRoot && kind.directoryName != null)
@@ -875,7 +875,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     final id = item.fields['id'] as String;
     final plansPath = _plansDir!.path;
     if (kindSpec.isRoot) {
-      return _join(_join(plansPath, id), '${kindSpec.name}.md');
+      return _join(_join(plansPath, id), 'plan.md');
     }
     final rootId = _findRootPlanId(item.fields['parent'] as String);
     final dirName = kindSpec.directoryName!;

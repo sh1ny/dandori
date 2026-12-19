@@ -1,6 +1,7 @@
 import 'checks.dart';
 import 'codec.dart';
 import 'graph.dart';
+import 'graph_eval.dart';
 import 'integrity.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -326,9 +327,14 @@ bool isTaskReady(GraphSnapshot graph, String id) {
 Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final item = stored.item;
+  final kindSpec = graph.kindOf(id);
   final text = graph.codec.renderBody(item);
   final assignee = graph.effectiveAssigneeOf(id);
   final summaryField = graph.workflow.summaryFieldName;
+  final customFields = <String, Object?>{
+    for (final cf in kindSpec.customFields)
+      if (item.fields.containsKey(cf.id)) cf.id: item.fields[cf.id],
+  };
 
   final ancestors = [
     for (final ancId in graph.ancestorsOf(id))
@@ -385,6 +391,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   return {
     'id': id,
     'revision': stored.revision,
+    if (customFields.isNotEmpty) 'fields': customFields,
     'text': text,
     'context': context,
     'next': guidance.text,
@@ -444,6 +451,38 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
         if (diag != null) {
           unmet = diag;
           break;
+        }
+      }
+    }
+    if (unmet == null && transition.edges.isNotEmpty) {
+      final fromEdges = transition.edgesFromStatus(status);
+      if (fromEdges.length == 1) {
+        for (final gateId in fromEdges.single.gates) {
+          final gate = graph.workflow.gates[gateId];
+          if (gate == null) continue;
+          for (final checkRef in gate.checks) {
+            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+              final reg = graph.registry.lookup(checkRef.name);
+              if (reg.requiresInteractiveTerminal) {
+                needsTerminal = true;
+                continue;
+              }
+              if (reg.snapshot != null) {
+                final diag = reg.snapshot!(
+                  SnapshotCheckContext(
+                    graph: graph,
+                    id: id,
+                    action: transition.action,
+                  ),
+                );
+                if (diag != null) {
+                  unmet = diag;
+                  break;
+                }
+              }
+            }
+          }
+          if (unmet != null) break;
         }
       }
     }
@@ -564,6 +603,12 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
+  final customFields = payload['fields'] as Map<String, Object?>?;
+  if (customFields != null && customFields.isNotEmpty) {
+    for (final entry in customFields.entries) {
+      buffer.writeln('${entry.key}: ${entry.value}');
+    }
+  }
 
   final ancestors = (context['ancestors'] as List).cast<Map<String, Object?>>();
   if (ancestors.isNotEmpty) {
@@ -639,6 +684,24 @@ String renderItemPlain(
 }
 
 /// Selects the first ready executable item in tree order matching optional
+/// [planId] and [person] filters, surfacing any handler evaluation error
+/// instead of skipping the item.
+Future<({String? id, Diagnostic? error})> selectNextReadyTaskAsync(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) async {
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
+    final res = await evaluateTaskReadiness(graph, id);
+    if (res.error != null) return (id: null, error: res.error);
+    if (res.ready) return (id: id, error: null);
+  }
+  return (id: null, error: null);
+}
+
+/// Selects the first ready executable item in tree order matching optional
 /// [planId] and [person] filters, or returns null when none qualifies.
 String? selectNextReadyTask(
   GraphSnapshot graph, {
@@ -703,6 +766,35 @@ Map<String, Object?>? buildWaitingParentGuidance(
         if (diag != null) {
           prerequisite = diag.reason;
           break;
+        }
+      }
+    }
+    if (prerequisite == null && completion.edges.isNotEmpty) {
+      final matchingEdges = completion.edgesFromStatus(status);
+      if (matchingEdges.length == 1) {
+        for (final gateId in matchingEdges.single.gates) {
+          final gate = graph.workflow.gates[gateId];
+          if (gate == null) continue;
+          for (final checkRef in gate.checks) {
+            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+              final reg = graph.registry.lookup(checkRef.name);
+              if (reg.requiresInteractiveTerminal) continue;
+              if (reg.snapshot != null) {
+                final diag = reg.snapshot!(
+                  SnapshotCheckContext(
+                    graph: graph,
+                    id: id,
+                    action: completion.action,
+                  ),
+                );
+                if (diag != null) {
+                  prerequisite = diag.reason;
+                  break;
+                }
+              }
+            }
+          }
+          if (prerequisite != null) break;
         }
       }
     }
