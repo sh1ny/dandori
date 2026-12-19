@@ -2783,6 +2783,12 @@ class _WorkflowCompiler {
             }
             sawTerminalProvider = true;
           } else {
+            if (aid == terminalApprovalProvider) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" channel ID "$terminalApprovalProvider" is reserved for the built-in "$terminalApprovalProvider" provider.',
+              );
+            }
             final dot = provider.indexOf('.');
             if (dot <= 0 ||
                 dot != provider.lastIndexOf('.') ||

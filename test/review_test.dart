@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'support/session.dart';
 
 void main() {
@@ -70,17 +72,30 @@ void main() {
         );
         final item = s.item(planId);
         expect(item.fields['status'], 'accepted');
-        final lastEvent = history(item).last;
-        expect(lastEvent['action'], 'accept');
-        expect(lastEvent['to'], 'accepted');
-        expect(lastEvent['channel'], 'terminal');
-        expect(lastEvent['pass'], 3);
-        expect(lastEvent['assurance'], 'attested');
-        expect(lastEvent['at'], '2028-02-29T23:59:59Z');
-        expect(
-          (lastEvent['approval'] as Map<String, Object?>)['provider'],
-          'terminal',
-        );
+        final itemLocks = locks(item);
+        final sortedLocks = <String, String>{
+          for (final k in itemLocks.keys.toList()..sort())
+            k: itemLocks[k] as String,
+        };
+        expect(history(item).last, {
+          ...event('accept', 'accepted'),
+          'channel': 'terminal',
+          'pass': 3,
+          'assurance': 'attested',
+          'at': '2028-02-29T23:59:59Z',
+          'approval': {
+            'provider': 'terminal',
+            'subject': {
+              'workflow': 'dandori-default',
+              'transition': 'plan-v1-accept',
+              'id': planId,
+              'owner': owner,
+              'revision': revision,
+              'pass': 3,
+              'lockDigest': digest(jsonEncode(sortedLocks)),
+            },
+          },
+        });
         expect(item.fields['locks'], history(item)[2]['locks']);
         await s.write(
           'replace',

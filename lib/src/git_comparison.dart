@@ -5,12 +5,69 @@ import 'configuration.dart';
 
 final RegExp _gitObjectIdPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
 
+String _normalizeDirPath(String path) {
+  var p = Directory(path).absolute.path.replaceAll('\\', '/');
+  while (p.length > 1 && p.endsWith('/')) {
+    p = p.substring(0, p.length - 1);
+  }
+  return Platform.isWindows ? p.toLowerCase() : p;
+}
+
+/// Resolves `git` to an absolute executable path from `PATH`, skipping empty
+/// entries, `.`, the current working directory, and [projectRoot] so a
+/// repository-local `git.exe` can never be executed on Windows.
+String _resolveGitExecutable(String projectRoot) {
+  final pathVar = Platform.environment['PATH'] ?? Platform.environment['Path'];
+  if (pathVar == null || pathVar.trim().isEmpty) {
+    throw const FormatException(
+      'Cannot locate git executable: PATH is not set.',
+    );
+  }
+  final sep = Platform.isWindows ? ';' : ':';
+  final cwdNorm = _normalizeDirPath(Directory.current.path);
+  final rootNorm = _normalizeDirPath(projectRoot);
+  final candidates = Platform.isWindows
+      ? const ['git.exe', 'git.cmd', 'git.bat', 'git']
+      : const ['git'];
+
+  for (final rawEntry in pathVar.split(sep)) {
+    final entry = rawEntry.trim().replaceAll('"', '');
+    if (entry.isEmpty || entry == '.') continue;
+    final norm = _normalizeDirPath(entry);
+    if (norm == cwdNorm || norm == rootNorm) continue;
+    for (final name in candidates) {
+      final full = entry.endsWith(Platform.pathSeparator) || entry.endsWith('/')
+          ? '$entry$name'
+          : '$entry${Platform.pathSeparator}$name';
+      if (FileSystemEntity.typeSync(full, followLinks: true) ==
+          FileSystemEntityType.file) {
+        return File(full).absolute.path;
+      }
+    }
+  }
+  throw const FormatException(
+    'Could not resolve git executable from PATH outside the workspace.',
+  );
+}
+
+Map<String, String> _sanitizedGitEnvironment() {
+  final env = <String, String>{};
+  for (final entry in Platform.environment.entries) {
+    if (entry.key.toUpperCase().startsWith('GIT_')) continue;
+    env[entry.key] = entry.value;
+  }
+  env['GIT_NO_REPLACE_OBJECTS'] = '1';
+  return env;
+}
+
 /// Read-only local Git [ComparisonSource] that inspects committed objects
 /// directly without touching the working tree or running diff drivers/filters.
 class LocalGitComparisonSource implements ComparisonSource {
   LocalGitComparisonSource(this.root);
 
   final String root;
+  String? _gitExecutable;
+  bool _verifiedTopLevel = false;
 
   void _requireObjectId(String id, String label) {
     if (!_gitObjectIdPattern.hasMatch(id)) {
@@ -18,10 +75,14 @@ class LocalGitComparisonSource implements ComparisonSource {
     }
   }
 
+  String _executable() => _gitExecutable ??= _resolveGitExecutable(root);
+
   Future<ProcessResult> _runGitBytes(List<String> args) => Process.run(
-    'git',
-    ['-c', 'core.quotepath=false', ...args],
+    _executable(),
+    ['--no-replace-objects', '-c', 'core.quotepath=false', ...args],
     workingDirectory: root,
+    environment: _sanitizedGitEnvironment(),
+    includeParentEnvironment: false,
     stdoutEncoding: null,
     stderrEncoding: utf8,
   );
@@ -36,8 +97,20 @@ class LocalGitComparisonSource implements ComparisonSource {
     return utf8.decode(res.stdout as List<int>).trim();
   }
 
+  Future<void> _ensureTopLevelRoot() async {
+    if (_verifiedTopLevel) return;
+    final prefix = await _runGitText(['rev-parse', '--show-prefix']);
+    if (prefix.isNotEmpty) {
+      throw FormatException(
+        'Dandori root "$root" is at repository subdirectory "$prefix"; code review requires the repository top level.',
+      );
+    }
+    _verifiedTopLevel = true;
+  }
+
   @override
   Future<String> head() async {
+    await _ensureTopLevelRoot();
     final sha = await _runGitText(['rev-parse', '--verify', 'HEAD']);
     _requireObjectId(sha, 'HEAD commit');
     return sha;
@@ -45,6 +118,7 @@ class LocalGitComparisonSource implements ComparisonSource {
 
   @override
   Future<List<String>> parents(String commit) async {
+    await _ensureTopLevelRoot();
     _requireObjectId(commit, 'commit');
     final line = await _runGitText([
       'rev-list',
@@ -69,6 +143,7 @@ class LocalGitComparisonSource implements ComparisonSource {
 
   @override
   Future<bool> isAncestor(String ancestor, String descendant) async {
+    await _ensureTopLevelRoot();
     _requireObjectId(ancestor, 'ancestor commit');
     _requireObjectId(descendant, 'descendant commit');
     final res = await _runGitBytes([
@@ -86,8 +161,15 @@ class LocalGitComparisonSource implements ComparisonSource {
 
   @override
   Future<Map<String, TreeEntry>> tree(String commit) async {
+    await _ensureTopLevelRoot();
     _requireObjectId(commit, 'commit');
-    final res = await _runGitBytes(['ls-tree', '-r', '-z', commit]);
+    final res = await _runGitBytes([
+      'ls-tree',
+      '-r',
+      '-z',
+      '--full-tree',
+      commit,
+    ]);
     if (res.exitCode != 0) {
       throw FormatException(
         'Git tree read failed for "$commit": ${res.stderr.toString().trim()}',
@@ -122,7 +204,8 @@ class LocalGitComparisonSource implements ComparisonSource {
 
   @override
   Future<List<int>> blob(String object) async {
-    _requireObjectId(object, 'blob');
+    await _ensureTopLevelRoot();
+    _requireObjectId(object, 'blob object');
     final res = await _runGitBytes(['cat-file', 'blob', object]);
     if (res.exitCode != 0) {
       throw FormatException(

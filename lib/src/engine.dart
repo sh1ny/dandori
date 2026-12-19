@@ -788,7 +788,11 @@ class DandoriEngine {
     final requestedChannel = args.options['approval-channel'];
     final binding = requestedChannel != null
         ? transition.approvalById(requestedChannel)
-        : transition.approvalByProvider(workflow.terminalApprovalProvider);
+        : (workflow.terminalApprovalProvider == null
+              ? null
+              : transition.approvalByProvider(
+                  workflow.terminalApprovalProvider!,
+                ));
     if (binding == null) {
       return _errorResult(
         code: 1,
@@ -2622,7 +2626,11 @@ class DandoriEngine {
       if (transition.approvals.isNotEmpty) {
         final found = requestedChannel != null
             ? transition.approvalById(requestedChannel)
-            : transition.approvalByProvider(workflow.terminalApprovalProvider);
+            : (workflow.terminalApprovalProvider == null
+                  ? null
+                  : transition.approvalByProvider(
+                      workflow.terminalApprovalProvider!,
+                    ));
         if (found == null) {
           return (
             done: _errorResult(
