@@ -55,7 +55,9 @@ Read the files at the revision being documented. If help, implementation and an 
 
 ### Verify examples with the real CLI
 
-Ship runnable scripts and their inputs in `docs/examples/`. Link directly to those files from guides. The Docs upkeep bot uses a separate, owner-requested CI job called `docs-check` to build the target revision and run those same files on Windows, macOS and Linux (Ubuntu). This job does not gate code changes. Product tests must never read documentation.
+Ship runnable scripts and their inputs in `docs/examples/`. Link to those files from guides. Propose a separate CI job, `docs-check`, for the owner to add. It builds the target revision and runs those files on Windows, macOS and Linux (Ubuntu). The job must not gate code changes. Product tests must never read documentation.
+
+Until the job exists, the Docs upkeep bot builds the target revision and runs the same files on its own runner. It reports which platforms it did not cover.
 
 1. On each runner, invoke the executable by absolute path in a fresh temporary directory outside the checkout. Start with `--help`, then follow the first run exactly. Never point examples at the repository's own records.
 2. Prepare each recipe's starting state in isolation. Feed text through files or stdin and use the IDs and revisions returned by the CLI. Never edit a stored record to make an example pass.
@@ -76,5 +78,5 @@ The Docs upkeep bot owns this check for every release that changes what a reader
 - [ ] Check that the README still describes the product and every link works. Follow the install and upgrade paths on every platform listed in `docs/install.md`. Check index links and section anchors at the target revision.
 - [ ] Compare default and custom help, command options, input formats, JSON results, errors and exit codes. Update the command reference and affected examples together.
 - [ ] Check new and existing record formats, permissions, review steps, locks, skills, settings and patch behavior. Note any migration steps where readers first encounter the change.
-- [ ] Run `docs-check` on every platform listed in `docs/install.md` for First run and each recipe. Refresh output excerpts. Reproduce any screenshots and replace or remove those that no longer match.
+- [ ] Verify First run and each recipe with `docs-check` if available. Otherwise, run the same files on the bot's own runner. Report any platforms listed in `docs/install.md` that the checks did not cover. Refresh output excerpts. Reproduce any screenshots and replace or remove those that no longer match.
 - [ ] Reconcile the roadmap with the release. Report the two revisions, pages changed, checks and platforms covered, failures and any steps still needing a person. Send the proposed edits for review and leave acceptance to the owner.
