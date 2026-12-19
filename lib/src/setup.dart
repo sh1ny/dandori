@@ -349,16 +349,22 @@ Future<Result> runSetupCommand({
   }
 
   // Persist journal before multi-root publication so interruption can recover
-  // even after partial file renames inside a root.
-  final plannedPins = <String, String>{
-    for (final s in workflow.skills) s.id: s.sha256,
-  };
-  final remainingPending = <String, Map<String, String>>{
+  // even after partial file renames inside a root. Preserve both previous and
+  // newly planned pins per skill ID until each journaled root completes.
+  final remainingPending = <String, Map<String, Set<String>>>{
     for (final entry in previousPendingRoots.entries)
-      entry.key: Map<String, String>.from(entry.value),
+      entry.key: {
+        for (final p in entry.value.entries) p.key: Set<String>.from(p.value),
+      },
   };
   for (final relRoot in rootsToPublish) {
-    remainingPending[relRoot] = {...?remainingPending[relRoot], ...plannedPins};
+    final rootPins = remainingPending.putIfAbsent(
+      relRoot,
+      () => <String, Set<String>>{},
+    );
+    for (final s in workflow.skills) {
+      rootPins.putIfAbsent(s.id, () => <String>{}).add(s.sha256);
+    }
   }
   _writeJournal(journalPath, remainingPending);
 
@@ -525,7 +531,7 @@ _RootPlan _inspectRoot({
   required String projectRoot,
   required String relRoot,
   required Workflow workflow,
-  required Map<String, String>? journaledPins,
+  required Map<String, Set<String>>? journaledPins,
 }) {
   final wasPendingInJournal = journaledPins != null;
   final rootSegments = relRoot.split('/');
@@ -567,24 +573,27 @@ _RootPlan _inspectRoot({
       followLinks: false,
     );
     final managed = receipt[skill.id];
-    final journaledPin = journaledPins?[skill.id];
+    final journaledPinSet = journaledPins?[skill.id];
+    final hasJournaledPins =
+        journaledPinSet != null && journaledPinSet.isNotEmpty;
 
     if (managed == null) {
       if (dirType != FileSystemEntityType.notFound) {
-        if (journaledPin != null &&
+        if (hasJournaledPins &&
             dirType == FileSystemEntityType.directory &&
             fileType == FileSystemEntityType.notFound &&
             Directory(skillDirPath).listSync().isEmpty) {
           skillsToWrite.add(skill);
           continue;
         }
-        if (journaledPin != null &&
-            fileType == FileSystemEntityType.file &&
-            _digestFileLf(skillFilePath) == journaledPin) {
-          if (journaledPin != skill.sha256) {
-            skillsToWrite.add(skill);
+        if (hasJournaledPins && fileType == FileSystemEntityType.file) {
+          final currentDigest = _digestFileLf(skillFilePath);
+          if (journaledPinSet.contains(currentDigest)) {
+            if (currentDigest != skill.sha256) {
+              skillsToWrite.add(skill);
+            }
+            continue;
           }
-          continue;
         }
         throw FormatException(
           'Refusing to overwrite unrelated directory "$skillDirPath" not managed by dandori setup.',
@@ -607,8 +616,8 @@ _RootPlan _inspectRoot({
 
     final currentDigest = _digestFileLf(skillFilePath);
     if (currentDigest != managed.installedSha256) {
-      if (journaledPin != null && currentDigest == journaledPin) {
-        if (journaledPin != skill.sha256) {
+      if (hasJournaledPins && journaledPinSet.contains(currentDigest)) {
+        if (currentDigest != skill.sha256) {
           skillsToWrite.add(skill);
         }
         continue;
@@ -820,7 +829,9 @@ String _journalPathFor(String projectRoot) {
   return _joinPath(projectRoot, _journalFileName);
 }
 
-Map<String, Map<String, String>> _readJournalPendingRoots(String journalPath) {
+Map<String, Map<String, Set<String>>> _readJournalPendingRoots(
+  String journalPath,
+) {
   final type = FileSystemEntity.typeSync(journalPath, followLinks: false);
   if (type != FileSystemEntityType.file) return const {};
   try {
@@ -828,12 +839,18 @@ Map<String, Map<String, String>> _readJournalPendingRoots(String journalPath) {
     if (decoded is Map<String, Object?>) {
       final raw = decoded['pendingRoots'];
       if (raw is Map<String, Object?>) {
-        final result = <String, Map<String, String>>{};
+        final result = <String, Map<String, Set<String>>>{};
         for (final entry in raw.entries) {
-          final pins = <String, String>{};
+          final pins = <String, Set<String>>{};
           if (entry.value is Map<String, Object?>) {
             for (final p in (entry.value as Map<String, Object?>).entries) {
-              if (p.value is String) pins[p.key] = p.value as String;
+              if (p.value is String) {
+                pins[p.key] = {p.value as String};
+              } else if (p.value is List) {
+                pins[p.key] = {
+                  for (final v in (p.value as List).whereType<String>()) v,
+                };
+              }
             }
           }
           result[entry.key] = pins;
@@ -850,11 +867,17 @@ Map<String, Map<String, String>> _readJournalPendingRoots(String journalPath) {
 
 void _writeJournal(
   String journalPath,
-  Map<String, Map<String, String>> pendingRoots,
+  Map<String, Map<String, Set<String>>> pendingRoots,
 ) {
+  final serialized = <String, Map<String, List<String>>>{
+    for (final entry in pendingRoots.entries)
+      entry.key: {
+        for (final p in entry.value.entries) p.key: p.value.toList()..sort(),
+      },
+  };
   final file = File(journalPath);
   file.writeAsStringSync(
-    '${jsonEncode({'pendingRoots': pendingRoots})}\n',
+    '${jsonEncode({'pendingRoots': serialized})}\n',
     flush: true,
   );
 }

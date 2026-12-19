@@ -784,8 +784,9 @@ class DandoriEngine {
 
     final transition = matching.single;
     final requestedChannel = args.options['approval-channel'];
-    final effectiveChannel = requestedChannel ?? 'terminal';
-    final binding = transition.approvalById(effectiveChannel);
+    final binding = requestedChannel != null
+        ? transition.approvalById(requestedChannel)
+        : transition.approvalByProvider(workflow.terminalApprovalProvider);
     if (binding == null) {
       return _errorResult(
         code: 1,
@@ -2617,8 +2618,9 @@ class DandoriEngine {
       final requestedRef = args.options['approval-ref'];
       ApprovalChannelSpec? approvalBinding;
       if (transition.approvals.isNotEmpty) {
-        final effectiveChannel = requestedChannel ?? 'terminal';
-        final found = transition.approvalById(effectiveChannel);
+        final found = requestedChannel != null
+            ? transition.approvalById(requestedChannel)
+            : transition.approvalByProvider(workflow.terminalApprovalProvider);
         if (found == null) {
           return (
             done: _errorResult(
@@ -2640,7 +2642,7 @@ class DandoriEngine {
             staged: null,
           );
         }
-        if (found.provider == 'terminal') {
+        if (found.provider == workflow.terminalApprovalProvider) {
           if (requestedRef != null) {
             return (
               done: _errorResult(
@@ -2704,7 +2706,8 @@ class DandoriEngine {
       }
 
       final skipTerminalConfirm =
-          approvalBinding != null && approvalBinding.provider != 'terminal';
+          approvalBinding != null &&
+          approvalBinding.provider != workflow.terminalApprovalProvider;
 
       final checkError = await _checkTransitionSyncPreconditions(
         graph: graph,
@@ -2771,7 +2774,8 @@ class DandoriEngine {
                 (name) => registry.lookup(name).requiresInteractiveTerminal,
               ) ||
               (approvalBinding != null &&
-                  approvalBinding.provider == 'terminal'));
+                  approvalBinding.provider ==
+                      workflow.terminalApprovalProvider));
       final currentStatus = graph.statusOf(id);
       final replay = graph.replays[id]!;
       final hasAsyncHandlers = _transitionHasAsyncHandlers(
@@ -3122,7 +3126,8 @@ class DandoriEngine {
     String? typedRef;
     Fields? approvalReceipt;
     final approvalBinding = staged.approvalBinding;
-    if (approvalBinding != null && approvalBinding.provider != 'terminal') {
+    if (approvalBinding != null &&
+        approvalBinding.provider != workflow.terminalApprovalProvider) {
       final handler = registry.handler(approvalBinding.provider);
       if (handler == null || handler.kind != 'approval') {
         return _errorResult(
@@ -3242,9 +3247,10 @@ class DandoriEngine {
         );
       }
       typedRef = trimmedAnswer.substring(expectedPrefix.length);
-      if (approvalBinding != null && approvalBinding.provider == 'terminal') {
+      if (approvalBinding != null &&
+          approvalBinding.provider == workflow.terminalApprovalProvider) {
         approvalReceipt = <String, Object?>{
-          'provider': 'terminal',
+          'provider': workflow.terminalApprovalProvider,
           'subject': staged.approvalSubject!,
         };
       }

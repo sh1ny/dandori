@@ -434,6 +434,13 @@ class TransitionSpec {
     return null;
   }
 
+  ApprovalChannelSpec? approvalByProvider(String provider) {
+    for (final a in approvals) {
+      if (a.provider == provider) return a;
+    }
+    return null;
+  }
+
   Set<String> get targetStatuses => edges.isNotEmpty
       ? {
           for (final e in edges)
@@ -600,6 +607,7 @@ class Workflow {
     required this.fieldOrder,
     required this.cliChannel,
     required this.bootstrapChannel,
+    this.terminalApprovalProvider = 'terminal',
     required this.createAction,
     required this.editAction,
     required this.editSectionField,
@@ -633,6 +641,7 @@ class Workflow {
   final List<String> fieldOrder;
   final String cliChannel;
   final String bootstrapChannel;
+  final String terminalApprovalProvider;
   final String createAction;
   final String editAction;
   final String editSectionField;

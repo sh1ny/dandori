@@ -195,6 +195,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     fieldOrder: workflow.fieldOrder,
     cliChannel: workflow.cliChannel,
     bootstrapChannel: workflow.bootstrapChannel,
+    terminalApprovalProvider: workflow.terminalApprovalProvider,
     createAction: workflow.createAction,
     editAction: workflow.editAction,
     editSectionField: workflow.editSectionField,

@@ -70,12 +70,17 @@ void main() {
         );
         final item = s.item(planId);
         expect(item.fields['status'], 'accepted');
-        expect(history(item).last, {
-          ...event('accept', 'accepted'),
-          'pass': 3,
-          'assurance': 'attested',
-          'at': '2028-02-29T23:59:59Z',
-        });
+        final lastEvent = history(item).last;
+        expect(lastEvent['action'], 'accept');
+        expect(lastEvent['to'], 'accepted');
+        expect(lastEvent['channel'], 'terminal');
+        expect(lastEvent['pass'], 3);
+        expect(lastEvent['assurance'], 'attested');
+        expect(lastEvent['at'], '2028-02-29T23:59:59Z');
+        expect(
+          (lastEvent['approval'] as Map<String, Object?>)['provider'],
+          'terminal',
+        );
         expect(item.fields['locks'], history(item)[2]['locks']);
         await s.write(
           'replace',

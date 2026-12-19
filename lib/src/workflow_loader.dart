@@ -60,6 +60,7 @@ const Set<String> _workflowTopLevelKeys = {
   'fieldOrder',
   'cliChannel',
   'bootstrapChannel',
+  'terminalApprovalProvider',
   'createAction',
   'editAction',
   'editSectionField',
@@ -1041,6 +1042,9 @@ class _WorkflowCompiler {
     final bootstrapChannel =
         _optString(root, 'bootstrapChannel') ??
         (_schemaV1Defaults['bootstrapChannel'] as String);
+    final terminalApprovalProvider =
+        _optString(root, 'terminalApprovalProvider') ??
+        (_schemaV1Defaults['terminalApprovalProvider'] as String);
     final createAction =
         _optString(root, 'createAction') ??
         (_schemaV1Defaults['createAction'] as String);
@@ -2744,6 +2748,7 @@ class _WorkflowCompiler {
           );
         }
         final seenApprovalIds = <String>{};
+        var sawTerminalProvider = false;
         for (final aItem in approvalsNode.items) {
           final amap = _asMap(aItem, 'transition "$tid" approval');
           _checkClosedKeys(
@@ -2766,27 +2771,22 @@ class _WorkflowCompiler {
           }
           final providerNode = amap['provider'];
           final provider = _reqString(amap, 'provider');
-          if (provider == 'terminal') {
-            if (aid != 'terminal') {
-              _fail(
-                amap['id']!,
-                'Transition "$tid" terminal approval provider must bind to channel ID "terminal", got "$aid".',
-              );
-            }
-          } else {
-            if (aid == 'terminal') {
+          if (provider == terminalApprovalProvider) {
+            if (sawTerminalProvider) {
               _fail(
                 providerNode!,
-                'Transition "$tid" channel ID "terminal" is reserved for the built-in "terminal" provider.',
+                'Transition "$tid" declares more than one "$terminalApprovalProvider" approval channel.',
               );
             }
+            sawTerminalProvider = true;
+          } else {
             final dot = provider.indexOf('.');
             if (dot <= 0 ||
                 dot != provider.lastIndexOf('.') ||
                 dot == provider.length - 1) {
               _fail(
                 providerNode!,
-                'Transition "$tid" approval provider "$provider" must be "terminal" or "<providerId>.<name>".',
+                'Transition "$tid" approval provider "$provider" must be "$terminalApprovalProvider" or "<providerId>.<name>".',
               );
             }
             final providerId = provider.substring(0, dot);
@@ -2803,13 +2803,14 @@ class _WorkflowCompiler {
 
       // Any transition that records an engine constant attestation field must
       // pair it with either an explicit approvals allowlist or the
-      // terminalConfirm guard. If terminal is in approvals, terminalConfirm
-      // remains required so patches cannot drop interactive confirmation.
+      // terminalConfirm guard. If the built-in terminal provider is in
+      // approvals, terminalConfirm remains required so patches cannot drop
+      // interactive confirmation.
       final requiresAttestation = requiredFields.any(
         (f) => evidenceFields[f]?.kind == EvidenceKind.constantString,
       );
       final hasTerminalApproval = approvals.any(
-        (a) => a.provider == 'terminal',
+        (a) => a.provider == terminalApprovalProvider,
       );
       if (requiresAttestation &&
           (approvals.isEmpty || hasTerminalApproval) &&
@@ -3226,6 +3227,7 @@ class _WorkflowCompiler {
       fieldOrder: fieldOrder,
       cliChannel: cliChannel,
       bootstrapChannel: bootstrapChannel,
+      terminalApprovalProvider: terminalApprovalProvider,
       createAction: createAction,
       editAction: editAction,
       editSectionField: editSectionField,
@@ -3395,7 +3397,7 @@ class _WorkflowCompiler {
     for (final kind in workflow.allKindSpecs) {
       for (final transition in kind.transitions.values) {
         for (final binding in transition.approvals) {
-          if (binding.provider == 'terminal') continue;
+          if (binding.provider == workflow.terminalApprovalProvider) continue;
           final handler = registry.handler(binding.provider);
           if (handler == null) {
             _fail(

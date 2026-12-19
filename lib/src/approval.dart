@@ -191,7 +191,7 @@ Diagnostic? validateApprovalReplay({
     );
   }
 
-  final isTerminal = binding.provider == 'terminal';
+  final isTerminal = binding.provider == workflow.terminalApprovalProvider;
   final allowedReceiptKeys = isTerminal
       ? const {'provider', 'subject'}
       : const {'provider', 'subject', 'reference', 'decisionId'};
