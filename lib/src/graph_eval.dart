@@ -3,6 +3,7 @@
 library;
 
 import 'checks.dart';
+import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
@@ -468,6 +469,341 @@ Future<EdgeSelectionResult> selectTransitionEdge({
           : unmetReasons.join('; '),
       repair: 'Satisfy the unmet gate conditions and retry.',
     ),
+  );
+}
+
+/// Result of running ordered trigger action bindings for a creation or
+/// transition.
+typedef TriggerActionResult = ({
+  Map<String, String> sectionEdits,
+  Map<String, Object?> evidenceFields,
+  Diagnostic? error,
+});
+
+/// Runs [triggers] and their action bindings in declaration order, passing
+/// earlier staged outputs to subsequent actions and validating every returned
+/// section and evidence field against contracts, shapes, locks, and protected
+/// field rules.
+Future<TriggerActionResult> executeTriggerActions({
+  required Workflow workflow,
+  required DocumentCodec codec,
+  required CheckRegistry registry,
+  required KindSpec kindSpec,
+  required Item item,
+  required String id,
+  required String? revision,
+  required String command,
+  required ActorPair actor,
+  required String? sourceStepId,
+  required String? destinationStepId,
+  required Map<String, Object?> inputEvidence,
+  required bool preview,
+  required List<TriggerSpec> triggers,
+}) async {
+  final stagedSectionIds = <String, String>{};
+  final stagedSectionNames = <String, String>{};
+  final stagedEvidence = <String, Object?>{};
+  final activeLocks = item.fields['locks'] is Map
+      ? item.fields['locks'] as Map
+      : null;
+
+  TriggerActionResult fail(Diagnostic diag) => (
+    sectionEdits: const <String, String>{},
+    evidenceFields: const <String, Object?>{},
+    error: diag,
+  );
+
+  for (final trigger in triggers) {
+    for (final binding in trigger.actions) {
+      final handler = registry.handler(binding.name);
+      if (handler == null) {
+        return fail(
+          Diagnostic(
+            location: id,
+            rule: 'workflow.unknown_action',
+            reason:
+                'Trigger "${trigger.id}" references unknown action "${binding.name}".',
+            repair: 'Register action handler "${binding.name}".',
+          ),
+        );
+      }
+
+      final context = buildHandlerContext(
+        workflow: workflow,
+        kindSpec: kindSpec,
+        item: item,
+        revision: revision,
+        command: command,
+        actor: actor,
+        sourceStepId: sourceStepId,
+        destinationStepId: destinationStepId,
+        inputEvidence: inputEvidence,
+        stagedSections: stagedSectionIds,
+        stagedEvidence: stagedEvidence,
+        preview: preview,
+      );
+
+      final Fields rawResult;
+      try {
+        rawResult = await handler.invoke(binding.params, context);
+      } on PluginCallException catch (error) {
+        return fail(
+          Diagnostic(
+            location: id,
+            rule: 'plugin.call_failed',
+            reason: error.message,
+            repair:
+                'Inspect plugin "${error.provider}" (${error.method} at ${error.stage}) and retry.',
+            extra: {
+              'provider': error.provider,
+              'method': error.method,
+              'stage': error.stage,
+            },
+          ),
+        );
+      } catch (error) {
+        return fail(
+          Diagnostic(
+            location: id,
+            rule: 'workflow.action_error',
+            reason: 'Action "${binding.name}" failed with error: $error',
+            repair:
+                'Fix the failing action handler "${binding.name}" and retry.',
+          ),
+        );
+      }
+
+      for (final key in rawResult.keys) {
+        if (key != 'sections' && key != 'evidence') {
+          return fail(
+            Diagnostic(
+              location: id,
+              field: key,
+              rule: 'workflow.action_result',
+              reason:
+                  'Action "${binding.name}" returned unknown result key "$key".',
+              repair:
+                  'Return only "sections" and "evidence" maps from actions.',
+            ),
+          );
+        }
+      }
+
+      final rawSections = rawResult['sections'];
+      if (rawSections != null) {
+        if (rawSections is! Map) {
+          return fail(
+            Diagnostic(
+              location: id,
+              field: 'sections',
+              rule: 'workflow.action_result',
+              reason: 'Action "${binding.name}" returned non-map "sections".',
+              repair: 'Return a map of section IDs to strings.',
+            ),
+          );
+        }
+        for (final entry in rawSections.entries) {
+          final secId = entry.key;
+          final body = entry.value;
+          if (secId is! String) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: 'sections',
+                rule: 'workflow.action_result',
+                reason:
+                    'Action "${binding.name}" returned non-string section key.',
+                repair: 'Return a map of string section IDs to strings.',
+              ),
+            );
+          }
+          if (!binding.outputs.sections.contains(secId)) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: secId,
+                rule: 'workflow.undeclared_output',
+                reason:
+                    'Action "${binding.id}" ("${binding.name}") wrote undeclared section "$secId".',
+                repair:
+                    'Declare "$secId" in outputs.sections and transition writesSections.',
+              ),
+            );
+          }
+          if (body is! String) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: secId,
+                rule: 'workflow.action_result',
+                reason:
+                    'Action "${binding.name}" returned non-string content for section "$secId".',
+                repair: 'Return a string body for section "$secId".',
+              ),
+            );
+          }
+          if (stagedSectionIds.containsKey(secId)) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: secId,
+                rule: 'workflow.conflicting_output',
+                reason:
+                    'Conflicting staged write to section "$secId" by action "${binding.id}".',
+                repair:
+                    'Ensure at most one action writes section "$secId" per transition.',
+              ),
+            );
+          }
+          final secSpec = kindSpec.sectionById(secId);
+          if (secSpec == null) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: secId,
+                rule: 'workflow.undeclared_output',
+                reason:
+                    'Section "$secId" does not exist on kind "${kindSpec.name}".',
+                repair: 'Target a declared section ID.',
+              ),
+            );
+          }
+          if (activeLocks != null && activeLocks.containsKey(secSpec.name)) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: secSpec.name,
+                rule: 'workflow.locked_section',
+                reason:
+                    'Action "${binding.id}" cannot edit locked section "${secSpec.name}" on "$id".',
+                repair: 'Revise or unlock the record before editing locked sections.',
+              ),
+            );
+          }
+          try {
+            validateSectionBody(secSpec, body, codec);
+          } on FormatException catch (error) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: secSpec.name,
+                rule: 'workflow.section_shape',
+                reason:
+                    'Action "${binding.id}" produced invalid content for "${secSpec.name}": ${error.message}',
+                repair: 'Return valid content matching the section shape.',
+              ),
+            );
+          }
+          stagedSectionIds[secId] = body;
+          stagedSectionNames[secSpec.name] = body;
+        }
+      }
+
+      final rawEvidence = rawResult['evidence'];
+      if (rawEvidence != null) {
+        if (rawEvidence is! Map) {
+          return fail(
+            Diagnostic(
+              location: id,
+              field: 'evidence',
+              rule: 'workflow.action_result',
+              reason: 'Action "${binding.name}" returned non-map "evidence".',
+              repair: 'Return a map of evidence field IDs to values.',
+            ),
+          );
+        }
+        for (final entry in rawEvidence.entries) {
+          final evId = entry.key;
+          final val = entry.value;
+          if (evId is! String) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: 'evidence',
+                rule: 'workflow.action_result',
+                reason:
+                    'Action "${binding.name}" returned non-string evidence key.',
+                repair: 'Return a map of string evidence field IDs to values.',
+              ),
+            );
+          }
+          final evSpec = workflow.evidenceFields[evId];
+          final isProtected =
+              protectedActionOutputFields.contains(evId) ||
+              (evSpec != null &&
+                  evSpec.kind != EvidenceKind.nonblankText &&
+                  evSpec.kind != EvidenceKind.structuredJson);
+          if (isProtected) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: evId,
+                rule: 'workflow.protected_output',
+                reason:
+                    'Action "${binding.id}" cannot write protected field "$evId".',
+                repair: 'Write only non-protected declared evidence fields.',
+              ),
+            );
+          }
+          if (!binding.outputs.evidence.contains(evId)) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: evId,
+                rule: 'workflow.undeclared_output',
+                reason:
+                    'Action "${binding.id}" ("${binding.name}") wrote undeclared evidence "$evId".',
+                repair: 'Declare "$evId" in outputs.evidence.',
+              ),
+            );
+          }
+          if (stagedEvidence.containsKey(evId)) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: evId,
+                rule: 'workflow.conflicting_output',
+                reason:
+                    'Conflicting staged write to evidence "$evId" by action "${binding.id}".',
+                repair:
+                    'Ensure at most one action writes evidence "$evId" per transition.',
+              ),
+            );
+          }
+          if (evSpec == null) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: evId,
+                rule: 'workflow.undeclared_output',
+                reason: 'Unknown evidence field "$evId".',
+                repair: 'Declare "$evId" in workflow evidenceFields.',
+              ),
+            );
+          }
+          if (evSpec.kind == EvidenceKind.nonblankText &&
+              (val is! String || val.trim().isEmpty)) {
+            return fail(
+              Diagnostic(
+                location: id,
+                field: evId,
+                rule: 'evidence.$evId',
+                reason:
+                    'Action "${binding.id}" produced invalid nonblankText value for "$evId".',
+                repair: 'Return a nonblank string for evidence "$evId".',
+              ),
+            );
+          }
+          stagedEvidence[evId] = val;
+        }
+      }
+    }
+  }
+
+  return (
+    sectionEdits: stagedSectionNames,
+    evidenceFields: stagedEvidence,
+    error: null,
   );
 }
 

@@ -1404,10 +1404,49 @@ class DandoriEngine {
         ...parsedCustomFields,
       };
 
+      final candidateSections = Map<String, String>.from(parsedBody.sections);
+      final Item initialCandidate = (
+        fields: fields,
+        title: parsedBody.title,
+        sections: candidateSections,
+      );
+
+      final initialStep = kindSpec.stepsByStatus[initialStatus];
+      final enterTriggers = [
+        for (final t in initialStep?.triggers ?? const <TriggerSpec>[])
+          if (t.on == TriggerPhase.enter) t,
+      ];
+      if (enterTriggers.isNotEmpty) {
+        final triggerResult = await executeTriggerActions(
+          workflow: workflow,
+          codec: codec,
+          registry: registry,
+          kindSpec: kindSpec,
+          item: initialCandidate,
+          id: id,
+          revision: null,
+          command: workflow.createAction,
+          actor: ActorPair(person, agent),
+          sourceStepId: null,
+          destinationStepId: initialStep?.id,
+          inputEvidence: const {},
+          preview: args.dryRun,
+          triggers: enterTriggers,
+        );
+        if (triggerResult.error != null) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [triggerResult.error!],
+          );
+        }
+        candidateSections.addAll(triggerResult.sectionEdits);
+      }
+
       final Item candidate = (
         fields: fields,
         title: parsedBody.title,
-        sections: parsedBody.sections,
+        sections: candidateSections,
       );
 
       final validation = _validateCandidateInGraph(
@@ -2863,6 +2902,83 @@ class DandoriEngine {
       selectedTargetStatus = selection.targetStatus;
     }
 
+    // Fire ordered triggers: source leave, transition, destination enter.
+    final resolvedTargetStatus =
+        selectedTargetStatus ??
+        (transition.restoreBeforeBlock
+            ? replay.statusBeforeLatestBlock!
+            : transition.to!);
+    final fromStep = kindSpec.stepsByStatus[status];
+    final toStep = kindSpec.stepsByStatus[resolvedTargetStatus];
+    final orderedTriggers = <TriggerSpec>[
+      for (final t in fromStep?.triggers ?? const <TriggerSpec>[])
+        if (t.on == TriggerPhase.leave) t,
+      for (final t in transition.triggers)
+        if (t.on == TriggerPhase.transition) t,
+      for (final t in toStep?.triggers ?? const <TriggerSpec>[])
+        if (t.on == TriggerPhase.enter) t,
+    ];
+    if (orderedTriggers.isNotEmpty) {
+      final inputEvidence = <String, Object?>{};
+      for (final fieldName in transition.requiredFields) {
+        final spec = workflow.evidenceFields[fieldName];
+        if (spec != null &&
+            spec.cliOption != null &&
+            cliOptions.containsKey(spec.cliOption!)) {
+          inputEvidence[fieldName] = cliOptions[spec.cliOption!]!;
+        }
+      }
+      final triggerResult = await executeTriggerActions(
+        workflow: workflow,
+        codec: codec,
+        registry: registry,
+        kindSpec: kindSpec,
+        item: stored.item,
+        id: id,
+        revision: stored.revision,
+        command: transition.action,
+        actor: actor,
+        sourceStepId: fromStep?.id,
+        destinationStepId: toStep?.id,
+        inputEvidence: inputEvidence,
+        preview: preview,
+        triggers: orderedTriggers,
+      );
+      if (triggerResult.error != null) {
+        return fail(1, [triggerResult.error!]);
+      }
+      for (final entry in triggerResult.sectionEdits.entries) {
+        if (sectionEdits.containsKey(entry.key)) {
+          return fail(1, [
+            Diagnostic(
+              location: id,
+              field: entry.key,
+              rule: 'workflow.conflicting_output',
+              reason:
+                  'Conflicting write to section "${entry.key}" on "${transition.action}".',
+              repair: 'Ensure at most one handler edits "${entry.key}".',
+            ),
+          ]);
+        }
+        sectionEdits[entry.key] = entry.value;
+      }
+      for (final entry in triggerResult.evidenceFields.entries) {
+        if (eventFields.containsKey(entry.key)) {
+          return fail(1, [
+            Diagnostic(
+              location: id,
+              field: entry.key,
+              rule: 'workflow.conflicting_output',
+              reason:
+                  'Conflicting write to evidence "${entry.key}" on "${transition.action}".',
+              repair: 'Ensure at most one handler produces "${entry.key}".',
+            ),
+          ]);
+        }
+        eventFields[entry.key] = entry.value;
+      }
+    }
+
     return (
       error: null,
       eventFields: eventFields,
@@ -2911,6 +3027,8 @@ class DandoriEngine {
         case EvidenceKind.nonblankText:
           if (spec.cliOption != null) {
             event[fieldName] = cliOptions[spec.cliOption!]!;
+          } else if (extraEventFields.containsKey(fieldName)) {
+            event[fieldName] = extraEventFields[fieldName];
           }
         case EvidenceKind.constantString:
           event[fieldName] = spec.constantValue!;
@@ -2949,11 +3067,13 @@ class DandoriEngine {
     final events = (newFields['history'] as List).cast<Fields>();
     events.add(event);
 
-    final kindSpec = graph.kindOf(id);
     final newSections = Map<String, String>.from(stored.item.sections);
+    final activeLocks = stored.item.fields['locks'] is Map
+        ? stored.item.fields['locks'] as Map
+        : null;
     for (final entry in sectionEdits.entries) {
       if (transition.writesSections.contains(entry.key) &&
-          !kindSpec.lockedSections.contains(entry.key) &&
+          !(activeLocks != null && activeLocks.containsKey(entry.key)) &&
           newSections.containsKey(entry.key)) {
         newSections[entry.key] = entry.value;
       }
