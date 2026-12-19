@@ -76,6 +76,8 @@ const Set<String> _workflowTopLevelKeys = {
   'triageTriggers',
   'designProfiles',
   'ratingScales',
+  'reviewers',
+  'raiseRules',
   'kinds',
   'steps',
   'gates',
@@ -122,6 +124,10 @@ const Set<String> _stepKeys = {
   'terminal',
   'role',
   'skill',
+  'selection',
+  'choices',
+  'roundLimit',
+  'release',
   'triggers',
 };
 
@@ -188,7 +194,20 @@ const Set<String> _evidenceFieldKeys = {
   'cliOption',
   'placeholder',
 };
-const Set<String> _readCommandKeys = {'id', 'command', 'step'};
+const Set<String> _readCommandKeys = {'id', 'command', 'step', 'options'};
+const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
+const Set<String> _reviewerAttachmentKeys = {'id', 'step', 'when', 'rank'};
+const Set<String> _stepChoiceKeys = {'id'};
+const Set<String> _raiseRuleKeys = {
+  'id',
+  'kind',
+  'level',
+  'threshold',
+  'segments',
+  'paths',
+  'literal',
+  'trigger',
+};
 const Set<String> _importKeys = {'steps', 'actor', 'requiredFields'};
 const Set<String> _editRuleKeys = {
   'id',
@@ -1055,6 +1074,7 @@ class _WorkflowCompiler {
 
     // Parse readCommands.
     final readCommands = <String, String>{};
+    final readCommandOptions = <String, List<String>>{};
     final seenReadCmdIds = <String>{};
     final readCommandsNode = _optList(root, 'readCommands');
     if (readCommandsNode != null) {
@@ -1071,6 +1091,12 @@ class _WorkflowCompiler {
           _fail(map, 'Duplicate readCommand "$command".');
         }
         readCommands[command] = step;
+        final optsNode = _optList(map, 'options');
+        if (optsNode != null) {
+          readCommandOptions[command] = List<String>.unmodifiable(
+            _stringList(optsNode, 'readCommand "$id" options', unique: true),
+          );
+        }
       }
     }
 
@@ -1954,6 +1980,39 @@ class _WorkflowCompiler {
           'Step "$id" references unknown skill "$skillId".',
         );
       }
+      final selection = _optString(smap, 'selection');
+      if (selection != null &&
+          selection != 'default' &&
+          selection != 'explicit' &&
+          selection != 'auto') {
+        _fail(
+          smap['selection']!,
+          'Step "$id" selection "$selection" must be "default", "explicit", or "auto".',
+        );
+      }
+      final choices = <String>[];
+      final seenChoices = <String>{};
+      final choicesNode = _optList(smap, 'choices');
+      if (choicesNode != null) {
+        for (final cItem in choicesNode.items) {
+          final cmap = _asMap(cItem, 'step "$id" choice');
+          _checkClosedKeys(cmap, _stepChoiceKeys, 'step "$id" choice');
+          final cid = _reqId(cmap, 'id', 'step "$id" choice');
+          if (!seenChoices.add(cid)) {
+            _fail(cmap, 'Duplicate choice "$cid" on step "$id".');
+          }
+          choices.add(cid);
+        }
+      }
+      final roundLimitNode = smap['roundLimit'];
+      final roundLimit = _optInt(smap, 'roundLimit');
+      if (roundLimit != null && roundLimit <= 0) {
+        _fail(
+          roundLimitNode!,
+          'Step "$id" roundLimit must be a positive integer.',
+        );
+      }
+      final release = _optString(smap, 'release');
       final parsedTriggers = _parseTriggers(
         smap,
         allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
@@ -1966,6 +2025,10 @@ class _WorkflowCompiler {
         terminal: terminal,
         role: role,
         skill: skillId,
+        selection: selection,
+        choices: List<String>.unmodifiable(choices),
+        roundLimit: roundLimit,
+        release: release,
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
@@ -1977,6 +2040,282 @@ class _WorkflowCompiler {
       );
       stepsById[id] = ps;
       stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
+    }
+
+    // Validate step release references and parse reviewers + raiseRules.
+    for (final ps in stepsById.values) {
+      final releaseId = ps.spec.release;
+      if (releaseId != null) {
+        final target = stepsById[releaseId];
+        if (target == null || target.spec.formatRef != ps.spec.formatRef) {
+          _fail(
+            ps.node['release']!,
+            'Step "${ps.spec.id}" release "$releaseId" must reference a step in format "${ps.spec.formatRef}".',
+          );
+        }
+      }
+    }
+
+    final validLevelRanks = {for (final l in levels) l.rank};
+    final reviewers = <ReviewerSpec>[];
+    final reviewersById = <String, ReviewerSpec>{};
+    final attachmentsByStep =
+        <
+          String,
+          List<({String reviewerId, ReviewerAttachmentSpec attachment})>
+        >{};
+    final reviewersNode = _optList(root, 'reviewers');
+    if (reviewersNode != null) {
+      for (final item in reviewersNode.items) {
+        final rmap = _asMap(item, 'reviewer');
+        _checkClosedKeys(rmap, _reviewerKeys, 'reviewer');
+        final id = _reqId(rmap, 'id', 'reviewer');
+        if (reviewersById.containsKey(id)) {
+          _fail(rmap, 'Duplicate reviewer ID "$id".');
+        }
+        final skillNode = rmap['skill'];
+        final skillId = _reqString(rmap, 'skill');
+        if (!skillsById.containsKey(skillId)) {
+          _fail(
+            skillNode!,
+            'Reviewer "$id" references unknown skill "$skillId".',
+          );
+        }
+        final attListNode = _reqList(rmap, 'attachments');
+        if (attListNode.items.isEmpty) {
+          _fail(
+            attListNode,
+            'Reviewer "$id" must declare at least one attachment.',
+          );
+        }
+        final attachments = <ReviewerAttachmentSpec>[];
+        final seenAttIds = <String>{};
+        final seenAttSteps = <String>{};
+        for (final aItem in attListNode.items) {
+          final amap = _asMap(aItem, 'reviewer "$id" attachment');
+          _checkClosedKeys(
+            amap,
+            _reviewerAttachmentKeys,
+            'reviewer "$id" attachment',
+          );
+          final aid = _reqId(amap, 'id', 'reviewer "$id" attachment');
+          if (!seenAttIds.add(aid)) {
+            _fail(amap, 'Duplicate attachment ID "$aid" on reviewer "$id".');
+          }
+          final stepNode = amap['step'];
+          final stepId = _reqString(amap, 'step');
+          if (!stepsById.containsKey(stepId)) {
+            _fail(
+              stepNode!,
+              'Reviewer "$id" attachment "$aid" references unknown step "$stepId".',
+            );
+          }
+          if (!seenAttSteps.add(stepId)) {
+            _fail(
+              stepNode!,
+              'Reviewer "$id" cannot attach to step "$stepId" more than once.',
+            );
+          }
+          final whenNode = amap['when'];
+          final when = _reqString(amap, 'when');
+          if (when != 'always' && when != 'minimum') {
+            _fail(
+              whenNode!,
+              'Reviewer "$id" attachment "$aid" when "$when" must be "always" or "minimum".',
+            );
+          }
+          final rankNode = amap['rank'];
+          final rank = _optInt(amap, 'rank');
+          if (when == 'minimum') {
+            if (rank == null) {
+              _fail(
+                amap,
+                'Reviewer "$id" attachment "$aid" with when "minimum" requires a rank.',
+              );
+            }
+            if (!validLevelRanks.contains(rank)) {
+              _fail(
+                rankNode!,
+                'Reviewer "$id" attachment "$aid" rank $rank does not match any declared level rank.',
+              );
+            }
+          } else if (rank != null) {
+            _fail(
+              rankNode!,
+              'Reviewer "$id" attachment "$aid" with when "$when" cannot declare a rank.',
+            );
+          }
+          final att = ReviewerAttachmentSpec(
+            id: aid,
+            step: stepId,
+            when: when,
+            rank: rank,
+          );
+          attachments.add(att);
+          attachmentsByStep.putIfAbsent(stepId, () => []).add((
+            reviewerId: id,
+            attachment: att,
+          ));
+        }
+        final spec = ReviewerSpec(
+          id: id,
+          skill: skillId,
+          attachments: List<ReviewerAttachmentSpec>.unmodifiable(attachments),
+        );
+        reviewers.add(spec);
+        reviewersById[id] = spec;
+      }
+    }
+
+    for (final ps in stepsById.values) {
+      final attached = attachmentsByStep[ps.spec.id] ?? const [];
+      final hasReviewPolicy =
+          ps.spec.selection != null ||
+          ps.spec.choices.isNotEmpty ||
+          ps.spec.roundLimit != null ||
+          ps.spec.release != null ||
+          attached.isNotEmpty;
+      if (hasReviewPolicy) {
+        final hasAlways = attached.any((e) => e.attachment.when == 'always');
+        if (!hasAlways) {
+          _fail(
+            ps.node,
+            'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
+          );
+        }
+      }
+      final attachedIds = {for (final e in attached) e.reviewerId};
+      for (final cid in ps.spec.choices) {
+        if (!reviewersById.containsKey(cid)) {
+          _fail(
+            ps.node['choices']!,
+            'Step "${ps.spec.id}" choice "$cid" references unknown reviewer.',
+          );
+        }
+        if (!attachedIds.contains(cid)) {
+          _fail(
+            ps.node['choices']!,
+            'Step "${ps.spec.id}" choice "$cid" is not attached to step "${ps.spec.id}".',
+          );
+        }
+      }
+    }
+
+    final raiseRules = <RaiseRuleSpec>[];
+    final seenRaiseRuleIds = <String>{};
+    final raiseRulesNode = _optList(root, 'raiseRules');
+    if (raiseRulesNode != null) {
+      for (final item in raiseRulesNode.items) {
+        final rmap = _asMap(item, 'raiseRule');
+        _checkClosedKeys(rmap, _raiseRuleKeys, 'raiseRule');
+        final id = _reqId(rmap, 'id', 'raiseRule');
+        if (!seenRaiseRuleIds.add(id)) {
+          _fail(rmap, 'Duplicate raiseRule ID "$id".');
+        }
+        final kindNode = rmap['kind'];
+        final kind = _reqString(rmap, 'kind');
+        if (kind != 'changedLines' &&
+            kind != 'pathSegment' &&
+            kind != 'exactPath' &&
+            kind != 'addedText' &&
+            kind != 'pluginBinding') {
+          _fail(kindNode!, 'raiseRule "$id" has unsupported kind "$kind".');
+        }
+        final levelNode = rmap['level'];
+        final level = _reqString(rmap, 'level');
+        if (!levelsById.containsKey(level)) {
+          _fail(
+            levelNode!,
+            'raiseRule "$id" references unknown level "$level".',
+          );
+        }
+        final thresholdNode = rmap['threshold'];
+        final threshold = _optInt(rmap, 'threshold');
+        if (kind == 'changedLines') {
+          if (threshold == null || threshold <= 0) {
+            _fail(
+              thresholdNode ?? rmap,
+              'raiseRule "$id" of kind "changedLines" requires a positive integer threshold.',
+            );
+          }
+        } else if (threshold != null) {
+          _fail(
+            thresholdNode!,
+            'raiseRule "$id" of kind "$kind" cannot declare threshold.',
+          );
+        }
+        final segmentsNode = _optList(rmap, 'segments');
+        var segments = const <String>[];
+        if (kind == 'pathSegment') {
+          if (segmentsNode == null || segmentsNode.items.isEmpty) {
+            _fail(
+              segmentsNode ?? rmap,
+              'raiseRule "$id" of kind "pathSegment" requires a non-empty segments list.',
+            );
+          }
+          segments = List<String>.unmodifiable(
+            _stringList(segmentsNode, 'raiseRule "$id" segments', unique: true),
+          );
+        } else if (segmentsNode != null) {
+          _fail(
+            segmentsNode,
+            'raiseRule "$id" of kind "$kind" cannot declare segments.',
+          );
+        }
+        final pathsNode = _optList(rmap, 'paths');
+        var paths = const <String>[];
+        if (kind == 'exactPath') {
+          if (pathsNode == null || pathsNode.items.isEmpty) {
+            _fail(
+              pathsNode ?? rmap,
+              'raiseRule "$id" of kind "exactPath" requires a non-empty paths list.',
+            );
+          }
+          paths = List<String>.unmodifiable(
+            _stringList(pathsNode, 'raiseRule "$id" paths', unique: true),
+          );
+        } else if (pathsNode != null) {
+          _fail(
+            pathsNode,
+            'raiseRule "$id" of kind "$kind" cannot declare paths.',
+          );
+        }
+        final literalNode = rmap['literal'];
+        final literal = _optString(rmap, 'literal');
+        if (kind == 'addedText') {
+          if (literal == null) {
+            _fail(
+              rmap,
+              'raiseRule "$id" of kind "addedText" requires a literal.',
+            );
+          }
+        } else if (literal != null) {
+          _fail(
+            literalNode!,
+            'raiseRule "$id" of kind "$kind" cannot declare literal.',
+          );
+        }
+        final triggerNode = rmap['trigger'];
+        final trigger = _optString(rmap, 'trigger');
+        if (trigger != null && !seenTriageTriggers.contains(trigger)) {
+          _fail(
+            triggerNode!,
+            'raiseRule "$id" references unknown triageTrigger "$trigger".',
+          );
+        }
+        raiseRules.add(
+          RaiseRuleSpec(
+            id: id,
+            kind: kind,
+            threshold: threshold,
+            segments: segments,
+            paths: paths,
+            literal: literal,
+            trigger: trigger,
+            level: level,
+          ),
+        );
+      }
     }
 
     // Validate format step references (initial, bootstrapInitials, canHaveChildrenIn, import, editRules, readSteps).
@@ -2900,6 +3239,9 @@ class _WorkflowCompiler {
       ),
       kinds: Map<String, KindSpec>.unmodifiable(kindsMap),
       readCommands: Map<String, String>.unmodifiable(readCommands),
+      readCommandOptions: Map<String, List<String>>.unmodifiable(
+        readCommandOptions,
+      ),
       gates: Map<String, GateSpec>.unmodifiable(gates),
       loops: Map<String, LoopSpec>.unmodifiable(loops),
       steps: Map<String, StepSpec>.unmodifiable({
@@ -2911,6 +3253,8 @@ class _WorkflowCompiler {
       triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
       designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
+      reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
+      raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
       fromYaml: true,
     );
 

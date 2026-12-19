@@ -256,6 +256,61 @@ class SkillSpec {
   );
 }
 
+class ReviewerAttachmentSpec {
+  const ReviewerAttachmentSpec({
+    required this.id,
+    required this.step,
+    required this.when,
+    this.rank,
+  });
+
+  final String id;
+  final String step;
+  final String when; // 'always' or 'minimum'
+  final int? rank;
+}
+
+class ReviewerSpec {
+  const ReviewerSpec({
+    required this.id,
+    required this.skill,
+    required this.attachments,
+  });
+
+  final String id;
+  final String skill;
+  final List<ReviewerAttachmentSpec> attachments;
+
+  ReviewerAttachmentSpec? attachmentForStep(String stepId) {
+    for (final a in attachments) {
+      if (a.step == stepId) return a;
+    }
+    return null;
+  }
+}
+
+class RaiseRuleSpec {
+  const RaiseRuleSpec({
+    required this.id,
+    required this.kind,
+    this.threshold,
+    this.segments = const [],
+    this.paths = const [],
+    this.literal,
+    this.trigger,
+    required this.level,
+  });
+
+  final String id;
+  final String kind;
+  final int? threshold;
+  final List<String> segments;
+  final List<String> paths;
+  final String? literal;
+  final String? trigger;
+  final String level;
+}
+
 class StepSpec {
   const StepSpec({
     required this.id,
@@ -264,6 +319,10 @@ class StepSpec {
     this.terminal = false,
     this.role,
     this.skill,
+    this.selection,
+    this.choices = const [],
+    this.roundLimit,
+    this.release,
     this.triggers = const [],
   });
 
@@ -273,6 +332,10 @@ class StepSpec {
   final bool terminal;
   final StepRole? role;
   final String? skill;
+  final String? selection;
+  final List<String> choices;
+  final int? roundLimit;
+  final String? release;
   final List<TriggerSpec> triggers;
 }
 
@@ -548,11 +611,14 @@ class Workflow {
     required this.evidenceFields,
     required this.kinds,
     this.readCommands = const {},
+    this.readCommandOptions = const {},
     this.gates = const {},
     this.loops = const {},
     this.steps = const {},
     this.providers = const [],
     this.skills = const [],
+    this.reviewers = const [],
+    this.raiseRules = const [],
     this.levels = const [],
     this.triageTriggers = const [],
     this.designProfiles = const [],
@@ -578,16 +644,31 @@ class Workflow {
   final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;
   final Map<String, String> readCommands;
+  final Map<String, List<String>> readCommandOptions;
   final Map<String, GateSpec> gates;
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
   final List<String> providers;
   final List<SkillSpec> skills;
+  final List<ReviewerSpec> reviewers;
+  final List<RaiseRuleSpec> raiseRules;
   final List<LevelSpec> levels;
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
   final List<RatingScaleSpec> ratingScales;
   final bool fromYaml;
+
+  ReviewerSpec? reviewerById(String id) {
+    for (final r in reviewers) {
+      if (r.id == id) return r;
+    }
+    return null;
+  }
+
+  List<ReviewerSpec> reviewersForStep(String stepId) => [
+    for (final r in reviewers)
+      if (r.attachmentForStep(stepId) != null) r,
+  ];
 
   SkillSpec? skillById(String id) {
     for (final s in skills) {
@@ -714,11 +795,14 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       evidenceFields: workflow.evidenceFields,
       kinds: workflow.kinds,
       readCommands: Map<String, String>.unmodifiable(commands),
+      readCommandOptions: workflow.readCommandOptions,
       gates: workflow.gates,
       loops: workflow.loops,
       steps: workflow.steps,
       providers: workflow.providers,
       skills: workflow.skills,
+      reviewers: workflow.reviewers,
+      raiseRules: workflow.raiseRules,
       levels: workflow.levels,
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,

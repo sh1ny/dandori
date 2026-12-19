@@ -770,11 +770,30 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       nonNegatable: true,
       augmentPrompt: augmentAcceptWithReviewAdvice,
     ),
+    'codeReviewRoundPassed': RegisteredCheck(snapshot: (_) => null),
+    'codeReviewRoundFailed': RegisteredCheck(snapshot: (_) => null),
+    'codeReviewReleaseHandoff': RegisteredCheck(snapshot: (_) => null),
+    'codeReviewReleaseDecision': RegisteredCheck(snapshot: (_) => null),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(
       run: runReviewPacketReadStep,
       description: 'Generate the review packet for a submitted item.',
+    ),
+    'codeReviewPacket': RegisteredReadStep(
+      run: (ctx) => (
+        data: null,
+        plain: null,
+        diagnostics: [
+          Diagnostic(
+            location: ctx.id,
+            rule: 'code_review.unimplemented',
+            reason: 'codeReviewPacket is not yet implemented.',
+            repair: 'Wait for code review packet generation to be wired.',
+          ),
+        ],
+      ),
+      description: 'Generate the code review packet for a submitted item.',
     ),
   },
 );
