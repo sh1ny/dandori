@@ -325,6 +325,21 @@ bool isTaskReady(GraphSnapshot graph, String id) {
   return true;
 }
 
+Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final step = kindSpec.stepsByStatus[status];
+  final skillId = step?.skill;
+  if (skillId == null) return null;
+  final skill = graph.workflow.skillById(skillId);
+  if (skill == null) return null;
+  return {
+    'id': skill.id,
+    'version': skill.version,
+    'hint': 'Run "dandori setup --agent <claude|codex|omp|agy>" to install workflow skills.',
+  };
+}
+
 Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final item = stored.item;
@@ -389,11 +404,13 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
 
   final guidance = computeNextGuidanceDetails(graph, id);
   final triage = evaluateItemTriage(item, graph.codec);
+  final skill = buildStepSkillPayload(graph, id);
 
   return {
     'id': id,
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
+    if (skill != null) 'skill': skill,
     if (triage != null) ...{
       'tier': triage.tier,
       'risk': triage.effectiveLevel.id,
@@ -625,6 +642,12 @@ String renderItemPlain(
   if (payload['risk'] != null) {
     buffer.writeln('Risk: ${payload['risk']}');
   }
+  final skill = payload['skill'] as Map<String, Object?>?;
+  if (skill != null) {
+    buffer.writeln(
+      'Skill: ${skill['id']}@${skill['version']} (${skill['hint']})',
+    );
+  }
   final customFields = payload['fields'] as Map<String, Object?>?;
   if (customFields != null && customFields.isNotEmpty) {
     for (final entry in customFields.entries) {
@@ -824,6 +847,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     }
   }
 
+  final parentSkill = buildStepSkillPayload(graph, id);
   return (
     data: {
       'id': id,
@@ -834,6 +858,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       'role': actorRoleLabel(completion.actor),
       'command': command,
       'prerequisite': prerequisite,
+      if (parentSkill != null) 'skill': parentSkill,
     },
     actorRole: completion.actor,
   );
@@ -902,6 +927,12 @@ String renderParentGuidancePlain(
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
+  final parentSkill = parent['skill'] as Map<String, Object?>?;
+  if (parentSkill != null) {
+    buffer.writeln(
+      '$indent  Skill: ${parentSkill['id']}@${parentSkill['version']} (${parentSkill['hint']})',
+    );
+  }
   if (prereq != null) {
     buffer.writeln('$indent  Prerequisite: $prereq');
     buffer.writeln('$indent  Command (unavailable until cleared): $command');
