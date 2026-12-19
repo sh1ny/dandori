@@ -30,6 +30,11 @@ const Set<String> _knownIdListFields = {
   'providers',
   'evidenceFields',
   'readCommands',
+  'levels',
+  'triageTriggers',
+  'designProfiles',
+  'ratingScales',
+  'values',
 };
 
 final RegExp _keySegmentPattern = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');

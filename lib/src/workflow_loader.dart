@@ -70,6 +70,10 @@ const Set<String> _workflowTopLevelKeys = {
   'readCommands',
   'evidenceFields',
   'providers',
+  'levels',
+  'triageTriggers',
+  'designProfiles',
+  'ratingScales',
   'kinds',
   'steps',
   'gates',
@@ -100,6 +104,8 @@ const Set<String> _formatKeys = {
   'allowsDesignRefs',
   'descriptionSection',
   'lockedSections',
+  'designProfile',
+  'ratingField',
   'fields',
   'sections',
   'import',
@@ -153,7 +159,17 @@ const Set<String> _providerKeys = {'id'};
 const Set<String> _triggerKeys = {'id', 'on', 'actions'};
 const Set<String> _actionBindingKeys = {'id', 'name', 'params', 'outputs'};
 const Set<String> _outputsKeys = {'sections', 'evidence'};
-const Set<String> _customFieldKeys = {'id', 'type', 'required'};
+const Set<String> _customFieldKeys = {'id', 'type', 'required', 'ratingScale'};
+const Set<String> _levelKeys = {'id', 'rank'};
+const Set<String> _triageTriggerKeys = {'id', 'minimum'};
+const Set<String> _designProfileKeys = {
+  'id',
+  'triageBlock',
+  'lightBlocks',
+  'fullBlocks',
+};
+const Set<String> _ratingScaleKeys = {'id', 'values'};
+const Set<String> _ratingOptionKeys = {'id', 'level'};
 const Set<String> _sectionKeys = {'id', 'name', 'shape', 'requiredLabels'};
 const Set<String> _evidenceFieldKeys = {
   'id',
@@ -407,6 +423,8 @@ class _ParsedFormat {
     required this.allowsDesignRefs,
     required this.descriptionSectionId,
     required this.lockedSectionIds,
+    required this.designProfileId,
+    required this.ratingFieldId,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -429,6 +447,8 @@ class _ParsedFormat {
   final bool allowsDesignRefs;
   final String? descriptionSectionId;
   final List<String> lockedSectionIds;
+  final String? designProfileId;
+  final String? ratingFieldId;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -736,6 +756,8 @@ class _WorkflowCompiler {
       'bulletList' => SectionShape.bulletList,
       'openQuestions' => SectionShape.openQuestions,
       'labeledFields' => SectionShape.labeledFields,
+      'triageChecklist' => SectionShape.triageChecklist,
+      'designDetail' => SectionShape.designDetail,
       _ => _fail(node!, 'Unknown section shape "$raw".'),
     };
   }
@@ -1056,6 +1078,198 @@ class _WorkflowCompiler {
       }
     }
 
+    // Parse optional levels.
+    final levels = <LevelSpec>[];
+    final levelsById = <String, LevelSpec>{};
+    final levelsNode = _optList(root, 'levels');
+    if (levelsNode != null) {
+      var prevRank = 0;
+      for (final item in levelsNode.items) {
+        final map = _asMap(item, 'level');
+        _checkClosedKeys(map, _levelKeys, 'level');
+        final id = _reqId(map, 'id', 'level');
+        if (levelsById.containsKey(id)) {
+          _fail(map, 'Duplicate level ID "$id".');
+        }
+        final rankNode = map['rank'];
+        final rank = _reqInt(map, 'rank');
+        if (rank <= 0) {
+          _fail(rankNode!, 'Level "$id" rank must be a positive integer.');
+        }
+        if (rank <= prevRank) {
+          _fail(
+            rankNode!,
+            'Level "$id" rank $rank must be strictly greater than previous rank $prevRank.',
+          );
+        }
+        prevRank = rank;
+        final spec = LevelSpec(id: id, rank: rank);
+        levels.add(spec);
+        levelsById[id] = spec;
+      }
+    }
+
+    // Parse optional triageTriggers.
+    final triageTriggers = <TriageTriggerSpec>[];
+    final seenTriageTriggers = <String>{};
+    final triageTriggersNode = _optList(root, 'triageTriggers');
+    if (triageTriggersNode != null) {
+      for (final item in triageTriggersNode.items) {
+        final map = _asMap(item, 'triageTrigger');
+        _checkClosedKeys(map, _triageTriggerKeys, 'triageTrigger');
+        final id = _reqId(map, 'id', 'triageTrigger');
+        if (!seenTriageTriggers.add(id)) {
+          _fail(map, 'Duplicate triageTrigger ID "$id".');
+        }
+        final minNode = map['minimum'];
+        final minimum = _reqString(map, 'minimum');
+        if (!levelsById.containsKey(minimum)) {
+          _fail(
+            minNode!,
+            'triageTrigger "$id" references unknown level "$minimum".',
+          );
+        }
+        triageTriggers.add(TriageTriggerSpec(id: id, minimumLevel: minimum));
+      }
+    }
+
+    // Parse optional designProfiles.
+    final designProfiles = <DesignProfileSpec>[];
+    final designProfilesById = <String, DesignProfileSpec>{};
+    final designProfilesNode = _optList(root, 'designProfiles');
+    if (designProfilesNode != null) {
+      for (final item in designProfilesNode.items) {
+        final map = _asMap(item, 'designProfile');
+        _checkClosedKeys(map, _designProfileKeys, 'designProfile');
+        final id = _reqId(map, 'id', 'designProfile');
+        if (designProfilesById.containsKey(id)) {
+          _fail(map, 'Duplicate designProfile ID "$id".');
+        }
+        final triageBlockNode = map['triageBlock'];
+        final triageBlock = _reqString(map, 'triageBlock');
+        if (!designKeyPattern.hasMatch(triageBlock)) {
+          _fail(
+            triageBlockNode!,
+            'designProfile "$id" triageBlock "$triageBlock" is not a valid design block key.',
+          );
+        }
+        final lightNode = _reqList(map, 'lightBlocks');
+        final lightBlocks = _stringList(
+          lightNode,
+          'designProfile "$id" lightBlocks',
+          unique: true,
+        );
+        if (lightBlocks.isEmpty) {
+          _fail(
+            lightNode,
+            'designProfile "$id" lightBlocks must not be empty.',
+          );
+        }
+        for (final key in lightBlocks) {
+          if (!designKeyPattern.hasMatch(key)) {
+            _fail(
+              lightNode,
+              'designProfile "$id" lightBlocks entry "$key" is not a valid design block key.',
+            );
+          }
+          if (key == triageBlock) {
+            _fail(
+              lightNode,
+              'designProfile "$id" lightBlocks must not repeat triageBlock "$triageBlock".',
+            );
+          }
+        }
+        final fullNode = _reqList(map, 'fullBlocks');
+        final fullBlocks = _stringList(
+          fullNode,
+          'designProfile "$id" fullBlocks',
+          unique: true,
+        );
+        if (fullBlocks.isEmpty) {
+          _fail(fullNode, 'designProfile "$id" fullBlocks must not be empty.');
+        }
+        for (final key in fullBlocks) {
+          if (!designKeyPattern.hasMatch(key)) {
+            _fail(
+              fullNode,
+              'designProfile "$id" fullBlocks entry "$key" is not a valid design block key.',
+            );
+          }
+          if (key == triageBlock) {
+            _fail(
+              fullNode,
+              'designProfile "$id" fullBlocks must not repeat triageBlock "$triageBlock".',
+            );
+          }
+        }
+        final fullSet = fullBlocks.toSet();
+        for (final key in lightBlocks) {
+          if (!fullSet.contains(key)) {
+            _fail(
+              fullNode,
+              'designProfile "$id" fullBlocks must include lightBlock "$key".',
+            );
+          }
+        }
+        final spec = DesignProfileSpec(
+          id: id,
+          triageBlock: triageBlock,
+          lightBlocks: List<String>.unmodifiable(lightBlocks),
+          fullBlocks: List<String>.unmodifiable(fullBlocks),
+        );
+        designProfiles.add(spec);
+        designProfilesById[id] = spec;
+      }
+    }
+
+    // Parse optional ratingScales.
+    final ratingScales = <RatingScaleSpec>[];
+    final ratingScalesById = <String, RatingScaleSpec>{};
+    final ratingScalesNode = _optList(root, 'ratingScales');
+    if (ratingScalesNode != null) {
+      for (final item in ratingScalesNode.items) {
+        final map = _asMap(item, 'ratingScale');
+        _checkClosedKeys(map, _ratingScaleKeys, 'ratingScale');
+        final id = _reqId(map, 'id', 'ratingScale');
+        if (ratingScalesById.containsKey(id)) {
+          _fail(map, 'Duplicate ratingScale ID "$id".');
+        }
+        final valuesNode = _reqList(map, 'values');
+        if (valuesNode.items.isEmpty) {
+          _fail(valuesNode, 'ratingScale "$id" values must not be empty.');
+        }
+        final options = <RatingOptionSpec>[];
+        final seenOptions = <String>{};
+        for (final optItem in valuesNode.items) {
+          final optMap = _asMap(optItem, 'ratingScale "$id" option');
+          _checkClosedKeys(
+            optMap,
+            _ratingOptionKeys,
+            'ratingScale "$id" option',
+          );
+          final optId = _reqId(optMap, 'id', 'ratingScale "$id" option');
+          if (!seenOptions.add(optId)) {
+            _fail(optMap, 'Duplicate option "$optId" in ratingScale "$id".');
+          }
+          final levelNode = optMap['level'];
+          final levelId = _reqString(optMap, 'level');
+          if (!levelsById.containsKey(levelId)) {
+            _fail(
+              levelNode!,
+              'ratingScale "$id" option "$optId" references unknown level "$levelId".',
+            );
+          }
+          options.add(RatingOptionSpec(id: optId, level: levelId));
+        }
+        final spec = RatingScaleSpec(
+          id: id,
+          values: List<RatingOptionSpec>.unmodifiable(options),
+        );
+        ratingScales.add(spec);
+        ratingScalesById[id] = spec;
+      }
+    }
+
     // Parse kinds & formats.
     final kindsNode = _reqList(root, 'kinds');
     if (kindsNode.items.isEmpty) {
@@ -1193,8 +1407,28 @@ class _WorkflowCompiler {
             }
             final cfType = _parseCustomFieldType(cfMap);
             final cfReq = _reqBool(cfMap, 'required');
+            final cfScale = _optString(cfMap, 'ratingScale');
+            if (cfScale != null) {
+              if (!ratingScalesById.containsKey(cfScale)) {
+                _fail(
+                  cfMap['ratingScale']!,
+                  'Custom field "$cfId" in format "$fid" references unknown ratingScale "$cfScale".',
+                );
+              }
+              if (cfType != CustomFieldType.string) {
+                _fail(
+                  cfMap['ratingScale']!,
+                  'Custom field "$cfId" in format "$fid" with ratingScale must have type "string".',
+                );
+              }
+            }
             customFields.add(
-              CustomFieldSpec(id: cfId, type: cfType, required: cfReq),
+              CustomFieldSpec(
+                id: cfId,
+                type: cfType,
+                required: cfReq,
+                ratingScale: cfScale,
+              ),
             );
           }
         }
@@ -1382,6 +1616,65 @@ class _WorkflowCompiler {
           }
         }
 
+        final designProfileId = _optString(fmap, 'designProfile');
+        if (designProfileId != null) {
+          if (!designProfilesById.containsKey(designProfileId)) {
+            _fail(
+              fmap['designProfile']!,
+              'Unknown designProfile "$designProfileId" in format "$fid".',
+            );
+          }
+          if (levels.isEmpty || triageTriggers.isEmpty) {
+            _fail(
+              fmap['designProfile']!,
+              'Format "$fid" declares designProfile "$designProfileId" without workflow levels and triageTriggers.',
+            );
+          }
+        }
+
+        final hasTriageChecklist = sections.any(
+          (s) => s.shape == SectionShape.triageChecklist,
+        );
+        final hasDesignDetail = sections.any(
+          (s) => s.shape == SectionShape.designDetail,
+        );
+        if (hasTriageChecklist && designProfileId == null) {
+          _fail(
+            fmap,
+            'Format "$fid" has a triageChecklist section without a designProfile.',
+          );
+        }
+        if (hasDesignDetail &&
+            (designProfileId == null || !hasTriageChecklist)) {
+          _fail(
+            fmap,
+            'Format "$fid" has a designDetail section without a designProfile and triageChecklist section.',
+          );
+        }
+
+        final ratingFieldId = _optString(fmap, 'ratingField');
+        if (ratingFieldId != null) {
+          CustomFieldSpec? matched;
+          for (final cf in customFields) {
+            if (cf.id == ratingFieldId) {
+              matched = cf;
+              break;
+            }
+          }
+          if (matched == null) {
+            _fail(
+              fmap['ratingField']!,
+              'Format "$fid" ratingField "$ratingFieldId" is not declared in fields.',
+            );
+          }
+          if (matched.ratingScale == null) {
+            _fail(
+              fmap['ratingField']!,
+              'Format "$fid" ratingField "$ratingFieldId" must declare a ratingScale.',
+            );
+          }
+        }
+
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -1397,6 +1690,8 @@ class _WorkflowCompiler {
           allowsDesignRefs: allowsDesignRefs,
           descriptionSectionId: descriptionSectionId,
           lockedSectionIds: lockedSectionIds,
+          designProfileId: designProfileId,
+          ratingFieldId: ratingFieldId,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -2327,6 +2622,8 @@ class _WorkflowCompiler {
           transitions: fTransitions,
           readStepStatuses: readStepStatuses,
           createFormat: pk.createFormat,
+          designProfile: pf.designProfileId,
+          ratingField: pf.ratingFieldId,
         );
       }
 
@@ -2371,6 +2668,8 @@ class _WorkflowCompiler {
         readStepStatuses: primary.readStepStatuses,
         versions: unmodifiableVersions,
         createFormat: pk.createFormat,
+        designProfile: primary.designProfile,
+        ratingField: primary.ratingField,
       );
     }
 
@@ -2401,6 +2700,10 @@ class _WorkflowCompiler {
         for (final entry in stepsById.entries) entry.key: entry.value.spec,
       }),
       providers: List<String>.unmodifiable(providers),
+      levels: List<LevelSpec>.unmodifiable(levels),
+      triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
+      designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
+      ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
       fromYaml: true,
     );
 

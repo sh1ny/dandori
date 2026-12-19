@@ -13,6 +13,8 @@ enum SectionShape {
   bulletList,
   openQuestions,
   labeledFields,
+  triageChecklist,
+  designDetail,
 }
 
 enum ActorRole {
@@ -59,11 +61,62 @@ class CustomFieldSpec {
     required this.id,
     required this.type,
     required this.required,
+    this.ratingScale,
   });
 
   final String id;
   final CustomFieldType type;
   final bool required;
+  final String? ratingScale;
+}
+
+class LevelSpec {
+  const LevelSpec({required this.id, required this.rank});
+
+  final String id;
+  final int rank;
+}
+
+class TriageTriggerSpec {
+  const TriageTriggerSpec({required this.id, required this.minimumLevel});
+
+  final String id;
+  final String minimumLevel;
+}
+
+class DesignProfileSpec {
+  const DesignProfileSpec({
+    required this.id,
+    required this.triageBlock,
+    required this.lightBlocks,
+    required this.fullBlocks,
+  });
+
+  final String id;
+  final String triageBlock;
+  final List<String> lightBlocks;
+  final List<String> fullBlocks;
+}
+
+class RatingOptionSpec {
+  const RatingOptionSpec({required this.id, required this.level});
+
+  final String id;
+  final String level;
+}
+
+class RatingScaleSpec {
+  const RatingScaleSpec({required this.id, required this.values});
+
+  final String id;
+  final List<RatingOptionSpec> values;
+
+  RatingOptionSpec? optionById(String id) {
+    for (final v in values) {
+      if (v.id == id) return v;
+    }
+    return null;
+  }
 }
 
 enum StepRole { active, blocked, done, dropped }
@@ -311,6 +364,8 @@ class KindSpec {
     this.readStepStatuses = const {},
     this.versions = const {},
     this.createFormat,
+    this.designProfile,
+    this.ratingField,
   });
 
   final String name;
@@ -347,6 +402,8 @@ class KindSpec {
   final Map<String, Set<String>> readStepStatuses;
   final Map<int, KindSpec> versions;
   final int? createFormat;
+  final String? designProfile;
+  final String? ratingField;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 
@@ -383,6 +440,20 @@ class KindSpec {
   SectionSpec? get openQuestionsSection {
     for (final s in sections) {
       if (s.shape == SectionShape.openQuestions) return s;
+    }
+    return null;
+  }
+
+  SectionSpec? get triageChecklistSection {
+    for (final s in sections) {
+      if (s.shape == SectionShape.triageChecklist) return s;
+    }
+    return null;
+  }
+
+  SectionSpec? get designDetailSection {
+    for (final s in sections) {
+      if (s.shape == SectionShape.designDetail) return s;
     }
     return null;
   }
@@ -425,6 +496,10 @@ class Workflow {
     this.loops = const {},
     this.steps = const {},
     this.providers = const [],
+    this.levels = const [],
+    this.triageTriggers = const [],
+    this.designProfiles = const [],
+    this.ratingScales = const [],
     this.fromYaml = false,
   });
 
@@ -450,7 +525,39 @@ class Workflow {
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
   final List<String> providers;
+  final List<LevelSpec> levels;
+  final List<TriageTriggerSpec> triageTriggers;
+  final List<DesignProfileSpec> designProfiles;
+  final List<RatingScaleSpec> ratingScales;
   final bool fromYaml;
+
+  LevelSpec? levelById(String id) {
+    for (final l in levels) {
+      if (l.id == id) return l;
+    }
+    return null;
+  }
+
+  LevelSpec? levelByRank(int rank) {
+    for (final l in levels) {
+      if (l.rank == rank) return l;
+    }
+    return null;
+  }
+
+  DesignProfileSpec? designProfileById(String id) {
+    for (final p in designProfiles) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  RatingScaleSpec? ratingScaleById(String id) {
+    for (final s in ratingScales) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
 
   Set<String> get allowedChannels => {cliChannel, bootstrapChannel};
 
@@ -553,5 +660,9 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       loops: workflow.loops,
       steps: workflow.steps,
       providers: workflow.providers,
+      levels: workflow.levels,
+      triageTriggers: workflow.triageTriggers,
+      designProfiles: workflow.designProfiles,
+      ratingScales: workflow.ratingScales,
       fromYaml: workflow.fromYaml,
     );
