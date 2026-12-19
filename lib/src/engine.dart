@@ -121,6 +121,11 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
       ? ''
       : ' ${createExtras.join(' ')}';
 
+  final replaceAllowsAgent = workflow.allKindSpecs.any(
+    (k) => k.editRules.any((r) => actorRoleAllowsAgent(r.actor)),
+  );
+  final replaceAgentFlag = replaceAllowsAgent ? ' [--agent <AGENT>]' : '';
+
   buffer
     ..writeln()
     ..writeln('Commands:')
@@ -141,7 +146,7 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
     )
     ..writeln(
       '  replace <ID>   Replace a section --section <SECTION> '
-      '--text-file <FILE> --person <PERSON> [--agent <AGENT>] --revision <REV>',
+      '--text-file <FILE> --person <PERSON>$replaceAgentFlag --revision <REV>',
     );
 
   final importableKinds = [
@@ -153,6 +158,10 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
       for (final kind in importableKinds)
         if (kind.importActor != null) actorRoleLabel(kind.importActor!),
     };
+    final importAllowsAgent = importableKinds.any(
+      (kind) =>
+          kind.importActor != null && actorRoleAllowsAgent(kind.importActor!),
+    );
     final importOptions = <String>[];
     final seenOpt = <String>{};
     for (final kind in importableKinds) {
@@ -167,13 +176,16 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
         }
       }
     }
-    final roleText = importRoles.isEmpty
-        ? ''
-        : ' (actor: ${importRoles.join(', ')})';
+    final roleParts = <String>[
+      if (importRoles.isNotEmpty) 'actor: ${importRoles.join(', ')}',
+      if (!importAllowsAgent) '--agent forbidden',
+    ];
+    final roleText = roleParts.isEmpty ? '' : ' (${roleParts.join(', ')})';
+    final agentFlag = importAllowsAgent ? ' [--agent <AGENT>]' : '';
     final optText = importOptions.isEmpty ? '' : ' ${importOptions.join(' ')}';
     buffer.writeln(
       '  ${workflow.importAction} <ID>  Import edited sections$roleText '
-      '--person <PERSON> [--agent <AGENT>]$optText',
+      '--person <PERSON>$agentFlag$optText',
     );
   }
 
@@ -214,6 +226,9 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
           : (first.to ?? '');
       final roles = <String>{for (final t in group) actorRoleLabel(t.actor)}
           .join(', ');
+      final allowsAgent = group.any((t) => actorRoleAllowsAgent(t.actor));
+      final agentNote = allowsAgent ? '' : ', --agent forbidden';
+      final agentFlag = allowsAgent ? ' [--agent <AGENT>]' : '';
       final optionFlags = <String>[];
       final seenOpt = <String>{};
       for (final t in group) {
@@ -231,7 +246,7 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
       final optText = optionFlags.isEmpty ? '' : ' ${optionFlags.join(' ')}';
       buffer.writeln(
         '  $actionName <ID>  ($kindName: $fromStatuses -> $target, '
-        'actor: $roles)  --person <PERSON> [--agent <AGENT>] --revision <REV>$optText',
+        'actor: $roles$agentNote)  --person <PERSON>$agentFlag --revision <REV>$optText',
       );
     }
   }
@@ -766,7 +781,11 @@ class DandoriEngine {
       if (args.json) {
         return _okJson(payload);
       }
-      return (code: 0, out: renderItemPlain(payload, graph), err: '');
+      return (
+        code: 0,
+        out: renderItemPlain(payload, graph, includeDesignBodies: false),
+        err: '',
+      );
     }
 
     final noReady = buildNoReadyPayload(

@@ -244,7 +244,8 @@ List<Map<String, Object?>> filterTreeItems(
   final rows = <Map<String, Object?>>[];
   for (final id in graph.orderedIds) {
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    final item = graph.byId[id]!.item;
+    final stored = graph.byId[id]!;
+    final item = stored.item;
     final itemKind = item.fields['kind'] as String?;
     final itemStatus = item.fields['status'] as String?;
     if (kind != null && itemKind != kind) continue;
@@ -266,6 +267,7 @@ List<Map<String, Object?>> filterTreeItems(
       'status': itemStatus,
       'title': item.title,
       'parent': item.fields['parent'],
+      'revision': stored.revision,
       if (itemErrors.isNotEmpty)
         'errors': [for (final d in itemErrors) d.toJson()],
     });
@@ -378,25 +380,31 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     'design': design,
   };
 
+  final guidance = computeNextGuidanceDetails(graph, id);
+
   return {
     'id': id,
     'revision': stored.revision,
     'text': text,
     'context': context,
-    'next': computeNextGuidance(graph, id),
+    'next': guidance.text,
+    if (guidance.command != null) 'command': guidance.command,
   };
 }
 
-/// Computes the suggested next command or unmet prerequisite purely from the
-/// workflow's transition table, actor roles, evidence field options, and check
-/// registry.
-String computeNextGuidance(GraphSnapshot graph, String id) {
+/// Computes the suggested next guidance text and runnable direct-person
+/// command purely from the workflow's transition table, actor roles, evidence
+/// field options, and check registry.
+({String text, String? command}) computeNextGuidanceDetails(
+  GraphSnapshot graph,
+  String id,
+) {
   final stored = graph.byId[id]!;
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
 
   if (kindSpec.isClosed(status)) {
-    return 'Item is $status; no further action.';
+    return (text: 'Item is $status; no further action.', command: null);
   }
 
   final candidates = [
@@ -404,12 +412,16 @@ String computeNextGuidance(GraphSnapshot graph, String id) {
       if (t.from.contains(status) && t.suggest) t,
   ];
   if (candidates.isEmpty) {
-    return 'No further transition from status "$status".';
+    return (
+      text: 'No further transition from status "$status".',
+      command: null,
+    );
   }
 
-  String? firstBlockedExplanation;
+  ({String text, String command})? firstBlocked;
 
   for (final transition in candidates) {
+    final person = suggestedPersonForRole(graph, id, transition.actor);
     final command = formatTransitionCommand(
       graph: graph,
       id: id,
@@ -436,18 +448,49 @@ String computeNextGuidance(GraphSnapshot graph, String id) {
       }
     }
 
+    final formatted = _formatTransitionGuidance(
+      role: transition.actor,
+      person: person,
+      command: command,
+      needsTerminal: needsTerminal,
+    );
     if (unmet == null) {
-      if (needsTerminal) {
-        final person = suggestedPersonForRole(graph, id, transition.actor);
-        return 'Person $person must confirm at a terminal: $command';
-      }
-      return command;
+      return (text: formatted, command: command);
     }
 
-    firstBlockedExplanation ??= '${unmet.reason} ($command)';
+    firstBlocked ??= (text: '${unmet.reason} ($formatted)', command: command);
   }
 
-  return firstBlockedExplanation!;
+  return (text: firstBlocked!.text, command: firstBlocked.command);
+}
+
+/// Computes the suggested next command or unmet prerequisite purely from the
+/// workflow's transition table, actor roles, evidence field options, and check
+/// registry.
+String computeNextGuidance(GraphSnapshot graph, String id) =>
+    computeNextGuidanceDetails(graph, id).text;
+
+String _formatTransitionGuidance({
+  required ActorRole role,
+  required String person,
+  required String command,
+  required bool needsTerminal,
+}) {
+  final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
+  return switch (role) {
+    ActorRole.owner =>
+      'Owner-only ($person; --agent is forbidden$terminalNote): $command',
+    ActorRole.directPerson =>
+      'Direct person only ($person; --agent is forbidden$terminalNote): $command',
+    ActorRole.assignee =>
+      needsTerminal
+          ? 'Assignee $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
+          : '$command (assignee: $person acting directly, or add [--agent AGENT] when acting for $person)',
+    ActorRole.author || ActorRole.reviewer || ActorRole.authorOrOwner =>
+      needsTerminal
+          ? '${actorRoleLabel(role)} $person must confirm at a terminal: $command (optional [--agent AGENT])'
+          : '$command (optional [--agent AGENT])',
+  };
 }
 
 String actorRoleLabel(ActorRole role) => switch (role) {
@@ -505,7 +548,11 @@ String formatTransitionCommand({
   return parts.join(' ');
 }
 
-String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
+String renderItemPlain(
+  Map<String, Object?> payload,
+  GraphSnapshot graph, {
+  bool includeDesignBodies = true,
+}) {
   final id = payload['id'] as String;
   final item = graph.byId[id]!.item;
   final context = payload['context'] as Map<String, Object?>;
@@ -566,13 +613,20 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
   final design = (context['design'] as List).cast<Map<String, Object?>>();
   if (design.isNotEmpty) {
     buffer.writeln();
-    buffer.writeln('Design blocks:');
-    for (final block in design) {
-      buffer.writeln();
-      buffer.writeln(block['address']);
-      buffer.writeln(block['heading']);
-      buffer.writeln();
-      buffer.writeln(block['body']);
+    if (includeDesignBodies) {
+      buffer.writeln('Design blocks:');
+      for (final block in design) {
+        buffer.writeln();
+        buffer.writeln(block['address']);
+        buffer.writeln(block['heading']);
+        buffer.writeln();
+        buffer.writeln(block['body']);
+      }
+    } else {
+      buffer.writeln('Design blocks (run "dandori show <ADDRESS>" to read):');
+      for (final block in design) {
+        buffer.writeln('- ${block['address']}');
+      }
     }
   }
 
