@@ -19,6 +19,7 @@ import 'workflow.dart';
 
 const String testLockStateKey = 'testLock';
 const String testLockManifestCheckName = 'testLockManifest';
+const String testLockGrantCheckName = 'testLockGrant';
 
 final RegExp _commitShaPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
 final RegExp _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
@@ -631,42 +632,38 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
     ));
   }
 
-  // Check per-file and aggregate byte limits before reading any blob bytes
-  // when the comparison source exposes object sizes.
-  if (comparison is SizedComparisonSource) {
-    final sized = comparison as SizedComparisonSource;
-    final sizeCache = <String, int>{};
-    var preflightTotal = 0;
-    for (final item in resolvedTreeEntries) {
-      final objectId = item.entry.object;
-      var byteSize = sizeCache[objectId];
-      if (byteSize == null) {
-        try {
-          byteSize = await sized.blobSize(objectId);
-        } catch (e) {
-          return fail(
-            'test_lock.blob_unreadable',
-            'Unable to inspect size of blob "$objectId" for "${item.path}": $e',
-            field: 'files',
-          );
-        }
-        sizeCache[objectId] = byteSize;
-      }
-      if (byteSize > policy.maxFileBytes) {
+  // Check per-file and aggregate byte limits before reading any blob bytes.
+  final sizeCache = <String, int>{};
+  var preflightTotal = 0;
+  for (final item in resolvedTreeEntries) {
+    final objectId = item.entry.object;
+    var byteSize = sizeCache[objectId];
+    if (byteSize == null) {
+      try {
+        byteSize = await comparison.blobSize(objectId);
+      } catch (e) {
         return fail(
-          'test_lock.file_too_large',
-          'File "${item.path}" is $byteSize bytes, exceeding the per-file limit of ${_formatByteLimit(policy.maxFileBytes)}.',
+          'test_lock.blob_unreadable',
+          'Unable to inspect size of blob "$objectId" for "${item.path}": $e',
           field: 'files',
         );
       }
-      preflightTotal += byteSize;
-      if (preflightTotal > policy.maxTotalBytes) {
-        return fail(
-          'test_lock.total_too_large',
-          'Manifest total size $preflightTotal bytes exceeds the aggregate limit of ${_formatByteLimit(policy.maxTotalBytes)}.',
-          field: 'files',
-        );
-      }
+      sizeCache[objectId] = byteSize;
+    }
+    if (byteSize > policy.maxFileBytes) {
+      return fail(
+        'test_lock.file_too_large',
+        'File "${item.path}" is $byteSize bytes, exceeding the per-file limit of ${_formatByteLimit(policy.maxFileBytes)}.',
+        field: 'files',
+      );
+    }
+    preflightTotal += byteSize;
+    if (preflightTotal > policy.maxTotalBytes) {
+      return fail(
+        'test_lock.total_too_large',
+        'Manifest total size $preflightTotal bytes exceeds the aggregate limit of ${_formatByteLimit(policy.maxTotalBytes)}.',
+        field: 'files',
+      );
     }
   }
 
@@ -1168,40 +1165,37 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
     ));
   }
 
-  if (comparison is SizedComparisonSource) {
-    final sized = comparison as SizedComparisonSource;
-    final sizeCache = <String, int>{};
-    var preflightTotal = 0;
-    for (final item in resolved) {
-      final oid = item.treeEntry.object;
-      var byteSize = sizeCache[oid];
-      if (byteSize == null) {
-        try {
-          byteSize = await sized.blobSize(oid);
-        } catch (e) {
-          return fail(
-            'test_lock.blob_unreadable',
-            'Unable to inspect size of blob "$oid" for locked file "${item.path}" in commit "$commit": $e',
-            'Ensure all blobs for "$commit" are available in Git.',
-          );
-        }
-        sizeCache[oid] = byteSize;
-      }
-      if (byteSize > maxFileBytes) {
+  final sizeCache = <String, int>{};
+  var preflightTotal = 0;
+  for (final item in resolved) {
+    final oid = item.treeEntry.object;
+    var byteSize = sizeCache[oid];
+    if (byteSize == null) {
+      try {
+        byteSize = await comparison.blobSize(oid);
+      } catch (e) {
         return fail(
-          'test_lock.file_too_large',
-          'Locked file "${item.path}" in commit "$commit" is $byteSize bytes, exceeding ${_formatByteLimit(maxFileBytes)}.',
-          'Restore "${item.path}" to the locked revision.',
+          'test_lock.blob_unreadable',
+          'Unable to inspect size of blob "$oid" for locked file "${item.path}" in commit "$commit": $e',
+          'Ensure all blobs for "$commit" are available in Git.',
         );
       }
-      preflightTotal += byteSize;
-      if (preflightTotal > maxTotalBytes) {
-        return fail(
-          'test_lock.total_too_large',
-          'Locked files total size $preflightTotal bytes in commit "$commit" exceeds ${_formatByteLimit(maxTotalBytes)}.',
-          'Restore the locked files to the expected revisions.',
-        );
-      }
+      sizeCache[oid] = byteSize;
+    }
+    if (byteSize > maxFileBytes) {
+      return fail(
+        'test_lock.file_too_large',
+        'Locked file "${item.path}" in commit "$commit" is $byteSize bytes, exceeding ${_formatByteLimit(maxFileBytes)}.',
+        'Restore "${item.path}" to the locked revision.',
+      );
+    }
+    preflightTotal += byteSize;
+    if (preflightTotal > maxTotalBytes) {
+      return fail(
+        'test_lock.total_too_large',
+        'Locked files total size $preflightTotal bytes in commit "$commit" exceeds ${_formatByteLimit(maxTotalBytes)}.',
+        'Restore the locked files to the expected revisions.',
+      );
     }
   }
 
@@ -1689,25 +1683,22 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
     );
   }
 
-  if (comparison is SizedComparisonSource) {
-    final sized = comparison as SizedComparisonSource;
-    final int replacementSize;
-    try {
-      replacementSize = await sized.blobSize(treeEntry.object);
-    } catch (e) {
-      return fail(
-        'test_lock.grant_blob_unreadable',
-        'Unable to inspect replacement blob "${treeEntry.object}" for "$path": $e',
-        field: 'commit',
-      );
-    }
-    if (replacementSize > policy.maxFileBytes) {
-      return fail(
-        'test_lock.file_too_large',
-        'Replacement "$path" is $replacementSize bytes, exceeding ${_formatByteLimit(policy.maxFileBytes)}.',
-        field: 'path',
-      );
-    }
+  final int replacementSize;
+  try {
+    replacementSize = await comparison.blobSize(treeEntry.object);
+  } catch (e) {
+    return fail(
+      'test_lock.grant_blob_unreadable',
+      'Unable to inspect replacement blob "${treeEntry.object}" for "$path": $e',
+      field: 'commit',
+    );
+  }
+  if (replacementSize > policy.maxFileBytes) {
+    return fail(
+      'test_lock.file_too_large',
+      'Replacement "$path" is $replacementSize bytes, exceeding ${_formatByteLimit(policy.maxFileBytes)}.',
+      field: 'path',
+    );
   }
 
   final List<int> newBytes;
@@ -1749,11 +1740,11 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
   }
 
   // Check pending marker rules on the replacement:
-  // If the original locked file declared pendingLine, the replacement may
+  // If the current active expectation has a pendingLine, the replacement may
   // either omit the marker or retain a single standalone marker at the same
-  // line (computing its new stripped deletion digest). Otherwise, no marker is
-  // allowed.
-  final origPendingLine = manifestEntry['pendingLine'] as int?;
+  // line (computing its new stripped deletion digest). Once dropped, a marker
+  // cannot be reintroduced.
+  final currentPendingLine = currentExp.pendingLine;
   int? newPendingLine;
   int? newStrippedBytes;
   String? newStrippedSha256;
@@ -1764,7 +1755,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
     pendingLine: null,
   );
   if (noMarkerCheck.error != null) {
-    if (origPendingLine == null) {
+    if (currentPendingLine == null) {
       return fail(
         'test_lock.grant_marker_forbidden',
         'Replacement "$path" may not introduce pending marker "${policy.marker}".',
@@ -1775,7 +1766,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
       path: path,
       bytes: newBytes,
       marker: policy.marker,
-      pendingLine: origPendingLine,
+      pendingLine: currentPendingLine,
     );
     if (retainedCheck.error != null) {
       return fail(
@@ -1784,7 +1775,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
         field: 'path',
       );
     }
-    newPendingLine = origPendingLine;
+    newPendingLine = currentPendingLine;
     newStrippedBytes = retainedCheck.strippedBytes;
     newStrippedSha256 = retainedCheck.strippedSha256;
   }
@@ -1828,12 +1819,26 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
     _splitLinesForDiff(oldText),
     _splitLinesForDiff(newText),
   );
+  if (diffLines == null) {
+    return fail(
+      'test_lock.grant_diff_unavailable',
+      'Unable to compute exact line diff for "$path" (edit distance exceeds limit); owner approval requires an exact diff.',
+      repair: 'Reduce the replacement diff size so an exact before/after diff can be shown to the owner and reviewers.',
+    );
+  }
   final reasonOption = _reasonOptionValue(
     ctx.graph.workflow,
     ctx.transition,
     ctx.cliOptions,
   );
   final reasonText = reasonOption ?? '';
+  final approvalPurpose = ctx.transition.approvalPurpose;
+  if (approvalPurpose == null) {
+    return fail(
+      'test_lock.grant_missing_purpose',
+      'Transition "${ctx.transition.action}" must declare approvalPurpose.',
+    );
+  }
 
   final promptBuf = StringBuffer()
     ..writeln('Test replacement for $path')
@@ -1846,14 +1851,10 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
       'Pending marker retained at line $newPendingLine (removal digest: $newStrippedSha256)',
     );
   }
-  if (diffLines == null) {
-    promptBuf.writeln('Diff: (opaque; edit distance exceeds limit)');
-  } else {
-    promptBuf.writeln('Diff:');
-    for (final d in diffLines) {
-      final prefix = d.side == 'old' ? '-' : '+';
-      promptBuf.writeln('  $prefix${d.line}: ${d.text}');
-    }
+  promptBuf.writeln('Diff:');
+  for (final d in diffLines) {
+    final prefix = d.side == 'old' ? '-' : '+';
+    promptBuf.writeln('  $prefix${d.line}: ${d.text}');
   }
 
   final stored = ctx.graph.byId[ctx.id]!;
@@ -1863,7 +1864,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
   final subject = <String, Object?>{
     'workflow': ctx.graph.workflow.id ?? 'default',
     'transition': ctx.transition.id ?? ctx.transition.action,
-    'purpose': ctx.transition.approvalPurpose ?? 'test-replacement',
+    'purpose': approvalPurpose,
     'id': ctx.id,
     'owner': effectiveOwner,
     'revision': stored.revision,
@@ -1936,7 +1937,7 @@ String? _reasonOptionValue(
       if (v != null) return v;
     }
   }
-  return cliOptions['reason'];
+  return null;
 }
 
 /// Offline replay check for `approve-test`: verifies the grant chain, manifest
@@ -2036,14 +2037,14 @@ Diagnostic? replayTestLockGrant(ReplayCheckContext ctx) {
     return bad('Grant for "$path" has invalid or unchanged newDigest.');
   }
 
-  final origPendingLine = manifestEntry['pendingLine'] as int?;
+  final currentPendingLine = currentExp.pendingLine;
   if (raw.containsKey('pendingLine')) {
     final pLine = raw['pendingLine'];
     final sBytes = raw['strippedBytes'];
     final sSha = raw['strippedSha256'];
-    if (origPendingLine == null || pLine != origPendingLine) {
+    if (currentPendingLine == null || pLine != currentPendingLine) {
       return bad(
-        'Grant for "$path" may only retain the original pendingLine ($origPendingLine).',
+        'Grant for "$path" may only retain the active pendingLine ($currentPendingLine).',
       );
     }
     if (sBytes is! int || sBytes < 0 || sBytes >= newBytes) {
@@ -2155,6 +2156,19 @@ Future<({List<Fields> grants, Diagnostic? error})> buildCorrectionContext({
       _splitLinesForDiff(oldText),
       _splitLinesForDiff(newText),
     );
+    if (diffLines == null) {
+      return (
+        grants: const <Fields>[],
+        error: Diagnostic(
+          location: id,
+          field: 'testLock',
+          rule: 'test_lock.correction_diff_unavailable',
+          reason:
+              'Unable to produce exact correction diff for "$path" (grant ${g.position}): edit distance exceeds limit.',
+          repair: 'Ensure the approved replacement diff is within the line-diff limit so reviewers can inspect it.',
+        ),
+      );
+    }
     result.add(<String, Object?>{
       'position': g.position,
       'path': path,
@@ -2162,11 +2176,10 @@ Future<({List<Fields> grants, Diagnostic? error})> buildCorrectionContext({
       'commit': g.grant['commit'],
       'oldDigest': g.grant['oldDigest'],
       'newDigest': g.grant['newDigest'],
-      if (diffLines != null)
-        'diff': [
-          for (final d in diffLines)
-            {'side': d.side, 'line': d.line, 'text': d.text},
-        ],
+      'diff': [
+        for (final d in diffLines)
+          {'side': d.side, 'line': d.line, 'text': d.text},
+      ],
     });
   }
   return (grants: result, error: null);

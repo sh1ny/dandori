@@ -68,6 +68,13 @@ class Trees implements ComparisonSource {
   }
 
   @override
+  Future<int> blobSize(String object) async {
+    observe();
+    return blobs[object]?.length ??
+        (throw FormatException('Unknown blob $object'));
+  }
+
+  @override
   Future<List<int>> blob(String object) async {
     observe();
     return blobs[object] ?? (throw FormatException('Unknown blob $object'));

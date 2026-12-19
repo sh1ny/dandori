@@ -25,13 +25,8 @@ abstract interface class ComparisonSource {
   Future<List<String>> parents(String commit);
   Future<bool> isAncestor(String ancestor, String descendant);
   Future<Map<String, TreeEntry>> tree(String commit);
-  Future<List<int>> blob(String object);
-}
-
-/// Optional size-query extension for [ComparisonSource] implementations so
-/// callers can enforce byte limits before reading blob contents.
-abstract interface class SizedComparisonSource {
   Future<int> blobSize(String object);
+  Future<List<int>> blob(String object);
 }
 
 ComparisonSource gitComparison(String root) => LocalGitComparisonSource(root);

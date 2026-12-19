@@ -86,8 +86,7 @@ Map<String, String> _sanitizedGitEnvironment() {
 
 /// Read-only local Git [ComparisonSource] that inspects committed objects
 /// directly without touching the working tree or running diff drivers/filters.
-class LocalGitComparisonSource
-    implements ComparisonSource, SizedComparisonSource {
+class LocalGitComparisonSource implements ComparisonSource {
   LocalGitComparisonSource(this.root);
 
   final String root;

@@ -3207,6 +3207,22 @@ class _WorkflowCompiler {
           'Transition "${lockTransitions.first.id}" carries "$testLockManifestCheckName" on format "${pf.id}" which does not declare testLock.',
         );
       }
+      for (final pt in formatTransitions) {
+        if (pt.spec.checks.contains(testLockGrantCheckName)) {
+          if (pf.testLock == null) {
+            _fail(
+              pt.node,
+              'Transition "${pt.id}" carries "$testLockGrantCheckName" on format "${pf.id}" which does not declare testLock.',
+            );
+          }
+          if (pt.spec.approvalPurpose == null) {
+            _fail(
+              pt.node,
+              'Transition "${pt.id}" carries "$testLockGrantCheckName" without declaring approvalPurpose.',
+            );
+          }
+        }
+      }
 
       // 2. Acyclicity after removing all loop-marked edges (including self-edges).
       final unmarkedAdj = <String, List<({String to, YamlMapNode node})>>{};
