@@ -58,37 +58,7 @@ const Set<String> _roleReportKeys = {
   'findings',
   'decisions',
 };
-const Set<String> _codeFindingKeys = {
-  'severity',
-  'class',
-  'likelihood',
-  'trigger',
-  'effect',
-  'at',
-};
-const Set<String> _codeCitationKeys = {'side', 'unit', 'line'};
 const Set<String> _codeUnitKeys = {'path', 'kind'};
-const Set<String> _codeDecisionKeys = {'id', 'result', 'reason'};
-const Set<String> _validCodeSeverities = {
-  'critical',
-  'major',
-  'moderate',
-  'suggestion',
-};
-const Set<String> _validCodeClasses = {
-  'behavior',
-  'security',
-  'criterion',
-  'contradiction',
-  'other',
-};
-const Set<String> _blockingCodeClasses = {
-  'behavior',
-  'security',
-  'criterion',
-  'contradiction',
-};
-const Set<String> _validCodeDecisionResults = {'open', 'resolved', 'advice'};
 
 /// Returns true when [path] is excluded from code-review diff comparisons.
 bool isCodeReviewExcludedPath(String path) {
@@ -149,6 +119,7 @@ class CodeReviewReplayState {
   int? latestSubmitPosition;
   int? latestPassPosition;
   String? latestPassCandidate;
+  String? latestPassTreeDigest;
   String? lastReviewedCandidate;
   final Map<String, List<Fields>> openBlockersByRole = <String, List<Fields>>{};
   int completedRounds = 0;
@@ -185,6 +156,7 @@ class TreeComparisonResult {
     required this.triggeredIds,
     required this.maxRuleRank,
     required this.treeDigest,
+    required this.candidateTreeDigest,
   });
 
   final String base;
@@ -198,6 +170,7 @@ class TreeComparisonResult {
   final Set<String> triggeredIds;
   final int maxRuleRank;
   final String treeDigest;
+  final String candidateTreeDigest;
 }
 
 /// Computes an exact line diff between [oldLines] and [newLines] using
@@ -605,6 +578,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
     final treeDigest = sha256
         .convert(utf8.encode(jsonEncode(manifestEntries)))
         .toString();
+    final candidateTreeDigest = _reviewedTreeDigestFromMap(candTree);
 
     return (
       result: TreeComparisonResult(
@@ -621,6 +595,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
         triggeredIds: Set<String>.unmodifiable(triggeredIds),
         maxRuleRank: maxRuleRank,
         treeDigest: treeDigest,
+        candidateTreeDigest: candidateTreeDigest,
       ),
       error: null,
     );
@@ -1254,6 +1229,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     'base': base,
     'candidate': candidate,
     'treeDigest': diffResult.treeDigest,
+    'candidateTreeDigest': diffResult.candidateTreeDigest,
     'roundBase': roundBase,
     'roundTreeDigest': roundTreeDigest,
     'changedLines': diffResult.changedLines,
@@ -1724,18 +1700,6 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
   );
 }
 
-bool _isBlockingCodeFinding({
-  required int round,
-  required String severity,
-  required String findingClass,
-}) {
-  if (!_blockingCodeClasses.contains(findingClass)) return false;
-  if (round == 1) {
-    return severity == 'critical' || severity == 'major';
-  }
-  return severity == 'critical';
-}
-
 /// Async prepare handler for `pass-code` and `request-code` (runs strictly
 /// outside the store lock).
 Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
@@ -1912,7 +1876,12 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   final validMetadataPaths = <String>{
     for (final e in cumCmp.result!.eofChanges) e.path,
   };
-  if (roundBase != base) {
+  late final Set<(String, String, int)> roundCitations;
+  late final Set<String> roundMetadataPaths;
+  if (expectedRound == 1) {
+    roundCitations = validCitations;
+    roundMetadataPaths = validMetadataPaths;
+  } else {
     final roundCmp = await compareCodeTrees(
       comparison: comparison,
       workflow: ctx.graph.workflow,
@@ -1929,12 +1898,14 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         diagnostics: [roundCmp.error!],
       );
     }
-    for (final d in roundCmp.result!.diffLines) {
-      validCitations.add((d.path, d.side, d.line));
-    }
-    for (final e in roundCmp.result!.eofChanges) {
-      validMetadataPaths.add(e.path);
-    }
+    roundCitations = <(String, String, int)>{
+      for (final d in roundCmp.result!.diffLines) (d.path, d.side, d.line),
+    };
+    roundMetadataPaths = <String>{
+      for (final e in roundCmp.result!.eofChanges) e.path,
+    };
+    validCitations.addAll(roundCitations);
+    validMetadataPaths.addAll(roundMetadataPaths);
   }
 
   final seenRoles = <String>{};
@@ -2039,107 +2010,36 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     final normalizedFindings = <Fields>[];
     for (var i = 0; i < rawFindings.length; i++) {
       final f = rawFindings[i];
-      if (f is! Map<String, Object?>) {
-        return fail(
-          'code_review.invalid_finding',
-          'Finding ${i + 1} for "$role" must be an object.',
-          'Provide structured finding objects.',
+      final coreCheck = validateReviewFindingCore(
+        f,
+        label: 'Finding ${i + 1} for "$role"',
+        fail: (rule, reason, repair) => Diagnostic(
+          location: ctx.id,
+          field: 'report',
+          rule: rule,
+          reason: reason,
+          repair: repair,
+        ),
+        rulePrefix: 'code_review',
+      );
+      if (coreCheck.diagnostic != null) {
+        return (
+          eventFields: const <String, Object?>{},
+          sectionEdits: const <String, String>{},
+          extraResultData: const <String, Object?>{},
+          diagnostics: [coreCheck.diagnostic!],
         );
       }
-      for (final k in f.keys) {
-        if (!_codeFindingKeys.contains(k)) {
-          return fail(
-            'code_review.invalid_finding',
-            'Finding ${i + 1} for "$role" has unsupported key "$k".',
-            'Allowed finding keys are: ${_codeFindingKeys.join(', ')}.',
-          );
-        }
-      }
-      for (final k in _codeFindingKeys) {
-        if (!f.containsKey(k)) {
-          return fail(
-            'code_review.invalid_finding',
-            'Finding ${i + 1} for "$role" is missing key "$k".',
-            'Include "$k" in every finding.',
-          );
-        }
-      }
+      final core = coreCheck.finding!;
+      final severity = core.severity;
+      final cls = core.findingClass;
+      final likelihood = core.likelihood;
+      final trigger = core.trigger;
+      final effect = core.effect;
+      final side = core.side;
+      final line = core.line;
+      final unit = core.unit;
 
-      final severity = f['severity'];
-      final cls = f['class'];
-      final likelihood = f['likelihood'];
-      final trigger = f['trigger'];
-      final effect = f['effect'];
-      final at = f['at'];
-
-      if (severity is! String || !_validCodeSeverities.contains(severity)) {
-        return fail(
-          'code_review.invalid_finding',
-          'Finding ${i + 1} for "$role" has invalid severity "$severity".',
-          'Use one of: ${_validCodeSeverities.join(', ')}.',
-        );
-      }
-      if (cls is! String || !_validCodeClasses.contains(cls)) {
-        return fail(
-          'code_review.invalid_finding',
-          'Finding ${i + 1} for "$role" has invalid class "$cls".',
-          'Use one of: ${_validCodeClasses.join(', ')}.',
-        );
-      }
-      if (likelihood is! String || likelihood.trim().isEmpty) {
-        return fail(
-          'code_review.invalid_finding',
-          'Finding ${i + 1} for "$role" requires nonblank "likelihood".',
-          'Provide a nonblank likelihood.',
-        );
-      }
-      if (trigger is! String || trigger.trim().isEmpty) {
-        return fail(
-          'code_review.invalid_finding',
-          'Finding ${i + 1} for "$role" requires nonblank "trigger".',
-          'Provide a nonblank trigger.',
-        );
-      }
-      if (effect is! String || effect.trim().isEmpty) {
-        return fail(
-          'code_review.invalid_finding',
-          'Finding ${i + 1} for "$role" requires nonblank "effect".',
-          'Provide a nonblank effect.',
-        );
-      }
-      if (at is! Map<String, Object?>) {
-        return fail(
-          'code_review.invalid_citation',
-          'Finding ${i + 1} for "$role" "at" must be an object.',
-          'Provide {side, line, unit: {path, kind}}.',
-        );
-      }
-      for (final k in at.keys) {
-        if (!_codeCitationKeys.contains(k)) {
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" citation has unsupported key "$k".',
-            'Allowed citation keys are: side, unit, line.',
-          );
-        }
-      }
-      final side = at['side'];
-      final line = at['line'];
-      final unit = at['unit'];
-      if (side is! String || (side != 'old' && side != 'new')) {
-        return fail(
-          'code_review.invalid_citation',
-          'Finding ${i + 1} for "$role" citation side "$side" must be "old" or "new".',
-          'Use "old" or "new" for citation side.',
-        );
-      }
-      if (line is! int || line <= 0) {
-        return fail(
-          'code_review.invalid_citation',
-          'Finding ${i + 1} for "$role" citation line "$line" must be a positive integer.',
-          'Cite a positive line number.',
-        );
-      }
       if (unit is! Map<String, Object?>) {
         return fail(
           'code_review.invalid_citation',
@@ -2167,7 +2067,15 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           'Provide valid unit path and kind.',
         );
       }
+      final bool inChangedScope;
       if (unitKind == 'metadata') {
+        if (side != 'new' || line != 1) {
+          return fail(
+            'code_review.invalid_citation',
+            'Finding ${i + 1} for "$role" metadata citation must use side "new" and line 1.',
+            'Normalize metadata-unit citations to side "new" and line 1.',
+          );
+        }
         if (!validMetadataPaths.contains(unitPath)) {
           return fail(
             'code_review.invalid_citation',
@@ -2175,12 +2083,16 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
             'Cite a path that has a metadata (EOF newline) change.',
           );
         }
-      } else if (!validCitations.contains((unitPath, side, line))) {
-        return fail(
-          'code_review.invalid_citation',
-          'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
-          'Cite an actual changed line from the code review packet.',
-        );
+        inChangedScope = roundMetadataPaths.contains(unitPath);
+      } else {
+        if (!validCitations.contains((unitPath, side, line))) {
+          return fail(
+            'code_review.invalid_citation',
+            'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
+            'Cite an actual changed line from the code review packet.',
+          );
+        }
+        inChangedScope = roundCitations.contains((unitPath, side, line));
       }
 
       final findingId = '$expectedRound.$role.${i + 1}';
@@ -2191,6 +2103,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         'likelihood': likelihood,
         'trigger': trigger,
         'effect': effect,
+        'inChangedScope': inChangedScope,
         'at': {
           'side': side,
           'line': line,
@@ -2199,10 +2112,10 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       };
       normalizedFindings.add(normalized);
 
-      if (_isBlockingCodeFinding(
-        round: expectedRound,
+      if (isBlockingReviewFinding(
         severity: severity,
         findingClass: cls,
+        inChangedScope: inChangedScope,
       )) {
         remainingOpenBlockers++;
       } else {
@@ -2238,7 +2151,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         );
       }
       for (final k in d.keys) {
-        if (!_codeDecisionKeys.contains(k)) {
+        if (!reviewDecisionKeys.contains(k)) {
           return fail(
             'code_review.invalid_decision',
             'Decision for "$role" has unsupported key "$k".',
@@ -2263,7 +2176,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           'Provide exactly one decision per open blocker.',
         );
       }
-      if (result is! String || !_validCodeDecisionResults.contains(result)) {
+      if (result is! String || !validReviewDecisionResults.contains(result)) {
         return fail(
           'code_review.invalid_decision',
           'Decision "$did" has invalid result "$result".',
@@ -2431,12 +2344,15 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
         if (f is Map<String, Object?>) {
           final severity = f['severity'];
           final cls = f['class'];
+          final inChangedScope = f['inChangedScope'] is bool
+              ? f['inChangedScope'] as bool
+              : (round == 1);
           if (severity is String &&
               cls is String &&
-              _isBlockingCodeFinding(
-                round: round,
+              isBlockingReviewFinding(
                 severity: severity,
                 findingClass: cls,
+                inChangedScope: inChangedScope,
               )) {
             openList.add(f);
           }
@@ -2448,6 +2364,8 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
   if (ctx.transition.verdictRole == VerdictRole.pass) {
     st.latestPassPosition = ctx.position;
     st.latestPassCandidate = candidate;
+    final subDigest = st.latestSubmission?['candidateTreeDigest'];
+    st.latestPassTreeDigest = subDigest is String ? subDigest : null;
   } else if (ctx.transition.verdictRole == VerdictRole.request) {
     final releaseStepId = st.pinnedPolicy?['release'];
     final releaseStatus = releaseStepId is String
@@ -2501,16 +2419,14 @@ Map<String, int>? _levelRanksFromPolicy(Fields policy) {
 }
 
 /// Gate check for release routing when a review round reaches `roundLimit`.
-/// Compares the gated edge's destination step against the pinned release step.
+/// Compares the gated edge's destination step against the pinned release step;
+/// refuses if the submission has not pinned `roundLimit` and `release`.
 Diagnostic? checkCodeReviewReleaseGate(SnapshotCheckContext ctx) {
   final targetStepId = ctx.edgeDestinationStepId;
   final state = codeReviewStateOf(ctx.graph, ctx.id);
   final policy = state?.pinnedPolicy;
-  final kindSpec = ctx.graph.kindOf(ctx.id);
-  final status = ctx.graph.statusOf(ctx.id);
-  final step = kindSpec.stepsByStatus[status];
-  final limit = (policy?['roundLimit'] as int?) ?? step?.roundLimit;
-  final configuredRelease = (policy?['release'] as String?) ?? step?.release;
+  final limit = policy?['roundLimit'] as int?;
+  final configuredRelease = policy?['release'] as String?;
   final batchRound = state?.batchRound ?? 1;
   if (targetStepId != null &&
       limit != null &&
@@ -2523,8 +2439,8 @@ Diagnostic? checkCodeReviewReleaseGate(SnapshotCheckContext ctx) {
     location: ctx.id,
     rule: 'code_review.release_not_reached',
     reason:
-        'Batch round $batchRound has not reached release target "$targetStepId" (limit $limit, release "$configuredRelease").',
-    repair: 'Continue fixing until the round limit is reached.',
+        'Batch round $batchRound has not reached pinned release target "$targetStepId" (pinned limit $limit, pinned release "$configuredRelease").',
+    repair: 'Continue fixing until the pinned round limit is reached.',
   );
 }
 
@@ -2685,6 +2601,7 @@ Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   final st = _stateFor(ctx.state);
   st.latestPassPosition = null;
   st.latestPassCandidate = null;
+  st.latestPassTreeDigest = null;
   final releaseStepId = st.pinnedPolicy?['release'];
   final releaseStatus = releaseStepId is String
       ? ctx.workflow.steps[releaseStepId]?.status
@@ -2695,32 +2612,40 @@ Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   return null;
 }
 
+String _reviewedTreeDigestFromMap(Map<String, TreeEntry> filteredTree) {
+  final paths = filteredTree.keys.toList()..sort();
+  final entries = <Map<String, Object?>>[
+    for (final p in paths)
+      {
+        'path': p,
+        'mode': filteredTree[p]!.mode,
+        'object': filteredTree[p]!.object,
+      },
+  ];
+  return sha256.convert(utf8.encode(jsonEncode(entries))).toString();
+}
+
+Future<String> _reviewedTreeDigest(
+  ComparisonSource comparison,
+  String commit,
+) async {
+  final raw = await comparison.tree(commit);
+  final filtered = <String, TreeEntry>{
+    for (final e in raw.entries)
+      if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
+  };
+  return _reviewedTreeDigestFromMap(filtered);
+}
+
 Future<bool> _sameReviewedTree(
   ComparisonSource comparison,
   String commitA,
   String commitB,
 ) async {
   if (commitA == commitB) return true;
-  final rawA = await comparison.tree(commitA);
-  final rawB = await comparison.tree(commitB);
-  final a = <String, TreeEntry>{
-    for (final e in rawA.entries)
-      if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
-  };
-  final b = <String, TreeEntry>{
-    for (final e in rawB.entries)
-      if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
-  };
-  if (a.length != b.length) return false;
-  for (final e in a.entries) {
-    final other = b[e.key];
-    if (other == null ||
-        other.mode != e.value.mode ||
-        other.object != e.value.object) {
-      return false;
-    }
-  }
-  return true;
+  final a = await _reviewedTreeDigest(comparison, commitA);
+  final b = await _reviewedTreeDigest(comparison, commitB);
+  return a == b;
 }
 
 const Set<String> _finishDirectKeys = {
@@ -2925,10 +2850,21 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
   }
 
   // Verify Git ancestry, PR merge parents, and tree equivalence outside lock.
+  late final String passTreeDigest;
+  late final String testedTreeDigest;
+  late final Fields ancestryProof;
   try {
     final headBefore = await comparison.head();
-    if (!await comparison.isAncestor(latestCandidate, headBefore) ||
-        !await _sameReviewedTree(comparison, latestCandidate, headBefore)) {
+    passTreeDigest = await _reviewedTreeDigest(comparison, latestCandidate);
+    final headDescends = await comparison.isAncestor(
+      latestCandidate,
+      headBefore,
+    );
+    final checkoutTreeDigest = await _reviewedTreeDigest(
+      comparison,
+      headBefore,
+    );
+    if (!headDescends || checkoutTreeDigest != passTreeDigest) {
       return fail(
         'code_review.checkout_mismatch',
         'Repository HEAD "$headBefore" does not match the reviewed tree of "$latestCandidate".',
@@ -2937,14 +2873,22 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     }
 
     if (checkout == 'direct') {
-      if (!await comparison.isAncestor(latestCandidate, tested) ||
-          !await _sameReviewedTree(comparison, latestCandidate, tested)) {
+      final testedDescends = await comparison.isAncestor(
+        latestCandidate,
+        tested,
+      );
+      testedTreeDigest = await _reviewedTreeDigest(comparison, tested);
+      if (!testedDescends || testedTreeDigest != passTreeDigest) {
         return fail(
           'code_review.tested_mismatch',
           'Tested commit "$tested" does not descend from "$latestCandidate" with the same reviewed tree.',
           'Run CI on "$latestCandidate" or a descendant with an identical reviewed tree.',
         );
       }
+      ancestryProof = <String, Object?>{
+        'headDescendsFromCandidate': true,
+        'testedDescendsFromCandidate': true,
+      };
     } else {
       if (tested == prHead || tested == latestCandidate) {
         return fail(
@@ -2953,8 +2897,12 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
           'Record the actual merge commit SHA tested by CI.',
         );
       }
-      if (!await comparison.isAncestor(latestCandidate, prHead!) ||
-          !await _sameReviewedTree(comparison, latestCandidate, prHead)) {
+      final prHeadDescends = await comparison.isAncestor(
+        latestCandidate,
+        prHead!,
+      );
+      final prHeadTreeDigest = await _reviewedTreeDigest(comparison, prHead);
+      if (!prHeadDescends || prHeadTreeDigest != passTreeDigest) {
         return fail(
           'code_review.head_mismatch',
           'PR head "$prHead" does not descend from "$latestCandidate" with the same reviewed tree.',
@@ -2969,13 +2917,19 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
           'Record the actual PR merge commit with second parent "$prHead".',
         );
       }
-      if (!await _sameReviewedTree(comparison, latestCandidate, tested)) {
+      testedTreeDigest = await _reviewedTreeDigest(comparison, tested);
+      if (testedTreeDigest != passTreeDigest) {
         return fail(
           'code_review.merge_tree_mismatch',
           'PR merge commit "$tested" tree differs from the reviewed candidate "$latestCandidate".',
           'Rebase or re-review if the target branch altered the merged tree.',
         );
       }
+      ancestryProof = <String, Object?>{
+        'headDescendsFromCandidate': true,
+        'prHeadDescendsFromCandidate': true,
+        'mergeSecondParentMatchesHead': true,
+      };
     }
 
     final headAfter = await comparison.head();
@@ -3003,6 +2957,9 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     'checkout': checkout,
     'tested': tested,
     'conclusion': conclusion,
+    'passTreeDigest': passTreeDigest,
+    'testedTreeDigest': testedTreeDigest,
+    'ancestry': ancestryProof,
     if (prNumber != null) 'pr': prNumber,
     if (prHead != null) 'head': prHead,
   };
@@ -3035,6 +2992,9 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
   final attempt = report['attempt'];
   final tested = report['tested'];
   final conclusion = report['conclusion'];
+  final passTreeDigest = report['passTreeDigest'];
+  final testedTreeDigest = report['testedTreeDigest'];
+  final ancestry = report['ancestry'];
   if ((checkout != 'direct' && checkout != 'pr-merge') ||
       passPos != st.latestPassPosition ||
       candidate != st.latestPassCandidate ||
@@ -3046,7 +3006,14 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
       attempt is! int ||
       attempt < 1 ||
       tested is! String ||
-      !_commitShaPattern.hasMatch(tested)) {
+      !_commitShaPattern.hasMatch(tested) ||
+      passTreeDigest is! String ||
+      testedTreeDigest is! String ||
+      testedTreeDigest != passTreeDigest ||
+      (st.latestPassTreeDigest != null &&
+          testedTreeDigest != st.latestPassTreeDigest) ||
+      ancestry is! Map<String, Object?> ||
+      ancestry['headDescendsFromCandidate'] != true) {
     return Diagnostic(
       location: ctx.id,
       field: '${ctx.fieldLabel}.report',
@@ -3055,18 +3022,30 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
       repair: 'Restore a valid CI evidence report.',
     );
   }
-  if (checkout == 'pr-merge') {
+  if (checkout == 'direct') {
+    if (ancestry['testedDescendsFromCandidate'] != true) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report.ancestry',
+        rule: 'code_review.invalid_report',
+        reason: 'Direct CI evidence is missing tested ancestry proof.',
+        repair: 'Restore valid direct CI ancestry evidence.',
+      );
+    }
+  } else {
     final pr = report['pr'];
     final head = report['head'];
     if (pr is! int ||
         pr < 1 ||
         head is! String ||
-        !_commitShaPattern.hasMatch(head)) {
+        !_commitShaPattern.hasMatch(head) ||
+        ancestry['prHeadDescendsFromCandidate'] != true ||
+        ancestry['mergeSecondParentMatchesHead'] != true) {
       return Diagnostic(
         location: ctx.id,
         field: '${ctx.fieldLabel}.report',
         rule: 'code_review.invalid_report',
-        reason: 'PR merge CI evidence report is missing valid pr or head.',
+        reason: 'PR merge CI evidence report is missing valid pr, head, or ancestry.',
         repair: 'Restore valid PR merge CI evidence.',
       );
     }

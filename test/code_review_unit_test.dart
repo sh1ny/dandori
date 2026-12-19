@@ -251,6 +251,8 @@ void main() {
 
       final gitName = Platform.isWindows ? 'git.exe' : 'git';
       final sep = Platform.isWindows ? ';' : ':';
+      File('${temp.path}${Platform.pathSeparator}$gitName')
+          .writeAsStringSync('fake');
       File('${inProjectBin.path}${Platform.pathSeparator}$gitName')
           .writeAsStringSync('fake');
       File('${cmdOnlyDir.path}${Platform.pathSeparator}git.cmd')
@@ -261,6 +263,7 @@ void main() {
 
       final injectedPath = [
         'relative-bin',
+        temp.path,
         inProjectBin.path,
         cmdOnlyDir.path,
         validBin.path,
@@ -278,13 +281,13 @@ void main() {
   });
 
   test(
-    'EOF-only change is citable as a metadata unit in request-code',
+    'EOF-only change is citable only as normalized metadata unit (new:1)',
     () async {
       final c = await Scene.open();
       c.git.add(base, {file: 'alpha\nbeta\n'}, []);
       c.git.add(candidate, {file: 'alpha\nbeta'}, [base]);
       await c.submit();
-      final metaFinding = finding(
+      final badSide = finding(
         severity: 'major',
         kind: 'behavior',
         at: {
@@ -293,8 +296,58 @@ void main() {
           'side': 'old',
         },
       );
+      final badLine = finding(
+        severity: 'major',
+        kind: 'behavior',
+        at: {
+          'unit': {'path': file, 'kind': 'metadata'},
+          'line': 2,
+          'side': 'new',
+        },
+      );
+      await c.verdict(request: true, findings: [badSide], code: 1);
+      await c.verdict(request: true, findings: [badLine], code: 1);
+
+      final metaFinding = finding(
+        severity: 'major',
+        kind: 'behavior',
+        at: {
+          'unit': {'path': file, 'kind': 'metadata'},
+          'line': 1,
+          'side': 'new',
+        },
+      );
       await c.verdict(request: true, findings: [metaFinding]);
       expect(c.status, 'fixing');
+    },
+  );
+
+  test(
+    'round-2 major finding on a newly changed line blocks and replays offline',
+    () async {
+      final c = await Scene.open();
+      await c.submit();
+      await c.verdict(request: true, findings: [issue()]);
+      c.git.add(
+        fix,
+        {file: 'caller();\nnewCall();\naddedInRound2();\n'},
+        [candidate],
+      );
+      c.git.current = fix;
+      await c.submit();
+      final round2Major = issue(line: 3);
+      final resolved1 = decision('1.correctness.1', 'resolved');
+      await c.verdict(findings: [round2Major], decisions: [resolved1], code: 1);
+      await c.verdict(
+        request: true,
+        findings: [round2Major],
+        decisions: [resolved1],
+      );
+      expect(c.status, 'fixing');
+      await c.submit();
+      await c.restart();
+      final pkt = await c.packet('correctness');
+      expect(jsonEncode(pkt['findings']), contains('2.correctness.1'));
     },
   );
 }
