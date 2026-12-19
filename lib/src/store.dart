@@ -111,29 +111,58 @@ class MarkdownStore implements Store {
         dandoriDir: Directory(dandoriDir.resolveSymbolicLinksSync()),
       );
     }
+    var createdStoreDir = false;
     try {
       if (!dandoriDir.existsSync()) {
         dandoriDir.createSync(recursive: true);
+        createdStoreDir = true;
       }
     } on FileSystemException catch (error) {
       throw StorageException(
         'Unable to initialize store directory "${dandoriDir.path}": ${error.message}',
       );
     }
-    return _acquireLock(rootDir, dandoriDir, lockHandle);
+    final canonical = _acquireLock(rootDir, dandoriDir, lockHandle);
+    if (createdStoreDir) {
+      _initializeStoreGitignore(canonical.rootDir, canonical.dandoriDir);
+    }
+    return canonical;
   }
 
-  static void _ensureStoreGitignore(Directory dandoriDir) {
-    final gitignore = File(_join(dandoriDir.path, '.gitignore'));
-    if (FileSystemEntity.typeSync(gitignore.path, followLinks: false) ==
+  static void _initializeStoreGitignore(
+    Directory rootDir,
+    Directory dandoriDir,
+  ) {
+    final localIgnore = File(_join(dandoriDir.path, '.gitignore'));
+    if (FileSystemEntity.typeSync(localIgnore.path, followLinks: false) !=
         FileSystemEntityType.notFound) {
+      return;
+    }
+    final rootIgnore = File(_join(rootDir.path, '.gitignore'));
+    if (FileSystemEntity.typeSync(rootIgnore.path, followLinks: false) ==
+        FileSystemEntityType.file) {
       try {
-        gitignore.writeAsStringSync('.lock\n', flush: true);
-      } on FileSystemException catch (error) {
-        throw StorageException(
-          'Unable to write "${gitignore.path}": ${error.message}',
+        final raw = utf8.decode(
+          rootIgnore.readAsBytesSync(),
+          allowMalformed: true,
         );
+        final lines = raw.replaceAll('\r\n', '\n').split('\n');
+        if (lines.any(
+          (line) => line == '.dandori/.lock' || line == '/.dandori/.lock',
+        )) {
+          return;
+        }
+      } on FileSystemException {
+        // Fall through to writing local .gitignore if the root ignore file
+        // cannot be read.
       }
+    }
+    try {
+      localIgnore.writeAsStringSync('.lock\n', flush: true);
+    } on FileSystemException catch (error) {
+      throw StorageException(
+        'Unable to write "${localIgnore.path}": ${error.message}',
+      );
     }
   }
 
@@ -783,8 +812,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       }
     }
 
-    MarkdownStore._ensureStoreGitignore(_dandoriDir!);
-
     final id = item.fields['id'] as String;
     final kindSpec = workflow.resolveKindForItem(item.fields)!;
     if (pathsById.containsKey(id)) {
@@ -842,7 +869,6 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
 
     final encoded = codec.encode(item);
     final newRevision = codec.sha256Hex(encoded);
-    MarkdownStore._ensureStoreGitignore(_dandoriDir!);
     _writeAtomically(targetPath, utf8.encode(encoded), location: id);
 
     final stored = (

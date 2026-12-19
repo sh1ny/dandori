@@ -68,7 +68,7 @@ void main() {
     },
   );
 
-  test('writes .dandori/.gitignore on create and missing-gitignore writes without overwriting', () async {
+  test('writes .dandori/.gitignore only on first initialization and preserves existing state on replace', () async {
     final root = await sandbox();
     final initial = plan(status: 'draft');
     await seed(root, initial);
@@ -80,8 +80,7 @@ void main() {
     final updated = change(initial, text: {'Why': 'Updated goal.'});
     history(updated).add(event('edit', 'draft', extra: {'section': 'Why'}));
     await store.locked((snapshot) => snapshot.replace(planId, rev, updated));
-    expect(gitignore.existsSync(), isTrue);
-    expect(gitignore.readAsStringSync(), '.lock\n');
+    expect(gitignore.existsSync(), isFalse);
 
     await gitignore.writeAsString('.lock\ncustom\n');
     final rev2 = digest(document(updated));
