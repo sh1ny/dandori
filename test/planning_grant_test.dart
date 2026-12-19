@@ -34,8 +34,8 @@ void main() {
       await approve(c, assertion, fix, path: 'test/unlisted', code: 1),
       'test/unlisted',
     );
-    problem(await approve(c, assertion, head, code: 1), 'commit');
-    problem(await approve(c, 'stale', fix, code: 1), 'digest');
+    problem(await approve(c, assertion, head, code: 1), head);
+    invalidField(await approve(c, 'stale', fix, code: 1), 'oldDigest');
     await approve(c, assertion, fix, preview: true);
     expect(s.prompts, isEmpty);
     s.interactive = false;
@@ -69,7 +69,7 @@ void main() {
     ]) {
       expect(jsonEncode(subject), contains(value));
     }
-    problem(await approve(c, assertion, fix, code: 1), 'digest');
+    invalidField(await approve(c, assertion, fix, code: 1), 'oldDigest');
     await s.invalidHistory(
       c.id,
       (events) =>
@@ -152,7 +152,7 @@ void main() {
     s.store.rows[0] = row;
     await approve(c, assertion, fix);
     checkout(c, head, {spec: 'expect(receipt.id, 42);'});
-    problem(await approve(c, assertion, head, code: 1), 'digest');
+    invalidField(await approve(c, assertion, head, code: 1), 'oldDigest');
     await approve(c, correction, head);
     await reopen(c);
     await s.invalidHistory(

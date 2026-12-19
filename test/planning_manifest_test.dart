@@ -23,7 +23,7 @@ void main() {
         'states.actor',
       );
       await lockFiles(c, line: 1, preview: true);
-      problem(await s.write('start', id, code: 1), 'lock');
+      problem(await s.write('start', id, code: 1), 'lock-tests');
       await lockFiles(c, line: 1);
       final receipt = jsonEncode(c.events.last);
       for (final value in [
@@ -36,7 +36,7 @@ void main() {
         expect(receipt, contains(value));
       }
       expect(receipt, isNot(contains('expect(receipt')));
-      problem(await lockFiles(c, line: 1, code: 1), 'lock');
+      problem(await lockFiles(c, line: 1, code: 1), 'already locked');
       await s.write('start', id);
       final more = await s.task(c.id, hit: 'state');
       expect(s.item(more).fields['parent'], c.id);
@@ -58,7 +58,7 @@ void main() {
         ({...input, 'reason': ' '}, 'reason'),
         ({...input}..remove('reason'), 'reason'),
       ]) {
-        problem(await lockFiles(c, input: bad, code: 1), field);
+        invalidField(await lockFiles(c, input: bad, code: 1), field);
       }
       await lockFiles(c, input: input);
       expect(jsonEncode(c.events.last), contains(input['reason']));
@@ -96,7 +96,7 @@ void main() {
           ),
           code: 1,
         );
-        problem(result, paths.contains(p) ? 'path' : p);
+        problem(result, p);
       }
       for (final m in ['120000', '160000']) {
         final sha = fixtureCommit(m);
@@ -108,15 +108,18 @@ void main() {
         problem(await lockFiles(c, code: 1), spec);
       }
       checkout(c, fix, {spec: assertion});
+      problem(
+        await lockFiles(c, input: manifest(candidate), code: 1),
+        'does not match HEAD',
+      );
       for (final (input, field) in [
-        (manifest(candidate), 'head'),
         ({...manifest(fix), 'red': ' '}, 'red'),
         ({...manifest(fix), 'digest': digest(assertion)}, 'digest'),
       ]) {
-        problem(await lockFiles(c, input: input, code: 1), field);
+        invalidField(await lockFiles(c, input: input, code: 1), field);
       }
       c.git.current = head;
-      problem(await lockFiles(c, code: 1), 'commit');
+      problem(await lockFiles(c, code: 1), head);
       c.git.current = fix;
       problem(await lockFiles(c, line: 1, code: 1), spec);
       checkout(c, merge, {spec: '$marker\n$assertion'});
@@ -165,10 +168,10 @@ void main() {
         problem(
           result,
           n == 129
-              ? '128'
+              ? '128 files'
               : n == 1
               ? 'test/0'
-              : 'total',
+              : '16 MiB',
         );
     }
     expect(c.events.last['action'], 'lock-tests');
@@ -222,7 +225,12 @@ void main() {
           );
         }
       };
-      problem(await lockFiles(c, code: 1), move);
+      final result = await lockFiles(c, code: 1);
+      if (move == 'snapshot') {
+        refused(result, 'store.snapshot_changed');
+      } else {
+        problem(result, 'HEAD moved');
+      }
       expect(c.events, hasLength(1));
     });
   }

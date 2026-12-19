@@ -60,23 +60,33 @@ void main() {
           );
         }
       }
-      await rejectCreate(s, taskBody(), 'parent', parent: c.id);
-      for (final id in [storyId, epicId]) {
-        await rejectCreate(s, work(id), 'graph.parent_kind', parent: c.id);
-      }
-      await rejectCreate(
-        s,
-        taskBody(),
-        'graph.foreign_design_ref',
-        parent: planId,
-        extra: ['--design', '${c.id}#context'],
+      problem(
+        await rejectCreate(s, taskBody(), parent: c.id),
+        'generated tasks',
       );
-      await rejectCreate(
-        s,
-        taskBody(),
+      for (final id in [storyId, epicId]) {
+        refused(
+          await rejectCreate(s, work(id), parent: c.id),
+          'graph.parent_kind',
+        );
+      }
+      refused(
+        await rejectCreate(
+          s,
+          taskBody(),
+          parent: planId,
+          extra: ['--design', '${c.id}#context'],
+        ),
+        'graph.foreign_design_ref',
+      );
+      refused(
+        await rejectCreate(
+          s,
+          taskBody(),
+          parent: planId,
+          extra: ['--depends', ids.first],
+        ),
         'graph.foreign_dependency',
-        parent: planId,
-        extra: ['--depends', ids.first],
       );
       final ordinary = await s.task(planId);
       await s.write(
@@ -154,7 +164,7 @@ void main() {
     final q = await proposalScene(
       input: brief(questions: '- [blocking] Which receipt?'),
     );
-    problem(await releaseWork(q, code: 1), 'question');
+    refused(await releaseWork(q, code: 1), 'review.verdict_mismatch');
     expect(children(q), isEmpty);
     final c = await proposalScene(input: brief(hit: 'boundary'));
     await releaseWork(c);

@@ -59,7 +59,10 @@ void main() {
       c.s.answer = 'approve-test ${c.id}';
       refused(await approve(c, assertion, fix, code: 1), 'states.transition');
       c.s.answer = 'accept ${c.id}';
-      problem(await c.s.write('accept', c.id, code: 1), 'candidate');
+      problem(
+        await c.s.write('accept', c.id, code: 1),
+        'does not match candidate',
+      );
       await c.withdraw();
       await reopen(c);
       c.s.answer = 'approve-test ${c.id}';

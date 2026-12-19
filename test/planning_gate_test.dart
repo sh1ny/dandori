@@ -27,7 +27,7 @@ void main() {
           final sha = digest(bad).substring(0, 40);
           checkout(c, sha, {spec: bad});
           final result = await c.submit(code: 1);
-          expect(result.out, contains(spec));
+          problem(result, spec);
         }
         checkout(c, candidate, {spec: assertion, 'test/extra.dart': 'extra'});
         await c.submit();
@@ -83,18 +83,18 @@ void main() {
     await c.submit(from: start);
     c.git.add(head, {file: changed, ...files, helper: 'lost'}, [candidate]);
     c.git.current = head;
-    problem(
+    refused(
       await c.verdict(input: c.envelope(sha: candidate), code: 1),
-      'tree',
+      'code_review.tree_changed',
     );
     c.git.current = candidate;
     await c.verdict();
-    problem(
+    refused(
       await c.finish(input: {...c.evidence(), 'tested': head}, code: 1),
-      'tested',
+      'code_review.tested_mismatch',
     );
     c.git.current = head;
-    problem(await c.finish(code: 1), 'head');
+    refused(await c.finish(code: 1), 'code_review.checkout_mismatch');
     c.git.current = candidate;
     await c.finish();
     expect(c.status, 'done');

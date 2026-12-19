@@ -17,7 +17,7 @@ void main() {
         ['simple | Scan.', 'involved | Scan.'],
         [for (var i = 1; i <= 4; i++) 'simple | Scan $i.'],
       ]) {
-        await rejectCreate(s, brief(bullets: bullets), 'Work');
+        invalidField(await rejectCreate(s, brief(bullets: bullets)), 'Work');
       }
       final id = await s.create(brief());
       expect(id, startsWith('c-'));
@@ -25,7 +25,7 @@ void main() {
         ('Work', '- unknown | Scan.'),
         ('Design', design('state', 'yes', false)),
       ]) {
-        problem(
+        invalidField(
           await s.write(
             'replace',
             id,
@@ -37,7 +37,7 @@ void main() {
           section,
         );
       }
-      problem(
+      invalidField(
         await Project(s.runner, [
           change(s.item(id), text: {'Work': '- simple | '}),
         ]).run(['check'], code: 1),
@@ -160,7 +160,7 @@ void main() {
       '--json',
     ];
     final text = body(brief()).replaceFirst('## Work', '## Edits');
-    problem(
+    invalidField(
       await standalone(
         root,
         args,

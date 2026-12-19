@@ -21,16 +21,22 @@ void refused(Result result, String rule) {
 void problem(Result result, String detail) {
   final errors = rows(jsonDecode(result.out) as Fields, 'errors');
   expect(
-    errors.map((e) => e.values.join(' ').toLowerCase()),
-    anyElement(contains(detail.toLowerCase())),
+    errors
+        .expand((e) => [e['location'], e['field'], e['reason'], e['repair']])
+        .whereType<String>(),
+    anyElement(contains(detail)),
     reason: result.out,
   );
 }
 
-Future<void> rejectCreate(
+void invalidField(Result result, String field) {
+  final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+  expect(errors.map((e) => e['field']), contains(field), reason: result.out);
+}
+
+Future<Result> rejectCreate(
   Project s,
-  Item item,
-  String detail, {
+  Item item, {
   String? parent,
   List<String> extra = const [],
 }) async {
@@ -55,8 +61,8 @@ Future<void> rejectCreate(
     text: body(item),
     code: 1,
   );
-  problem(result, detail);
   expect(s.snapshot(), before);
+  return result;
 }
 
 String fixtureCommit(Object value) =>

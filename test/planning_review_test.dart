@@ -16,7 +16,7 @@ void main() {
       checkout(c, other, {spec: assertion});
       problem(
         await c.s.write('start', idOf(children(c).first), code: 1),
-        'lock',
+        'lock-tests',
       );
       await lockFiles(c);
       refused(await c.submit(code: 1), 'graph.live_child');
@@ -111,7 +111,10 @@ void main() {
       await c.s.write('drop', c.id, reason: 'Continue under $id');
       expect(c.status, 'dropped');
       expect(c.s.item(id).fields['status'], 'draft');
-      await rejectCreate(c.s, taskBody(), 'states.parent_state', parent: id);
+      refused(
+        await rejectCreate(c.s, taskBody(), parent: id),
+        'states.parent_state',
+      );
       await reopen(c);
     },
   );
