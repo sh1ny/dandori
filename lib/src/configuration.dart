@@ -28,6 +28,12 @@ abstract interface class ComparisonSource {
   Future<List<int>> blob(String object);
 }
 
+/// Optional size-query extension for [ComparisonSource] implementations so
+/// callers can enforce byte limits before reading blob contents.
+abstract interface class SizedComparisonSource {
+  Future<int> blobSize(String object);
+}
+
 ComparisonSource gitComparison(String root) => LocalGitComparisonSource(root);
 
 typedef WorkflowHandler = ({

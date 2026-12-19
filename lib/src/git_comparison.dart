@@ -86,12 +86,14 @@ Map<String, String> _sanitizedGitEnvironment() {
 
 /// Read-only local Git [ComparisonSource] that inspects committed objects
 /// directly without touching the working tree or running diff drivers/filters.
-class LocalGitComparisonSource implements ComparisonSource {
+class LocalGitComparisonSource
+    implements ComparisonSource, SizedComparisonSource {
   LocalGitComparisonSource(this.root);
 
   final String root;
   String? _gitExecutable;
   bool _verifiedTopLevel = false;
+  final Map<String, int> _blobSizes = <String, int>{};
 
   void _requireObjectId(String id, String label) {
     if (!_gitObjectIdPattern.hasMatch(id)) {
@@ -190,6 +192,7 @@ class LocalGitComparisonSource implements ComparisonSource {
     final res = await _runGitBytes([
       'ls-tree',
       '-r',
+      '-l',
       '-z',
       '--full-tree',
       commit,
@@ -210,20 +213,42 @@ class LocalGitComparisonSource implements ComparisonSource {
         if (tab <= 0) {
           throw FormatException('Malformed ls-tree record "$record".');
         }
-        final header = record.substring(0, tab).split(' ');
-        if (header.length != 3) {
+        final header = record.substring(0, tab).trim().split(RegExp(r'\s+'));
+        if (header.length != 4) {
           throw FormatException(
             'Malformed ls-tree header "${record.substring(0, tab)}".',
           );
         }
         final mode = header[0];
         final object = header[2];
+        final sizeText = header[3];
+        if (sizeText != '-') {
+          final parsedSize = int.tryParse(sizeText);
+          if (parsedSize != null && parsedSize >= 0) {
+            _blobSizes[object] = parsedSize;
+          }
+        }
         final path = record.substring(tab + 1);
         entries[path] = (mode: mode, object: object);
       }
       start = i + 1;
     }
     return Map<String, TreeEntry>.unmodifiable(entries);
+  }
+
+  @override
+  Future<int> blobSize(String object) async {
+    await _ensureTopLevelRoot();
+    _requireObjectId(object, 'blob object');
+    final cached = _blobSizes[object];
+    if (cached != null) return cached;
+    final text = await _runGitText(['cat-file', '-s', object]);
+    final parsed = int.tryParse(text);
+    if (parsed == null || parsed < 0) {
+      throw FormatException('Invalid Git blob size "$text" for "$object".');
+    }
+    _blobSizes[object] = parsed;
+    return parsed;
   }
 
   @override

@@ -631,6 +631,45 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
     ));
   }
 
+  // Check per-file and aggregate byte limits before reading any blob bytes
+  // when the comparison source exposes object sizes.
+  if (comparison is SizedComparisonSource) {
+    final sized = comparison as SizedComparisonSource;
+    final sizeCache = <String, int>{};
+    var preflightTotal = 0;
+    for (final item in resolvedTreeEntries) {
+      final objectId = item.entry.object;
+      var byteSize = sizeCache[objectId];
+      if (byteSize == null) {
+        try {
+          byteSize = await sized.blobSize(objectId);
+        } catch (e) {
+          return fail(
+            'test_lock.blob_unreadable',
+            'Unable to inspect size of blob "$objectId" for "${item.path}": $e',
+            field: 'files',
+          );
+        }
+        sizeCache[objectId] = byteSize;
+      }
+      if (byteSize > policy.maxFileBytes) {
+        return fail(
+          'test_lock.file_too_large',
+          'File "${item.path}" is $byteSize bytes, exceeding the per-file limit of ${_formatByteLimit(policy.maxFileBytes)}.',
+          field: 'files',
+        );
+      }
+      preflightTotal += byteSize;
+      if (preflightTotal > policy.maxTotalBytes) {
+        return fail(
+          'test_lock.total_too_large',
+          'Manifest total size $preflightTotal bytes exceeds the aggregate limit of ${_formatByteLimit(policy.maxTotalBytes)}.',
+          field: 'files',
+        );
+      }
+    }
+  }
+
   // Read and hash each distinct blob once per command while enforcing per-file
   // and aggregate byte limits.
   final blobCache = <String, ({List<int> bytes, String sha256})>{};
@@ -980,15 +1019,16 @@ Diagnostic? checkAncestorTestLocked(SnapshotCheckContext ctx) {
     if (ancKind.testLock == null) continue;
     if (isTestLocked(ctx.graph, ancId)) continue;
     final lockTransition = findTestLockTransition(ancKind);
-    final lockAction = lockTransition?.action ?? 'lock-tests';
+    final lockAction = lockTransition?.action;
     final repairCmd = lockTransition == null
         ? 'Lock tests on "$ancId" first.'
         : 'Run "${formatTransitionCommand(graph: ctx.graph, id: ancId, transition: lockTransition, revision: ctx.graph.byId[ancId]!.revision)}" first.';
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.ancestor_unlocked',
-      reason:
-          'Parent "${ancKind.name}" "$ancId" has not run "$lockAction" yet; "${ctx.action}" on "${ctx.id}" is unavailable until tests are locked.',
+      reason: lockAction != null
+          ? 'Parent "${ancKind.name}" "$ancId" has not run "$lockAction" yet; "${ctx.action}" on "${ctx.id}" is unavailable until tests are locked.'
+          : 'Parent "${ancKind.name}" "$ancId" has not locked its tests yet; "${ctx.action}" on "${ctx.id}" is unavailable until tests are locked.',
       repair: repairCmd,
     );
   }
@@ -1002,15 +1042,16 @@ Diagnostic? checkTestLocked(SnapshotCheckContext ctx) {
   if (kindSpec.testLock == null) return null;
   if (isTestLocked(ctx.graph, ctx.id)) return null;
   final lockTransition = findTestLockTransition(kindSpec);
-  final lockAction = lockTransition?.action ?? 'lock-tests';
+  final lockAction = lockTransition?.action;
   final repairCmd = lockTransition == null
       ? 'Lock tests on "${ctx.id}" first.'
       : 'Run "${formatTransitionCommand(graph: ctx.graph, id: ctx.id, transition: lockTransition, revision: ctx.graph.byId[ctx.id]!.revision)}" first.';
   return Diagnostic(
     location: ctx.id,
     rule: 'test_lock.required',
-    reason:
-        '"${kindSpec.name}" "${ctx.id}" must run "$lockAction" before "${ctx.action}".',
+    reason: lockAction != null
+        ? '"${kindSpec.name}" "${ctx.id}" must run "$lockAction" before "${ctx.action}".'
+        : '"${kindSpec.name}" "${ctx.id}" must lock its tests before "${ctx.action}".',
     repair: repairCmd,
   );
 }
@@ -1069,16 +1110,31 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
 
   final cache = blobCache ?? <String, ({List<int> bytes, String sha256})>{};
   final rawFiles = (lockState.manifest!['files'] as List).cast<Fields>();
+  final manifestPolicy = lockState.manifest!['policy'] as Fields;
+  final maxFileBytes = manifestPolicy['maxFileBytes'] as int;
+  final maxTotalBytes = manifestPolicy['maxTotalBytes'] as int;
   final proofFiles = <Fields>[];
   final activeGrants = <Fields>[];
+  var totalCheckedBytes = 0;
 
+  // Resolve tree entries and enforce size bounds before reading blob bytes
+  // when the comparison source supports size queries.
+  final resolved =
+      <
+        ({
+          String path,
+          String expectedMode,
+          String expectedSha256,
+          int? pendingLine,
+          String? strippedSha256,
+          TreeEntry treeEntry,
+        })
+      >[];
   for (final entry in rawFiles) {
     final exp = lockState.effectiveExpectationFor(entry);
     final path = exp.path;
     final expectedMode = exp.mode;
     final expectedSha256 = exp.sha256;
-    final pendingLine = exp.pendingLine;
-    final strippedSha256 = exp.strippedSha256;
     if (exp.grantPosition != null) {
       activeGrants.add({
         'path': path,
@@ -1102,6 +1158,60 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
         'Restore the Git file mode of "$path" to "$expectedMode".',
       );
     }
+    resolved.add((
+      path: path,
+      expectedMode: expectedMode,
+      expectedSha256: expectedSha256,
+      pendingLine: exp.pendingLine,
+      strippedSha256: exp.strippedSha256,
+      treeEntry: treeEntry,
+    ));
+  }
+
+  if (comparison is SizedComparisonSource) {
+    final sized = comparison as SizedComparisonSource;
+    final sizeCache = <String, int>{};
+    var preflightTotal = 0;
+    for (final item in resolved) {
+      final oid = item.treeEntry.object;
+      var byteSize = sizeCache[oid];
+      if (byteSize == null) {
+        try {
+          byteSize = await sized.blobSize(oid);
+        } catch (e) {
+          return fail(
+            'test_lock.blob_unreadable',
+            'Unable to inspect size of blob "$oid" for locked file "${item.path}" in commit "$commit": $e',
+            'Ensure all blobs for "$commit" are available in Git.',
+          );
+        }
+        sizeCache[oid] = byteSize;
+      }
+      if (byteSize > maxFileBytes) {
+        return fail(
+          'test_lock.file_too_large',
+          'Locked file "${item.path}" in commit "$commit" is $byteSize bytes, exceeding ${_formatByteLimit(maxFileBytes)}.',
+          'Restore "${item.path}" to the locked revision.',
+        );
+      }
+      preflightTotal += byteSize;
+      if (preflightTotal > maxTotalBytes) {
+        return fail(
+          'test_lock.total_too_large',
+          'Locked files total size $preflightTotal bytes in commit "$commit" exceeds ${_formatByteLimit(maxTotalBytes)}.',
+          'Restore the locked files to the expected revisions.',
+        );
+      }
+    }
+  }
+
+  for (final item in resolved) {
+    final path = item.path;
+    final expectedMode = item.expectedMode;
+    final expectedSha256 = item.expectedSha256;
+    final pendingLine = item.pendingLine;
+    final strippedSha256 = item.strippedSha256;
+    final treeEntry = item.treeEntry;
 
     var cached = cache[treeEntry.object];
     if (cached == null) {
@@ -1115,8 +1225,23 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
           'Ensure all blobs for "$commit" are available in Git.',
         );
       }
+      if (bytes.length > maxFileBytes) {
+        return fail(
+          'test_lock.file_too_large',
+          'Locked file "$path" in commit "$commit" is ${bytes.length} bytes, exceeding ${_formatByteLimit(maxFileBytes)}.',
+          'Restore "$path" to the locked revision.',
+        );
+      }
       cached = (bytes: bytes, sha256: _sha256Bytes(bytes));
       cache[treeEntry.object] = cached;
+    }
+    totalCheckedBytes += cached.bytes.length;
+    if (totalCheckedBytes > maxTotalBytes) {
+      return fail(
+        'test_lock.total_too_large',
+        'Locked files total size $totalCheckedBytes bytes in commit "$commit" exceeds ${_formatByteLimit(maxTotalBytes)}.',
+        'Restore the locked files to the expected revisions.',
+      );
     }
 
     final observedSha256 = cached.sha256;
@@ -1562,6 +1687,27 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
       'Replacement "$path" in commit "$commit" has mode "${treeEntry.mode}", expected "${currentExp.mode}".',
       field: 'path',
     );
+  }
+
+  if (comparison is SizedComparisonSource) {
+    final sized = comparison as SizedComparisonSource;
+    final int replacementSize;
+    try {
+      replacementSize = await sized.blobSize(treeEntry.object);
+    } catch (e) {
+      return fail(
+        'test_lock.grant_blob_unreadable',
+        'Unable to inspect replacement blob "${treeEntry.object}" for "$path": $e',
+        field: 'commit',
+      );
+    }
+    if (replacementSize > policy.maxFileBytes) {
+      return fail(
+        'test_lock.file_too_large',
+        'Replacement "$path" is $replacementSize bytes, exceeding ${_formatByteLimit(policy.maxFileBytes)}.',
+        field: 'path',
+      );
+    }
   }
 
   final List<int> newBytes;

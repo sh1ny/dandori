@@ -1888,12 +1888,12 @@ class _WorkflowCompiler {
         if (testLockNode != null) {
           final tmap = _asMap(testLockNode, 'format "$fid" testLock');
           _checkClosedKeys(tmap, _testLockKeys, 'format "$fid" testLock');
-          final directory = _optString(tmap, 'directory') ?? 'test';
+          final directory = _reqString(tmap, 'directory');
           final dirErr = validateTestLockDirectory(directory);
           if (dirErr != null) {
             _fail(tmap['directory'] ?? tmap, 'Format "$fid" testLock $dirErr');
           }
-          final marker = _optString(tmap, 'marker') ?? "@Tags(['pending'])";
+          final marker = _reqString(tmap, 'marker');
           final markerErr = validateTestLockMarker(marker);
           if (markerErr != null) {
             _fail(tmap['marker'] ?? tmap, 'Format "$fid" testLock $markerErr');
@@ -3106,6 +3106,31 @@ class _WorkflowCompiler {
             'Step "${ps.spec.id}" in format "${pf.id}" is unreachable from initial step "${pf.initialStepId}".',
           );
         }
+      }
+
+      // Validate testLock <-> testLockManifest transition pairing on this format.
+      final lockTransitions = [
+        for (final pt in formatTransitions)
+          if (pt.spec.checks.contains(testLockManifestCheckName)) pt,
+      ];
+      if (pf.testLock != null) {
+        if (lockTransitions.isEmpty) {
+          _fail(
+            pf.node['testLock'] ?? pf.node,
+            'Format "${pf.id}" declares testLock without a transition carrying "$testLockManifestCheckName".',
+          );
+        }
+        if (lockTransitions.length > 1) {
+          _fail(
+            lockTransitions[1].node,
+            'Format "${pf.id}" declares more than one transition carrying "$testLockManifestCheckName".',
+          );
+        }
+      } else if (lockTransitions.isNotEmpty) {
+        _fail(
+          lockTransitions.first.node,
+          'Transition "${lockTransitions.first.id}" carries "$testLockManifestCheckName" on format "${pf.id}" which does not declare testLock.',
+        );
       }
 
       // 2. Acyclicity after removing all loop-marked edges (including self-edges).
