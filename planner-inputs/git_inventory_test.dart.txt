@@ -83,8 +83,14 @@ void main() {
       ]) {
         await expectLater(s.isAncestor(base, candidate), throwsFormatException);
       }
+      final parents = '$candidate $base $head';
+      expect(await reader(utf8.encode('$parents\n')).parents(candidate), [
+        base,
+        head,
+      ]);
+      // Valid IDs without the final LF are an incomplete rev-list record.
       await expectLater(
-        reader(utf8.encode('$candidate $base')).parents(candidate),
+        reader(utf8.encode(parents)).parents(candidate),
         throwsFormatException,
       );
     },
