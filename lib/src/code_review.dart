@@ -1293,6 +1293,17 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
       if (r is Map<String, Object?> && r['id'] is String) r['id'] as String,
   };
   if (st.hasSubmitted) {
+    if (st.implementer != null && ctx.actor != st.implementer) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.person',
+        rule: 'code_review.wrong_implementer',
+        reason:
+            'submit-code actor does not match active implementer "${st.implementer!.person}".',
+        repair:
+            'Restore the active implementer or preceding reassign-code event.',
+      );
+    }
     if (st.pinnedBase != null && base != st.pinnedBase) {
       return Diagnostic(
         location: ctx.id,
@@ -2362,11 +2373,13 @@ Diagnostic? checkCodeReviewReleaseGate(
   required String targetStepId,
 }) {
   final state = codeReviewStateOf(ctx.graph, ctx.id);
+  final policy = state?.pinnedPolicy;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final status = ctx.graph.statusOf(ctx.id);
   final step = kindSpec.stepsByStatus[status];
-  final limit = step?.roundLimit ?? 3;
-  final configuredRelease = step?.release ?? 'story-v2-handoff';
+  final limit = (policy?['roundLimit'] as int?) ?? step?.roundLimit ?? 3;
+  final configuredRelease =
+      (policy?['release'] as String?) ?? step?.release ?? 'story-v2-handoff';
   final batchRound = state?.batchRound ?? 1;
   if (batchRound >= limit && configuredRelease == targetStepId) {
     return null;
@@ -2378,4 +2391,165 @@ Diagnostic? checkCodeReviewReleaseGate(
         'Batch round $batchRound has not reached release target "$targetStepId" (limit $limit, release "$configuredRelease").',
     repair: 'Continue fixing until the round limit is reached.',
   );
+}
+
+const Set<String> _reassignInputKeys = {'person', 'agent'};
+
+/// Synchronous prepare handler for `reassign-code`.
+TransitionPrepareResult prepareCodeReviewReassign(
+  TransitionPrepareContext ctx,
+) {
+  TransitionPrepareResult fail(String rule, String reason, String repair) => (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: 'report',
+        rule: rule,
+        reason: reason,
+        repair: repair,
+      ),
+    ],
+  );
+
+  final state = codeReviewStateOf(ctx.graph, ctx.id);
+  if (state == null || !state.hasSubmitted) {
+    return fail(
+      'code_review.no_submission',
+      'Item "${ctx.id}" has no prior code review submission to reassign.',
+      'Submit code before reassigning.',
+    );
+  }
+
+  final raw = ctx.rawInput;
+  if (raw == null || raw.trim().isEmpty) {
+    return fail(
+      'code_review.missing_input',
+      'reassign-code requires a JSON payload specifying the replacement implementer.',
+      'Pass --text-file with {"person": "...", "agent": "..."}.',
+    );
+  }
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(raw);
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.invalid_json',
+      'Reassign JSON is invalid: ${error.message}',
+      'Fix the JSON syntax and retry.',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    return fail(
+      'code_review.invalid_json',
+      'Reassign payload must be a JSON object.',
+      'Pass {"person": "...", "agent": "..."}.',
+    );
+  }
+  for (final k in decoded.keys) {
+    if (!_reassignInputKeys.contains(k)) {
+      return fail(
+        'code_review.unknown_key',
+        'Reassign payload contains unsupported key "$k".',
+        'Allowed keys are: person, agent.',
+      );
+    }
+  }
+  final person = decoded['person'];
+  final agent = decoded['agent'];
+  if (person is! String || person.trim().isEmpty) {
+    return fail(
+      'code_review.invalid_actor',
+      'Reassign payload requires a nonblank "person".',
+      'Provide a nonblank "person" for the new implementer.',
+    );
+  }
+  if (agent != null && (agent is! String || agent.trim().isEmpty)) {
+    return fail(
+      'code_review.invalid_actor',
+      'Reassign payload "agent" must be a nonblank string when provided.',
+      'Provide a nonblank "agent" or omit it.',
+    );
+  }
+  final replacement = ActorPair(person, agent as String?);
+  if (state.implementer != null && replacement == state.implementer) {
+    return fail(
+      'code_review.same_implementer',
+      'Replacement implementer must differ from the current implementer.',
+      'Assign a different person or agent to take over.',
+    );
+  }
+
+  final report = <String, Object?>{
+    'person': person,
+    if (agent != null) 'agent': agent,
+  };
+  return (
+    eventFields: <String, Object?>{'report': report},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{'implementer': report},
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Replay invariant for `reassign-code`.
+Diagnostic? replayCodeReviewReassign(ReplayCheckContext ctx) {
+  final report = ctx.event['report'];
+  if (report is! Map<String, Object?>) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.missing_report',
+      reason:
+          'reassign-code event is missing its replacement implementer report.',
+      repair: 'Restore the protected reassign-code report.',
+    );
+  }
+  final person = report['person'];
+  final agent = report['agent'];
+  if (person is! String ||
+      person.trim().isEmpty ||
+      (agent != null && (agent is! String || agent.trim().isEmpty))) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.invalid_report',
+      reason: 'reassign-code report has invalid implementer identity.',
+      repair: 'Restore a valid replacement implementer.',
+    );
+  }
+  final st = _stateFor(ctx.state);
+  final replacement = ActorPair(person, agent as String?);
+  if (st.implementer != null && replacement == st.implementer) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.same_implementer',
+      reason: 'reassign-code did not change the implementer.',
+      repair: 'Assign a different implementer on handoff.',
+    );
+  }
+  st.implementer = replacement;
+  st.batchRound = 1;
+  return null;
+}
+
+/// Replay invariant for `authorize-code`: resets batchRound without swapping
+/// the active implementer.
+Diagnostic? replayCodeReviewAuthorize(ReplayCheckContext ctx) {
+  final st = _stateFor(ctx.state);
+  st.batchRound = 1;
+  return null;
+}
+
+/// Replay invariant for `revise-code`: increments batchRound when returning to
+/// fixing so subsequent rounds count against the batch limit.
+Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
+  final st = _stateFor(ctx.state);
+  if (ctx.event['to'] == 'fixing') {
+    st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
+  }
+  return null;
 }

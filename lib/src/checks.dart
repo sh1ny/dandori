@@ -812,6 +812,19 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       replay: replayCodeReviewVerdict,
       prepareAsync: prepareCodeReviewVerdictAsync,
     ),
+    'codeReviewReassign': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewReassign,
+      prepare: prepareCodeReviewReassign,
+    ),
+    'codeReviewAuthorize': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewAuthorize,
+    ),
+    'codeReviewRevise': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewRevise,
+    ),
     'codeReviewReleaseHandoff': RegisteredCheck(
       snapshot: (ctx) =>
           checkCodeReviewReleaseGate(ctx, targetStepId: 'story-v2-handoff'),

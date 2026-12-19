@@ -767,18 +767,26 @@ transitions:
     actor: assignee
     suggest: false
     requiredFields: [reason]
+    guards:
+      - {id: code-review-revise, name: codeReviewRevise}
     edges:
+      - {id: to-handoff, from: story-v2-reviewed, to: story-v2-handoff, gates: [code-review-release-handoff]}
+      - {id: to-decision, from: story-v2-reviewed, to: owner-decision, gates: [code-review-release-decision]}
       - {id: to-fixing, from: story-v2-reviewed, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-reassign-code
     command: reassign-code
     actor: owner
-    requiredFields: [reason]
+    requiredFields: [reason, report]
+    guards:
+      - {id: code-review-reassign, name: codeReviewReassign}
     edges:
       - {id: to-fixing, from: story-v2-handoff, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-authorize-code
     command: authorize-code
     actor: owner
     requiredFields: [reason]
+    guards:
+      - {id: code-review-authorize, name: codeReviewAuthorize}
     edges:
       - {id: to-fixing, from: owner-decision, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-block
