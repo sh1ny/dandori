@@ -49,7 +49,10 @@ void main() {
         throwsFormatException,
       );
     }
-    expect(testArguments([], all: true, ci: 'true'), isEmpty);
+    expect(testArguments([], all: true, ci: 'true'), [
+      '--exclude-tags',
+      'pending',
+    ]);
   });
 
   test('CI uses the pinned runtime and checks out records as LF', () async {

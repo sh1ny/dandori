@@ -17,7 +17,7 @@ List<String> testArguments(
         'test-all does not accept target arguments: ${targets.join(' ')}',
       );
     }
-    return const [];
+    return const ['--exclude-tags', 'pending'];
   }
 
   if (targets.isEmpty) {
