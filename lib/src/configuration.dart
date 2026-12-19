@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:crypto/crypto.dart';
+
 import 'checks.dart';
 import 'codec.dart';
 import 'default_workflow_bundle.dart';
@@ -68,6 +70,8 @@ Future<ConfiguredWorkflow> loadWorkflow({
   yaml_subset.YamlMapNode baseNode;
   final patchNodes = <yaml_subset.YamlMapNode>[];
 
+  final initialSources = <WorkflowSource>[];
+
   if (project == null) {
     baseNode = yaml_subset.parseWorkflowYamlNode((
       name: 'default.yaml',
@@ -75,6 +79,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
     ));
   } else {
     final projectCopy = copyWorkflowSource(project);
+    initialSources.add(projectCopy);
     final parsedProject = yaml_subset.parseWorkflowYamlNode(projectCopy);
     final typeNode = parsedProject['type'];
     final docType = typeNode is yaml_subset.YamlScalarNode
@@ -96,9 +101,9 @@ Future<ConfiguredWorkflow> loadWorkflow({
   }
 
   for (final patchSource in patches) {
-    patchNodes.add(
-      yaml_subset.parseWorkflowYamlNode(copyWorkflowSource(patchSource)),
-    );
+    final patchCopy = copyWorkflowSource(patchSource);
+    initialSources.add(patchCopy);
+    patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
   yaml_subset.YamlMapNode effectiveNode = baseNode;
@@ -129,6 +134,11 @@ Future<ConfiguredWorkflow> loadWorkflow({
     rethrow;
   }
 
+  final initialDigests = List<({String name, String digest})>.unmodifiable([
+    for (final s in initialSources)
+      (name: s.name, digest: sha256.convert(s.bytes).toString()),
+  ]);
+
   final codec = MarkdownCodec(
     workflow: compiled.workflow,
     validateRecord: assertRecordIntegrity,
@@ -136,6 +146,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
   return ConfiguredWorkflowRunner(
     codec: codec,
     registry: compiled.registry,
+    initialSourceDigests: initialDigests,
     rereadSources: rereadSources,
   );
 }

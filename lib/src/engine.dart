@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
+
 import 'checks.dart';
 import 'codec.dart';
+import 'configuration.dart' show WorkflowSource;
 import 'discovery.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
@@ -287,11 +290,19 @@ class _UsageError implements Exception {
 }
 
 class DandoriEngine {
-  DandoriEngine({required this.codec, CheckRegistry? registry})
-    : registry = registry ?? defaultCheckRegistry;
+  DandoriEngine({
+    required this.codec,
+    CheckRegistry? registry,
+    this.initialSourceDigests,
+    this.rereadSources,
+    this.warnings = const [],
+  }) : registry = registry ?? defaultCheckRegistry;
 
   final DocumentCodec codec;
   final CheckRegistry registry;
+  final List<({String name, String digest})>? initialSourceDigests;
+  final Future<List<WorkflowSource>> Function()? rereadSources;
+  final List<Fields> warnings;
 
   Workflow get workflow => codec.workflow;
 
@@ -1178,17 +1189,21 @@ class DandoriEngine {
       }
     }
 
-    return await store.locked((snapshot) async {
+    final phase1 = await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
+      final beforeFingerprint = _snapshotFingerprint(existingRecords);
       final graph = _analyzeSnapshot(
         snapshot,
         requireStoreExists: !kindSpec.isRoot,
       );
       if (!graph.isValid) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: graph.diagnostics,
+        return (
+          done: _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: graph.diagnostics,
+          ),
+          staged: null,
         );
       }
 
@@ -1197,64 +1212,77 @@ class DandoriEngine {
       if (!kindSpec.isRoot) {
         final parentRes = resolveGlobalId(graph, rawParent!, field: 'parent');
         if (!parentRes.isOk) {
-          return _errorResult(
-            code: parentRes.failure!.code,
-            json: args.json,
-            diagnostics: [parentRes.failure!.diagnostic],
+          return (
+            done: _errorResult(
+              code: parentRes.failure!.code,
+              json: args.json,
+              diagnostics: [parentRes.failure!.diagnostic],
+            ),
+            staged: null,
           );
         }
         resolvedParent = parentRes.id!;
         final parentKind = graph.kindOf(resolvedParent);
         final parentStatus = graph.statusOf(resolvedParent);
         if (!parentKind.allowedChildren.contains(kindSpec.name)) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: resolvedParent,
-                field: 'parent',
-                rule: 'graph.parent_kind',
-                reason:
-                    'Parent "$resolvedParent" (${parentKind.name}) cannot own a "${kindSpec.name}".',
-                repair: 'Choose a parent kind that permits "${kindSpec.name}".',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: resolvedParent,
+                  field: 'parent',
+                  rule: 'graph.parent_kind',
+                  reason:
+                      'Parent "$resolvedParent" (${parentKind.name}) cannot own a "${kindSpec.name}".',
+                  repair:
+                      'Choose a parent kind that permits "${kindSpec.name}".',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         if (!parentKind.canHaveChildrenIn.contains(parentStatus)) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: resolvedParent,
-                field: 'parent',
-                rule: 'states.parent_state',
-                reason:
-                    'Parent "$resolvedParent" (${parentKind.name}) in status "$parentStatus" cannot accept new children.',
-                repair: 'Choose an eligible parent before adding children.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: resolvedParent,
+                  field: 'parent',
+                  rule: 'states.parent_state',
+                  reason:
+                      'Parent "$resolvedParent" (${parentKind.name}) in status "$parentStatus" cannot accept new children.',
+                  repair: 'Choose an eligible parent before adding children.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         rootPlanId = graph.rootPlanById[resolvedParent]!;
         final rootKind = graph.kindOf(rootPlanId);
         final rootStatus = graph.statusOf(rootPlanId);
         if (!rootKind.canHaveChildrenIn.contains(rootStatus)) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: rootPlanId,
-                field: 'parent',
-                rule: 'states.plan_not_accepted',
-                reason:
-                    'Owning root "$rootPlanId" is "$rootStatus" and cannot accept new children.',
-                repair: 'Advance "$rootPlanId" to an eligible status first.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: rootPlanId,
+                  field: 'parent',
+                  rule: 'states.plan_not_accepted',
+                  reason:
+                      'Owning root "$rootPlanId" is "$rootStatus" and cannot accept new children.',
+                  repair: 'Advance "$rootPlanId" to an eligible status first.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
       }
@@ -1264,73 +1292,90 @@ class DandoriEngine {
       for (final rawDep in rawDepends) {
         final depRes = resolveGlobalId(graph, rawDep, field: 'depends');
         if (!depRes.isOk) {
-          return _errorResult(
-            code: depRes.failure!.code,
-            json: args.json,
-            diagnostics: [depRes.failure!.diagnostic],
+          return (
+            done: _errorResult(
+              code: depRes.failure!.code,
+              json: args.json,
+              diagnostics: [depRes.failure!.diagnostic],
+            ),
+            staged: null,
           );
         }
         final depId = depRes.id!;
         if (!seenDeps.add(depId)) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: depId,
-                field: 'depends',
-                rule: 'graph.duplicate_dependency',
-                reason: 'Duplicate dependency "$depId".',
-                repair: 'List each dependency at most once.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: depId,
+                  field: 'depends',
+                  rule: 'graph.duplicate_dependency',
+                  reason: 'Duplicate dependency "$depId".',
+                  repair: 'List each dependency at most once.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         final depKind = graph.kindOf(depId);
         if (!depKind.allowsDependencyTarget) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: depId,
-                field: 'depends',
-                rule: 'graph.dependency_kind',
-                reason: 'Cannot depend on "$depId" of kind "${depKind.name}".',
-                repair: 'Depend only on allowed dependency target kinds.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: depId,
+                  field: 'depends',
+                  rule: 'graph.dependency_kind',
+                  reason:
+                      'Cannot depend on "$depId" of kind "${depKind.name}".',
+                  repair: 'Depend only on allowed dependency target kinds.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         if (graph.rootPlanById[depId] != rootPlanId) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: depId,
-                field: 'depends',
-                rule: 'graph.foreign_dependency',
-                reason: 'Dependency "$depId" does not belong to "$rootPlanId".',
-                repair: 'Depend only on items in the same root.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: depId,
+                  field: 'depends',
+                  rule: 'graph.foreign_dependency',
+                  reason:
+                      'Dependency "$depId" does not belong to "$rootPlanId".',
+                  repair: 'Depend only on items in the same root.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         if (depKind.droppedStatus != null &&
             graph.statusOf(depId) == depKind.droppedStatus) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: depId,
-                field: 'depends',
-                rule: 'graph.dropped_dependency',
-                reason: 'Cannot depend on dropped item "$depId".',
-                repair: 'Remove the dropped item from --depends.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: depId,
+                  field: 'depends',
+                  rule: 'graph.dropped_dependency',
+                  reason: 'Cannot depend on dropped item "$depId".',
+                  repair: 'Remove the dropped item from --depends.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         resolvedDeps.add(depId);
@@ -1341,41 +1386,50 @@ class DandoriEngine {
       for (final rawRef in rawDesigns) {
         final refRes = resolveDesignAddress(graph, rawRef, field: 'design');
         if (!refRes.isOk) {
-          return _errorResult(
-            code: refRes.failure!.code,
-            json: args.json,
-            diagnostics: [refRes.failure!.diagnostic],
+          return (
+            done: _errorResult(
+              code: refRes.failure!.code,
+              json: args.json,
+              diagnostics: [refRes.failure!.diagnostic],
+            ),
+            staged: null,
           );
         }
         if (refRes.planId != rootPlanId) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: refRes.address!,
-                field: 'design',
-                rule: 'graph.foreign_design_ref',
-                reason:
-                    'Design reference "${refRes.address}" points outside "$rootPlanId".',
-                repair: 'Reference only design blocks from "$rootPlanId".',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: refRes.address!,
+                  field: 'design',
+                  rule: 'graph.foreign_design_ref',
+                  reason:
+                      'Design reference "${refRes.address}" points outside "$rootPlanId".',
+                  repair: 'Reference only design blocks from "$rootPlanId".',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         if (!seenDesigns.add(refRes.address!)) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: refRes.address!,
-                field: 'design',
-                rule: 'graph.duplicate_design_ref',
-                reason: 'Duplicate design reference "${refRes.address}".',
-                repair: 'List each design reference at most once.',
-              ),
-            ],
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: refRes.address!,
+                  field: 'design',
+                  rule: 'graph.duplicate_design_ref',
+                  reason: 'Duplicate design reference "${refRes.address}".',
+                  repair: 'List each design reference at most once.',
+                ),
+              ],
+            ),
+            staged: null,
           );
         }
         resolvedDesigns.add(refRes.address!);
@@ -1421,41 +1475,115 @@ class DandoriEngine {
           if (t.on == TriggerPhase.enter) t,
       ];
       if (enterTriggers.isNotEmpty) {
-        final triggerResult = await executeTriggerActions(
-          workflow: workflow,
-          codec: codec,
-          registry: registry,
-          kindSpec: kindSpec,
-          item: initialCandidate,
-          id: id,
-          revision: null,
-          command: workflow.createAction,
-          actor: ActorPair(person, agent),
-          sourceStepId: null,
-          destinationStepId: initialStep?.id,
-          inputEvidence: const {},
-          preview: args.dryRun,
-          triggers: enterTriggers,
+        return (
+          done: null,
+          staged: (
+            id: id,
+            initialStatus: initialStatus,
+            initialStep: initialStep,
+            initialCandidate: initialCandidate,
+            enterTriggers: enterTriggers,
+            existingRecords: existingRecords,
+            beforeFingerprint: beforeFingerprint,
+          ),
         );
-        if (triggerResult.error != null) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [triggerResult.error!],
-          );
-        }
-        candidateSections.addAll(triggerResult.sectionEdits);
       }
 
-      final Item candidate = (
-        fields: fields,
-        title: parsedBody.title,
-        sections: candidateSections,
+      final validation = _validateCandidateInGraph(
+        candidate: initialCandidate,
+        existingRecords: existingRecords,
+        replaceId: null,
       );
+      if (validation.diagnostics.isNotEmpty) {
+        return (
+          done: _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: validation.diagnostics,
+          ),
+          staged: null,
+        );
+      }
 
+      if (args.dryRun) {
+        return (
+          done: _writeSuccessResult(
+            json: args.json,
+            id: id,
+            status: initialStatus,
+            revision: validation.revision!,
+            preview: true,
+          ),
+          staged: null,
+        );
+      }
+
+      final configErr = await _verifyConfigurationUnchanged(id);
+      if (configErr != null) {
+        return (
+          done: _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [configErr],
+          ),
+          staged: null,
+        );
+      }
+
+      final stored = await snapshot.create(initialCandidate);
+      return (
+        done: _writeSuccessResult(
+          json: args.json,
+          id: id,
+          status: initialStatus,
+          revision: stored.revision,
+          preview: false,
+        ),
+        staged: null,
+      );
+    });
+
+    if (phase1.done != null) return phase1.done!;
+    final staged = phase1.staged!;
+
+    // Phase 2: execute enter trigger actions outside the store lock.
+    final triggerResult = await executeTriggerActions(
+      workflow: workflow,
+      codec: codec,
+      registry: registry,
+      kindSpec: kindSpec,
+      item: staged.initialCandidate,
+      id: staged.id,
+      revision: null,
+      command: workflow.createAction,
+      actor: ActorPair(person, agent),
+      sourceStepId: null,
+      destinationStepId: staged.initialStep?.id,
+      inputEvidence: const {},
+      preview: args.dryRun,
+      triggers: staged.enterTriggers,
+    );
+    if (triggerResult.error != null) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: [triggerResult.error!],
+      );
+    }
+
+    final candidateSections = Map<String, String>.from(
+      staged.initialCandidate.sections,
+    )..addAll(triggerResult.sectionEdits);
+    final Item candidate = (
+      fields: staged.initialCandidate.fields,
+      title: staged.initialCandidate.title,
+      sections: candidateSections,
+    );
+
+    if (args.dryRun) {
       final validation = _validateCandidateInGraph(
         candidate: candidate,
-        existingRecords: existingRecords,
+        existingRecords: staged.existingRecords,
         replaceId: null,
       );
       if (validation.diagnostics.isNotEmpty) {
@@ -1465,22 +1593,68 @@ class DandoriEngine {
           diagnostics: validation.diagnostics,
         );
       }
+      return _writeSuccessResult(
+        json: args.json,
+        id: staged.id,
+        status: staged.initialStatus,
+        revision: validation.revision!,
+        preview: true,
+      );
+    }
 
-      if (args.dryRun) {
-        return _writeSuccessResult(
+    // Phase 3: reacquire lock, verify config + full snapshot unchanged, commit.
+    return await store.locked((snapshot) async {
+      final configErr = await _verifyConfigurationUnchanged(staged.id);
+      if (configErr != null) {
+        return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
+      }
+      final freshRecords = snapshot.list().toList();
+      if (!_snapshotsEqual(
+        staged.beforeFingerprint,
+        _snapshotFingerprint(freshRecords),
+      )) {
+        return _errorResult(
+          code: 1,
           json: args.json,
-          id: id,
-          status: initialStatus,
-          revision: validation.revision!,
-          preview: true,
+          diagnostics: [
+            Diagnostic(
+              location: staged.id,
+              rule: 'store.snapshot_changed',
+              reason:
+                  'Store snapshot changed while "${workflow.createAction}" was running; commit aborted without retry.',
+              repair: 'Re-run "${workflow.createAction}".',
+            ),
+          ],
         );
       }
-
+      final freshGraph = _analyzeSnapshot(
+        snapshot,
+        requireStoreExists: !kindSpec.isRoot,
+      );
+      if (!freshGraph.isValid) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: freshGraph.diagnostics,
+        );
+      }
+      final validation = _validateCandidateInGraph(
+        candidate: candidate,
+        existingRecords: freshRecords,
+        replaceId: null,
+      );
+      if (validation.diagnostics.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: validation.diagnostics,
+        );
+      }
       final stored = await snapshot.create(candidate);
       return _writeSuccessResult(
         json: args.json,
-        id: id,
-        status: initialStatus,
+        id: staged.id,
+        status: staged.initialStatus,
         revision: stored.revision,
         preview: false,
       );
@@ -1802,6 +1976,11 @@ class DandoriEngine {
         );
       }
 
+      final configErr = await _verifyConfigurationUnchanged(id);
+      if (configErr != null) {
+        return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
+      }
+
       final saved = await snapshot.replace(id, expectedRevision, candidate);
       return _writeSuccessResult(
         json: args.json,
@@ -2096,6 +2275,11 @@ class DandoriEngine {
         );
       }
 
+      final configErr = await _verifyConfigurationUnchanged(id);
+      if (configErr != null) {
+        return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
+      }
+
       final saved = await snapshot.replace(id, target.revision, candidate);
       return _writeSuccessResult(
         json: args.json,
@@ -2220,31 +2404,30 @@ class DandoriEngine {
     final actor = ActorPair(person, agent);
     final targetInput = args.positionals.single;
 
-    final precheck = await store.locked((snapshot) async {
+    final phase1 = await store.locked((snapshot) async {
       final existingRecords = snapshot.list().toList();
+      final beforeFingerprint = _snapshotFingerprint(existingRecords);
       final graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return (
-          error: _errorResult(
+          done: _errorResult(
             code: 1,
             json: args.json,
             diagnostics: graph.diagnostics,
           ),
-          prompt: null,
-          applied: null,
+          staged: null,
         );
       }
 
       final resolved = resolveGlobalId(graph, targetInput);
       if (!resolved.isOk) {
         return (
-          error: _errorResult(
+          done: _errorResult(
             code: resolved.failure!.code,
             json: args.json,
             diagnostics: [resolved.failure!.diagnostic],
           ),
-          prompt: null,
-          applied: null,
+          staged: null,
         );
       }
 
@@ -2254,7 +2437,7 @@ class DandoriEngine {
       final transition = kindSpec.transitions[action];
       if (transition == null) {
         return (
-          error: _errorResult(
+          done: _errorResult(
             code: 1,
             json: args.json,
             diagnostics: [
@@ -2267,12 +2450,11 @@ class DandoriEngine {
               ),
             ],
           ),
-          prompt: null,
-          applied: null,
+          staged: null,
         );
       }
 
-      final checkError = await _checkTransitionPreconditions(
+      final checkError = await _checkTransitionSyncPreconditions(
         graph: graph,
         id: id,
         expectedRevision: expectedRevision,
@@ -2281,22 +2463,22 @@ class DandoriEngine {
         cliOptions: args.options,
         terminal: terminal,
         readText: readText,
-        preview: args.dryRun,
       );
       if (checkError.error != null) {
         return (
-          error: _errorResult(
+          done: _errorResult(
             code: checkError.error!.code,
             json: args.json,
             diagnostics: checkError.error!.diagnostics,
           ),
-          prompt: null,
-          applied: null,
+          staged: null,
         );
       }
 
-      final extraEventFields = checkError.eventFields;
-      final sectionEdits = checkError.sectionEdits;
+      final extraEventFields = Map<String, Object?>.from(
+        checkError.eventFields,
+      );
+      final sectionEdits = Map<String, String>.from(checkError.sectionEdits);
       final extraResultData = Map<String, Object?>.from(
         checkError.extraResultData,
       );
@@ -2319,13 +2501,12 @@ class DandoriEngine {
           );
           if (mergeError != null) {
             return (
-              error: _errorResult(
+              done: _errorResult(
                 code: 1,
                 json: args.json,
                 diagnostics: [mergeError],
               ),
-              prompt: null,
-              applied: null,
+              staged: null,
             );
           }
         }
@@ -2334,71 +2515,82 @@ class DandoriEngine {
       final needsInteractivePrompt = transition.checks.any(
         (name) => registry.lookup(name).requiresInteractiveTerminal,
       );
+      final currentStatus = graph.statusOf(id);
+      final replay = graph.replays[id]!;
+      final hasAsyncHandlers = _transitionHasAsyncHandlers(
+        kindSpec,
+        transition,
+        currentStatus,
+        replay.statusBeforeLatestBlock,
+      );
 
-      if (needsInteractivePrompt) {
-        if (args.dryRun) {
-          final candidate = _buildTransitionCandidate(
-            graph: graph,
-            id: id,
-            transition: transition,
-            actor: actor,
-            cliOptions: args.options,
-            timestamp: formatUtcTimestamp(now()),
-            extraEventFields: extraEventFields,
-            sectionEdits: sectionEdits,
-            overrideTargetStatus: checkError.selectedTargetStatus,
-          );
-          final validation = _validateCandidateInGraph(
-            candidate: candidate.item,
-            existingRecords: existingRecords,
-            replaceId: id,
-          );
-          if (validation.diagnostics.isNotEmpty) {
-            return (
-              error: _errorResult(
-                code: 1,
-                json: args.json,
-                diagnostics: validation.diagnostics,
-              ),
-              prompt: null,
-              applied: null,
-            );
+      if (hasAsyncHandlers || needsInteractivePrompt) {
+        String? promptText;
+        if (needsInteractivePrompt && !args.dryRun) {
+          final promptBuffer = StringBuffer()
+            ..writeln('Confirm $action of "${stored.item.title}" ($id)')
+            ..writeln('Revision: ${stored.revision}')
+            ..writeln('Review: ${replay.latestPassReview}');
+          for (final section in promptSections) {
+            promptBuffer.write(section);
+            if (!section.endsWith('\n')) {
+              promptBuffer.writeln();
+            }
           }
-          return (
-            error: null,
-            prompt: null,
-            applied: _writeSuccessResult(
-              json: args.json,
-              id: id,
-              status: candidate.targetStatus,
-              revision: validation.revision!,
-              preview: true,
-              note: transition.successNote,
-              extraData: extraResultData,
-              extraPlain: promptSections.join('\n'),
-            ),
+          promptBuffer.write(
+            'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
           );
+          promptText = promptBuffer.toString();
         }
-
-        final replay = graph.replays[id]!;
-        final promptBuffer = StringBuffer()
-          ..writeln('Confirm $action of "${stored.item.title}" ($id)')
-          ..writeln('Revision: ${stored.revision}')
-          ..writeln('Review: ${replay.latestPassReview}');
-        for (final section in promptSections) {
-          promptBuffer.write(section);
-          if (!section.endsWith('\n')) {
-            promptBuffer.writeln();
-          }
-        }
-        promptBuffer.write(
-          'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
-        );
         return (
-          error: null,
-          prompt: (id: id, text: promptBuffer.toString()),
-          applied: null,
+          done: null,
+          staged: (
+            id: id,
+            kindSpec: kindSpec,
+            transition: transition,
+            currentStatus: currentStatus,
+            graph: graph,
+            existingRecords: existingRecords,
+            beforeFingerprint: beforeFingerprint,
+            eventFields: extraEventFields,
+            sectionEdits: sectionEdits,
+            extraResultData: extraResultData,
+            promptSections: promptSections,
+            needsInteractivePrompt: needsInteractivePrompt,
+            promptText: promptText,
+            hasAsyncHandlers: hasAsyncHandlers,
+          ),
         );
+      }
+
+      // Fast path: purely synchronous built-in gates, no triggers, no prompt.
+      String? selectedTargetStatus;
+      if (transition.edges.isNotEmpty) {
+        final inputEvidence = _collectCliInputEvidence(
+          transition,
+          args.options,
+        );
+        final selection = await selectTransitionEdge(
+          graph: graph,
+          id: id,
+          transition: transition,
+          currentStatus: currentStatus,
+          actor: actor,
+          terminal: terminal,
+          inputEvidence: inputEvidence,
+          preview: args.dryRun,
+        );
+        if (selection.error != null) {
+          return (
+            done: _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [selection.error!],
+            ),
+            staged: null,
+          );
+        }
+        selectedTargetStatus = selection.targetStatus;
       }
 
       final candidate = _buildTransitionCandidate(
@@ -2410,7 +2602,7 @@ class DandoriEngine {
         timestamp: formatUtcTimestamp(now()),
         extraEventFields: extraEventFields,
         sectionEdits: sectionEdits,
-        overrideTargetStatus: checkError.selectedTargetStatus,
+        overrideTargetStatus: selectedTargetStatus,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -2419,21 +2611,18 @@ class DandoriEngine {
       );
       if (validation.diagnostics.isNotEmpty) {
         return (
-          error: _errorResult(
+          done: _errorResult(
             code: 1,
             json: args.json,
             diagnostics: validation.diagnostics,
           ),
-          prompt: null,
-          applied: null,
+          staged: null,
         );
       }
 
       if (args.dryRun) {
         return (
-          error: null,
-          prompt: null,
-          applied: _writeSuccessResult(
+          done: _writeSuccessResult(
             json: args.json,
             id: id,
             status: candidate.targetStatus,
@@ -2442,10 +2631,22 @@ class DandoriEngine {
             note: transition.successNote,
             extraData: extraResultData,
           ),
+          staged: null,
         );
       }
 
-      final previousStatus = graph.statusOf(id);
+      final configErr = await _verifyConfigurationUnchanged(id);
+      if (configErr != null) {
+        return (
+          done: _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [configErr],
+          ),
+          staged: null,
+        );
+      }
+
       final saved = await snapshot.replace(
         id,
         expectedRevision,
@@ -2454,14 +2655,12 @@ class DandoriEngine {
       final parentHint = _computeClosedParentHint(
         snapshot: snapshot,
         kindSpec: kindSpec,
-        previousStatus: previousStatus,
+        previousStatus: currentStatus,
         newStatus: candidate.targetStatus,
         savedItem: saved.item,
       );
       return (
-        error: null,
-        prompt: null,
-        applied: _writeSuccessResult(
+        done: _writeSuccessResult(
           json: args.json,
           id: id,
           status: candidate.targetStatus,
@@ -2471,52 +2670,230 @@ class DandoriEngine {
           extraData: extraResultData,
           parentHint: parentHint,
         ),
+        staged: null,
       );
     });
 
-    if (precheck.error != null) return precheck.error!;
-    if (precheck.applied != null) return precheck.applied!;
+    if (phase1.done != null) return phase1.done!;
+    final staged = phase1.staged!;
 
-    // Prompt outside project lock, then reacquire and recheck.
-    final promptInfo = precheck.prompt!;
-    final answer = await terminal.confirm(promptInfo.text);
-    if (answer == null) {
-      return _errorResult(
-        code: 1,
+    // Phase 2: evaluate gates, trigger actions, and optional terminal
+    // confirmation strictly outside the store lock.
+    final id = staged.id;
+    final kindSpec = staged.kindSpec;
+    final transition = staged.transition;
+    final currentStatus = staged.currentStatus;
+    final stored = staged.graph.byId[id]!;
+    final replay = staged.graph.replays[id]!;
+    final eventFields = Map<String, Object?>.from(staged.eventFields);
+    final sectionEdits = Map<String, String>.from(staged.sectionEdits);
+    final extraResultData = Map<String, Object?>.from(staged.extraResultData);
+    final inputEvidence = _collectCliInputEvidence(transition, args.options);
+
+    String? selectedTargetStatus;
+    if (transition.edges.isNotEmpty) {
+      final selection = await selectTransitionEdge(
+        graph: staged.graph,
+        id: id,
+        transition: transition,
+        currentStatus: currentStatus,
+        actor: actor,
+        terminal: terminal,
+        inputEvidence: inputEvidence,
+        preview: args.dryRun,
+      );
+      if (selection.error != null) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [selection.error!],
+        );
+      }
+      selectedTargetStatus = selection.targetStatus;
+    }
+
+    final resolvedTargetStatus =
+        selectedTargetStatus ??
+        (transition.restoreBeforeBlock
+            ? replay.statusBeforeLatestBlock!
+            : transition.to!);
+    final fromStep = kindSpec.stepsByStatus[currentStatus];
+    final toStep = kindSpec.stepsByStatus[resolvedTargetStatus];
+    final orderedTriggers = <TriggerSpec>[
+      for (final t in fromStep?.triggers ?? const <TriggerSpec>[])
+        if (t.on == TriggerPhase.leave) t,
+      for (final t in transition.triggers)
+        if (t.on == TriggerPhase.transition) t,
+      for (final t in toStep?.triggers ?? const <TriggerSpec>[])
+        if (t.on == TriggerPhase.enter) t,
+    ];
+    if (orderedTriggers.isNotEmpty) {
+      final triggerResult = await executeTriggerActions(
+        workflow: workflow,
+        codec: codec,
+        registry: registry,
+        kindSpec: kindSpec,
+        item: stored.item,
+        id: id,
+        revision: stored.revision,
+        command: transition.action,
+        actor: actor,
+        sourceStepId: fromStep?.id,
+        destinationStepId: toStep?.id,
+        inputEvidence: inputEvidence,
+        preview: args.dryRun,
+        triggers: orderedTriggers,
+      );
+      if (triggerResult.error != null) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [triggerResult.error!],
+        );
+      }
+      for (final entry in triggerResult.sectionEdits.entries) {
+        if (sectionEdits.containsKey(entry.key)) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: id,
+                field: entry.key,
+                rule: 'workflow.conflicting_output',
+                reason:
+                    'Conflicting write to section "${entry.key}" on "${transition.action}".',
+                repair: 'Ensure at most one handler edits "${entry.key}".',
+              ),
+            ],
+          );
+        }
+        sectionEdits[entry.key] = entry.value;
+      }
+      for (final entry in triggerResult.evidenceFields.entries) {
+        if (eventFields.containsKey(entry.key)) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: id,
+                field: entry.key,
+                rule: 'workflow.conflicting_output',
+                reason:
+                    'Conflicting write to evidence "${entry.key}" on "${transition.action}".',
+                repair: 'Ensure at most one handler produces "${entry.key}".',
+              ),
+            ],
+          );
+        }
+        eventFields[entry.key] = entry.value;
+      }
+    }
+
+    if (args.dryRun) {
+      final candidate = _buildTransitionCandidate(
+        graph: staged.graph,
+        id: id,
+        transition: transition,
+        actor: actor,
+        cliOptions: args.options,
+        timestamp: formatUtcTimestamp(now()),
+        extraEventFields: eventFields,
+        sectionEdits: sectionEdits,
+        overrideTargetStatus: selectedTargetStatus,
+      );
+      final validation = _validateCandidateInGraph(
+        candidate: candidate.item,
+        existingRecords: staged.existingRecords,
+        replaceId: id,
+      );
+      if (validation.diagnostics.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: validation.diagnostics,
+        );
+      }
+      return _writeSuccessResult(
         json: args.json,
-        diagnostics: [
-          Diagnostic(
-            location: promptInfo.id,
-            rule: 'commands.confirm_eof',
-            reason: 'Confirmation aborted by EOF; no changes recorded.',
-            repair:
-                'Re-run $action interactively and type "$action ${promptInfo.id}".',
-          ),
-        ],
+        id: id,
+        status: candidate.targetStatus,
+        revision: validation.revision!,
+        preview: true,
+        note: transition.successNote,
+        extraData: extraResultData,
+        extraPlain: staged.needsInteractivePrompt
+            ? staged.promptSections.join('\n')
+            : null,
       );
     }
 
-    final expectedPrefix = '$action ';
-    final trimmedAnswer = answer.replaceAll('\r', '');
-    if (!trimmedAnswer.startsWith(expectedPrefix)) {
-      return _errorResult(
-        code: 1,
-        json: args.json,
-        diagnostics: [
-          Diagnostic(
-            location: promptInfo.id,
-            rule: 'commands.confirm_text',
-            reason:
-                'Confirmation "$trimmedAnswer" did not match "$action <id>".',
-            repair: 'Type "$action ${promptInfo.id}" to confirm.',
-          ),
-        ],
-      );
+    String? typedRef;
+    if (staged.needsInteractivePrompt) {
+      final answer = await terminal.confirm(staged.promptText!);
+      if (answer == null) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              rule: 'commands.confirm_eof',
+              reason: 'Confirmation aborted by EOF; no changes recorded.',
+              repair: 'Re-run $action interactively and type "$action $id".',
+            ),
+          ],
+        );
+      }
+      final expectedPrefix = '$action ';
+      final trimmedAnswer = answer.replaceAll('\r', '');
+      if (!trimmedAnswer.startsWith(expectedPrefix)) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              rule: 'commands.confirm_text',
+              reason:
+                  'Confirmation "$trimmedAnswer" did not match "$action <id>".',
+              repair: 'Type "$action $id" to confirm.',
+            ),
+          ],
+        );
+      }
+      typedRef = trimmedAnswer.substring(expectedPrefix.length);
     }
-    final typedRef = trimmedAnswer.substring(expectedPrefix.length);
 
+    // Phase 3: reacquire lock, verify configuration & snapshot unchanged, and
+    // commit one atomic replacement without retrying or rerunning handlers.
     return await store.locked((snapshot) async {
+      final configErr = await _verifyConfigurationUnchanged(id);
+      if (configErr != null) {
+        return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
+      }
       final existingRecords = snapshot.list().toList();
+      if (staged.hasAsyncHandlers &&
+          !_snapshotsEqual(
+            staged.beforeFingerprint,
+            _snapshotFingerprint(existingRecords),
+          )) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              rule: 'store.snapshot_changed',
+              reason:
+                  'Store snapshot changed while "$action" was running; commit aborted without retry.',
+              repair: 'Re-read "$id" and re-run "$action".',
+            ),
+          ],
+        );
+      }
+
       final graph = _analyzeSnapshot(snapshot);
       if (!graph.isValid) {
         return _errorResult(
@@ -2526,75 +2903,88 @@ class DandoriEngine {
         );
       }
 
-      final typedResolved = resolveGlobalId(graph, typedRef, field: 'confirm');
-      if (!typedResolved.isOk) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [typedResolved.failure!.diagnostic],
+      if (typedRef != null) {
+        final typedResolved = resolveGlobalId(
+          graph,
+          typedRef,
+          field: 'confirm',
         );
-      }
-      if (typedResolved.id != promptInfo.id) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: promptInfo.id,
-              rule: 'commands.confirm_mismatch',
-              reason:
-                  'Typed confirmation "$typedRef" resolved to "${typedResolved.id}", not "${promptInfo.id}".',
-              repair:
-                  'Type "$action ${promptInfo.id}" to confirm the intended item.',
-            ),
-          ],
-        );
+        if (!typedResolved.isOk) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [typedResolved.failure!.diagnostic],
+          );
+        }
+        if (typedResolved.id != id) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: id,
+                rule: 'commands.confirm_mismatch',
+                reason:
+                    'Typed confirmation "$typedRef" resolved to "${typedResolved.id}", not "$id".',
+                repair: 'Type "$action $id" to confirm the intended item.',
+              ),
+            ],
+          );
+        }
       }
 
-      final id = promptInfo.id;
-      final kindSpec = graph.kindOf(id);
-      final transition = kindSpec.transitions[action]!;
-      final recheckError = await _checkTransitionPreconditions(
-        graph: graph,
-        id: id,
-        expectedRevision: expectedRevision,
-        transition: transition,
-        actor: actor,
-        cliOptions: args.options,
-        terminal: terminal,
-        readText: readText,
-        preview: args.dryRun,
-      );
-      if (recheckError.error != null) {
-        return _errorResult(
-          code: recheckError.error!.code,
-          json: args.json,
-          diagnostics: recheckError.error!.diagnostics,
+      var finalEventFields = eventFields;
+      var finalSectionEdits = sectionEdits;
+      var finalExtraResultData = extraResultData;
+      final freshKindSpec = graph.kindOf(id);
+      final freshTransition = freshKindSpec.transitions[action]!;
+      if (!staged.hasAsyncHandlers) {
+        final recheckError = await _checkTransitionSyncPreconditions(
+          graph: graph,
+          id: id,
+          expectedRevision: expectedRevision,
+          transition: freshTransition,
+          actor: actor,
+          cliOptions: args.options,
+          terminal: terminal,
+          readText: readText,
         );
-      }
-
-      final extraResultData = Map<String, Object?>.from(
-        recheckError.extraResultData,
-      );
-      for (final checkName in transition.checks) {
-        final registered = registry.lookup(checkName);
-        if (registered.augmentPrompt != null) {
-          final aug = registered.augmentPrompt!(
-            PromptAugmentContext(graph: graph, id: id, transition: transition),
+        if (recheckError.error != null) {
+          return _errorResult(
+            code: recheckError.error!.code,
+            json: args.json,
+            diagnostics: recheckError.error!.diagnostics,
           );
-          final mergeError = _mergeExtraResultData(
-            target: extraResultData,
-            incoming: aug.extraResultData,
-            id: id,
-            checkName: checkName,
-            action: transition.action,
-          );
-          if (mergeError != null) {
-            return _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [mergeError],
+        }
+        finalEventFields = Map<String, Object?>.from(recheckError.eventFields);
+        finalSectionEdits = Map<String, String>.from(recheckError.sectionEdits);
+        finalExtraResultData = Map<String, Object?>.from(
+          recheckError.extraResultData,
+        );
+        for (final checkName in freshTransition.checks) {
+          final registered = registry.lookup(checkName);
+          if (registered.augmentPrompt != null) {
+            final aug = registered.augmentPrompt!(
+              PromptAugmentContext(
+                graph: graph,
+                id: id,
+                transition: freshTransition,
+              ),
             );
+            final mergeError = _mergeExtraResultData(
+              target: finalExtraResultData,
+              incoming: aug.extraResultData,
+              id: id,
+              checkName: checkName,
+              action: freshTransition.action,
+            );
+            if (mergeError != null) {
+              return _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [mergeError],
+              );
+            }
           }
         }
       }
@@ -2602,13 +2992,13 @@ class DandoriEngine {
       final candidate = _buildTransitionCandidate(
         graph: graph,
         id: id,
-        transition: transition,
+        transition: freshTransition,
         actor: actor,
         cliOptions: args.options,
         timestamp: formatUtcTimestamp(now()),
-        extraEventFields: recheckError.eventFields,
-        sectionEdits: recheckError.sectionEdits,
-        overrideTargetStatus: recheckError.selectedTargetStatus,
+        extraEventFields: finalEventFields,
+        sectionEdits: finalSectionEdits,
+        overrideTargetStatus: selectedTargetStatus,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -2631,7 +3021,7 @@ class DandoriEngine {
       );
       final parentHint = _computeClosedParentHint(
         snapshot: snapshot,
-        kindSpec: kindSpec,
+        kindSpec: freshKindSpec,
         previousStatus: previousStatus,
         newStatus: candidate.targetStatus,
         savedItem: saved.item,
@@ -2642,11 +3032,75 @@ class DandoriEngine {
         status: candidate.targetStatus,
         revision: saved.revision,
         preview: false,
-        note: transition.successNote,
-        extraData: extraResultData,
+        note: freshTransition.successNote,
+        extraData: finalExtraResultData,
         parentHint: parentHint,
       );
     });
+  }
+
+  Map<String, Object?> _collectCliInputEvidence(
+    TransitionSpec transition,
+    Map<String, String> cliOptions,
+  ) {
+    final inputEvidence = <String, Object?>{};
+    for (final fieldName in transition.requiredFields) {
+      final spec = workflow.evidenceFields[fieldName];
+      if (spec != null &&
+          spec.cliOption != null &&
+          cliOptions.containsKey(spec.cliOption!)) {
+        inputEvidence[fieldName] = cliOptions[spec.cliOption!]!;
+      }
+    }
+    return inputEvidence;
+  }
+
+  bool _transitionHasAsyncHandlers(
+    KindSpec kindSpec,
+    TransitionSpec transition,
+    String currentStatus,
+    String? statusBeforeLatestBlock,
+  ) {
+    final matchingEdges = transition.edgesFromStatus(currentStatus);
+    for (final edge in matchingEdges) {
+      for (final gateId in edge.gates) {
+        final gate = workflow.gates[gateId];
+        if (gate == null) continue;
+        for (final check in gate.checks) {
+          if (registry[check.name] == null) {
+            return true;
+          }
+        }
+      }
+    }
+    final fromStep = kindSpec.stepsByStatus[currentStatus];
+    if (fromStep != null &&
+        fromStep.triggers.any((t) => t.on == TriggerPhase.leave)) {
+      return true;
+    }
+    if (transition.triggers.any((t) => t.on == TriggerPhase.transition)) {
+      return true;
+    }
+    final destStatuses = <String>{
+      if (matchingEdges.isNotEmpty)
+        for (final edge in matchingEdges)
+          if (edge.restoreBeforeBlock)
+            ?statusBeforeLatestBlock
+          else
+            ?edge.toStatus
+      else if (transition.restoreBeforeBlock)
+        ?statusBeforeLatestBlock
+      else
+        ?transition.to,
+    };
+    for (final dest in destStatuses) {
+      final step = kindSpec.stepsByStatus[dest];
+      if (step != null &&
+          step.triggers.any((t) => t.on == TriggerPhase.enter)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<
@@ -2655,11 +3109,9 @@ class DandoriEngine {
       Map<String, Object?> eventFields,
       Map<String, String> sectionEdits,
       Map<String, Object?> extraResultData,
-      EdgeSpec? selectedEdge,
-      String? selectedTargetStatus,
     })
   >
-  _checkTransitionPreconditions({
+  _checkTransitionSyncPreconditions({
     required GraphSnapshot graph,
     required String id,
     required String expectedRevision,
@@ -2668,23 +3120,18 @@ class DandoriEngine {
     required Map<String, String> cliOptions,
     required Terminal terminal,
     required Future<List<int>> Function(String path) readText,
-    required bool preview,
   }) async {
     ({
       ({int code, List<Diagnostic> diagnostics})? error,
       Map<String, Object?> eventFields,
       Map<String, String> sectionEdits,
       Map<String, Object?> extraResultData,
-      EdgeSpec? selectedEdge,
-      String? selectedTargetStatus,
     })
     fail(int code, List<Diagnostic> diagnostics) => (
       error: (code: code, diagnostics: diagnostics),
       eventFields: const {},
       sectionEdits: const {},
       extraResultData: const {},
-      selectedEdge: null,
-      selectedTargetStatus: null,
     );
 
     final stored = graph.byId[id]!;
@@ -2877,119 +3324,11 @@ class DandoriEngine {
       }
     }
 
-    EdgeSpec? selectedEdge;
-    String? selectedTargetStatus;
-    if (transition.edges.isNotEmpty) {
-      final inputEvidence = <String, Object?>{};
-      for (final fieldName in transition.requiredFields) {
-        final spec = workflow.evidenceFields[fieldName];
-        if (spec != null &&
-            spec.cliOption != null &&
-            cliOptions.containsKey(spec.cliOption!)) {
-          inputEvidence[fieldName] = cliOptions[spec.cliOption!]!;
-        }
-      }
-      final selection = await selectTransitionEdge(
-        graph: graph,
-        id: id,
-        transition: transition,
-        currentStatus: status,
-        actor: actor,
-        terminal: terminal,
-        inputEvidence: inputEvidence,
-        preview: preview,
-      );
-      if (selection.error != null) {
-        return fail(1, [selection.error!]);
-      }
-      selectedEdge = selection.edge;
-      selectedTargetStatus = selection.targetStatus;
-    }
-
-    // Fire ordered triggers: source leave, transition, destination enter.
-    final resolvedTargetStatus =
-        selectedTargetStatus ??
-        (transition.restoreBeforeBlock
-            ? replay.statusBeforeLatestBlock!
-            : transition.to!);
-    final fromStep = kindSpec.stepsByStatus[status];
-    final toStep = kindSpec.stepsByStatus[resolvedTargetStatus];
-    final orderedTriggers = <TriggerSpec>[
-      for (final t in fromStep?.triggers ?? const <TriggerSpec>[])
-        if (t.on == TriggerPhase.leave) t,
-      for (final t in transition.triggers)
-        if (t.on == TriggerPhase.transition) t,
-      for (final t in toStep?.triggers ?? const <TriggerSpec>[])
-        if (t.on == TriggerPhase.enter) t,
-    ];
-    if (orderedTriggers.isNotEmpty) {
-      final inputEvidence = <String, Object?>{};
-      for (final fieldName in transition.requiredFields) {
-        final spec = workflow.evidenceFields[fieldName];
-        if (spec != null &&
-            spec.cliOption != null &&
-            cliOptions.containsKey(spec.cliOption!)) {
-          inputEvidence[fieldName] = cliOptions[spec.cliOption!]!;
-        }
-      }
-      final triggerResult = await executeTriggerActions(
-        workflow: workflow,
-        codec: codec,
-        registry: registry,
-        kindSpec: kindSpec,
-        item: stored.item,
-        id: id,
-        revision: stored.revision,
-        command: transition.action,
-        actor: actor,
-        sourceStepId: fromStep?.id,
-        destinationStepId: toStep?.id,
-        inputEvidence: inputEvidence,
-        preview: preview,
-        triggers: orderedTriggers,
-      );
-      if (triggerResult.error != null) {
-        return fail(1, [triggerResult.error!]);
-      }
-      for (final entry in triggerResult.sectionEdits.entries) {
-        if (sectionEdits.containsKey(entry.key)) {
-          return fail(1, [
-            Diagnostic(
-              location: id,
-              field: entry.key,
-              rule: 'workflow.conflicting_output',
-              reason:
-                  'Conflicting write to section "${entry.key}" on "${transition.action}".',
-              repair: 'Ensure at most one handler edits "${entry.key}".',
-            ),
-          ]);
-        }
-        sectionEdits[entry.key] = entry.value;
-      }
-      for (final entry in triggerResult.evidenceFields.entries) {
-        if (eventFields.containsKey(entry.key)) {
-          return fail(1, [
-            Diagnostic(
-              location: id,
-              field: entry.key,
-              rule: 'workflow.conflicting_output',
-              reason:
-                  'Conflicting write to evidence "${entry.key}" on "${transition.action}".',
-              repair: 'Ensure at most one handler produces "${entry.key}".',
-            ),
-          ]);
-        }
-        eventFields[entry.key] = entry.value;
-      }
-    }
-
     return (
       error: null,
       eventFields: eventFields,
       sectionEdits: sectionEdits,
       extraResultData: extraResultData,
-      selectedEdge: selectedEdge,
-      selectedTargetStatus: selectedTargetStatus,
     );
   }
 
@@ -3457,12 +3796,95 @@ class DandoriEngine {
       buffer.writeln('Parent awaiting completion:');
       buffer.write(renderParentGuidancePlain(parentHint));
     }
-    return (code: 0, out: buffer.toString(), err: '');
+    return (code: 0, out: buffer.toString(), err: _plainWarnings());
+  }
+
+  List<({String id, String revision, List<String> changed})>
+  _snapshotFingerprint(List<Stored> records) {
+    final entries = [
+      for (final r in records)
+        (
+          id: r.item.fields['id']?.toString() ?? '',
+          revision: r.revision,
+          changed: List<String>.unmodifiable(r.changed),
+        ),
+    ];
+    entries.sort((a, b) => a.id.compareTo(b.id));
+    return entries;
+  }
+
+  bool _snapshotsEqual(
+    List<({String id, String revision, List<String> changed})> a,
+    List<({String id, String revision, List<String> changed})> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id || a[i].revision != b[i].revision) return false;
+      if (a[i].changed.length != b[i].changed.length) return false;
+      for (var j = 0; j < a[i].changed.length; j++) {
+        if (a[i].changed[j] != b[i].changed[j]) return false;
+      }
+    }
+    return true;
+  }
+
+  Future<Diagnostic?> _verifyConfigurationUnchanged(String location) async {
+    final reread = rereadSources;
+    final expected = initialSourceDigests;
+    if (reread == null || expected == null) return null;
+    final List<WorkflowSource> current;
+    try {
+      current = await reread();
+    } catch (error) {
+      return Diagnostic(
+        location: location,
+        rule: 'workflow.configuration_changed',
+        reason:
+            'Workflow configuration could not be re-read before commit: $error',
+        repair: 'Inspect the workflow configuration and retry the command.',
+      );
+    }
+    if (current.length != expected.length) {
+      return Diagnostic(
+        location: location,
+        rule: 'workflow.configuration_changed',
+        reason: 'Workflow configuration source list changed during command execution.',
+        repair:
+            'Re-run the command against the updated workflow configuration.',
+      );
+    }
+    for (var i = 0; i < expected.length; i++) {
+      final actualDigest = sha256.convert(current[i].bytes).toString();
+      if (current[i].name != expected[i].name ||
+          actualDigest != expected[i].digest) {
+        return Diagnostic(
+          location: location,
+          rule: 'workflow.configuration_changed',
+          reason:
+              'Workflow configuration "${expected[i].name}" changed before commit.',
+          repair:
+              'Re-run the command against the updated workflow configuration.',
+        );
+      }
+    }
+    return null;
+  }
+
+  String _plainWarnings() {
+    if (warnings.isEmpty) return '';
+    final buffer = StringBuffer();
+    for (final w in warnings) {
+      final rule = w['rule'] ?? 'warning';
+      final reason = w['reason'] ?? w['path'] ?? '';
+      buffer.writeln('WARNING [$rule]: $reason');
+    }
+    return buffer.toString();
   }
 
   Result _okJson(Map<String, Object?> data) => (
     code: 0,
-    out: '${jsonEncode({'ok': true, 'data': data, 'errors': const []})}\n',
+    out:
+        '${jsonEncode({'ok': true, 'data': data, 'errors': const [], if (warnings.isNotEmpty) 'warnings': warnings})}\n',
     err: '',
   );
 
@@ -3479,11 +3901,12 @@ class DandoriEngine {
               'ok': false,
               'data': null,
               'errors': [for (final d in diagnostics) d.toJson()],
+              if (warnings.isNotEmpty) 'warnings': warnings,
             })}\n',
         err: '',
       );
     }
-    final buffer = StringBuffer();
+    final buffer = StringBuffer(_plainWarnings());
     for (final d in diagnostics) {
       buffer.writeln(d.toPlainLine());
     }

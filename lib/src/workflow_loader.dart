@@ -358,14 +358,22 @@ class ConfiguredWorkflowRunner implements ConfiguredWorkflow {
     required this.registry,
     this.initialSourceDigests,
     this.rereadSources,
-  }) : engine = DandoriEngine(codec: codec, registry: registry);
+    this.warnings = const [],
+  }) : engine = DandoriEngine(
+         codec: codec,
+         registry: registry,
+         initialSourceDigests: initialSourceDigests,
+         rereadSources: rereadSources,
+         warnings: warnings,
+       );
 
   @override
   final DocumentCodec codec;
   final CheckRegistry registry;
   final DandoriEngine engine;
-  final List<String>? initialSourceDigests;
+  final List<({String name, String digest})>? initialSourceDigests;
   final Future<List<WorkflowSource>> Function()? rereadSources;
+  final List<Fields> warnings;
 
   @override
   Future<Result> run(
@@ -1942,18 +1950,17 @@ class _WorkflowCompiler {
       final suggest = _optBool(tmap, 'suggest', true);
       final successNote = _optString(tmap, 'successNote');
 
-      // Enforce that any transition granting children (owner acceptance) or
-      // requiring an engine constant attestation cannot drop terminalConfirm.
-      final requiresAttestation =
-          grantsChildren ||
-          requiredFields.any(
-            (f) => evidenceFields[f]?.kind == EvidenceKind.constantString,
-          );
+      // Any transition that records an engine constant attestation field must
+      // pair it with the terminalConfirm guard so patches cannot drop the
+      // interactive confirmation while keeping the attestation claim.
+      final requiresAttestation = requiredFields.any(
+        (f) => evidenceFields[f]?.kind == EvidenceKind.constantString,
+      );
       if (requiresAttestation &&
           !guards.any((g) => g.name == 'terminalConfirm')) {
         _fail(
           tmap,
-          'Transition "$tid" requires the "terminalConfirm" guard for owner acceptance / terminal attestation.',
+          'Transition "$tid" requires the "terminalConfirm" guard when recording a constant attestation field.',
         );
       }
 
