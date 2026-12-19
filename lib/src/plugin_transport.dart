@@ -56,13 +56,40 @@ Map<String, String> buildPluginEnvironment() => {
   'DANDORI_PLUGIN': 'dandori-v1',
 };
 
-/// Returns an explicit working directory outside any project checkout.
-String defaultPluginWorkingDirectory() {
-  try {
-    return Directory.systemTemp.resolveSymbolicLinksSync();
-  } on FileSystemException {
-    return Directory.systemTemp.absolute.path;
+/// Returns an explicit working directory that resolves outside [projectRoot]
+/// (if provided) and outside any project checkout.
+String defaultPluginWorkingDirectory({String? projectRoot}) {
+  String resolveDir(Directory dir) {
+    try {
+      return dir.resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return dir.absolute.path;
+    }
   }
+
+  final candidate = resolveDir(Directory.systemTemp);
+  if (projectRoot == null) return candidate;
+
+  final resolvedRoot = resolveDir(Directory(projectRoot));
+  if (!_isSameOrWithinPath(candidate, resolvedRoot)) {
+    return candidate;
+  }
+  // Fall back to the parent of projectRoot (or filesystem root if already root).
+  final parent = Directory(resolvedRoot).parent;
+  return resolveDir(parent);
+}
+
+bool _isSameOrWithinPath(String path, String root) {
+  final normPath = (Platform.isWindows || Platform.isMacOS)
+      ? path.toLowerCase()
+      : path;
+  final normRoot = (Platform.isWindows || Platform.isMacOS)
+      ? root.toLowerCase()
+      : root;
+  if (normPath == normRoot) return true;
+  final sep = Platform.pathSeparator;
+  final prefix = normRoot.endsWith(sep) ? normRoot : '$normRoot$sep';
+  return normPath.startsWith(prefix);
 }
 
 /// Sanitizes control characters (including ANSI escapes) from untrusted plugin
