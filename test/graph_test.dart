@@ -13,7 +13,13 @@ void main() {
       plan(),
     ]);
     final counts = data(await s.run(['check']));
-    expect(counts['counts'], {'plan': 1, 'epic': 1, 'story': 1, 'task': 3});
+    expect(counts['counts'], {
+      'plan': 1,
+      'change': 0,
+      'epic': 1,
+      'story': 1,
+      'task': 3,
+    });
     expect(s.store.writes, 0);
   });
 
