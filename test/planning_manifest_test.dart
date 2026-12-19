@@ -18,9 +18,12 @@ void main() {
       }
       await s.write('block', id, reason: 'Waiting for tests');
       await s.write('resume', id);
-      await lockFiles(c, line: 1, agent: 'maker', code: 1);
+      refused(
+        await lockFiles(c, line: 1, agent: 'maker', code: 1),
+        'states.actor',
+      );
       await lockFiles(c, line: 1, preview: true);
-      await s.write('start', id, code: 1);
+      problem(await s.write('start', id, code: 1), 'lock');
       await lockFiles(c, line: 1);
       final receipt = jsonEncode(c.events.last);
       for (final value in [
@@ -33,7 +36,7 @@ void main() {
         expect(receipt, contains(value));
       }
       expect(receipt, isNot(contains('expect(receipt')));
-      await lockFiles(c, line: 1, code: 1);
+      problem(await lockFiles(c, line: 1, code: 1), 'lock');
       await s.write('start', id);
       final more = await s.task(c.id, hit: 'state');
       expect(s.item(more).fields['parent'], c.id);
@@ -49,13 +52,13 @@ void main() {
     () async {
       final c = await story(patched: true);
       final input = manifest(candidate, files: []);
-      for (final bad in <Fields>[
-        {...input}..remove('files'),
-        {...input, 'files': null},
-        {...input, 'reason': ' '},
-        {...input, 'red': red}..remove('reason'),
+      for (final (bad, field) in [
+        ({...input}..remove('files'), 'files'),
+        ({...input, 'files': null}, 'files'),
+        ({...input, 'reason': ' '}, 'reason'),
+        ({...input}..remove('reason'), 'reason'),
       ]) {
-        await lockFiles(c, input: bad, code: 1);
+        problem(await lockFiles(c, input: bad, code: 1), field);
       }
       await lockFiles(c, input: input);
       expect(jsonEncode(c.events.last), contains(input['reason']));
@@ -82,7 +85,7 @@ void main() {
         for (final p in paths) p: assertion,
       });
       for (final p in [...paths, spec, 'test/missing']) {
-        await lockFiles(
+        final result = await lockFiles(
           c,
           input: manifest(
             other,
@@ -93,30 +96,53 @@ void main() {
           ),
           code: 1,
         );
+        problem(result, paths.contains(p) ? 'path' : p);
       }
       for (final m in ['120000', '160000']) {
-        c.git.trees[other]![spec] = (
+        final sha = fixtureCommit(m);
+        checkout(c, sha, {spec: assertion});
+        c.git.trees[sha]![spec] = (
           mode: m,
-          object: c.git.trees[other]![spec]!.object,
+          object: c.git.trees[sha]![spec]!.object,
         );
-        await lockFiles(c, code: 1);
+        problem(await lockFiles(c, code: 1), spec);
       }
-      checkout(c, other, {spec: assertion});
-      for (final input in [
-        manifest(candidate),
-        manifest(head),
-        {...manifest(other), 'red': ' '},
-        {...manifest(other), 'digest': digest(assertion)},
+      checkout(c, fix, {spec: assertion});
+      for (final (input, field) in [
+        (manifest(candidate), 'head'),
+        ({...manifest(fix), 'red': ' '}, 'red'),
+        ({...manifest(fix), 'digest': digest(assertion)}, 'digest'),
       ]) {
-        await lockFiles(c, input: input, code: 1);
+        problem(await lockFiles(c, input: input, code: 1), field);
       }
-      await lockFiles(c, line: 1, code: 1);
-      checkout(c, other, {spec: '$marker\n$assertion'});
-      await lockFiles(c, code: 1);
-      await lockFiles(c, line: 2, code: 1);
-      checkout(c, other, {spec: '$marker\n$marker\n$assertion'});
-      await lockFiles(c, line: 1, code: 1);
+      c.git.current = head;
+      problem(await lockFiles(c, code: 1), 'commit');
+      c.git.current = fix;
+      problem(await lockFiles(c, line: 1, code: 1), spec);
+      checkout(c, merge, {spec: '$marker\n$assertion'});
+      problem(await lockFiles(c, code: 1), spec);
+      problem(await lockFiles(c, line: 2, code: 1), spec);
+      checkout(c, fixtureCommit('twice'), {
+        spec: '$marker\n$marker\n$assertion',
+      });
+      problem(await lockFiles(c, line: 1, code: 1), spec);
       expect(c.events, hasLength(1));
+      checkout(c, fixtureCommit('valid pair'), {
+        spec: '$marker\n$assertion',
+        helper: 'helper();',
+      });
+      await lockFiles(
+        c,
+        input: manifest(
+          c.git.current,
+          files: [
+            {'path': spec, 'pendingLine': 1},
+            {'path': helper},
+          ],
+        ),
+      );
+      expect(jsonEncode(c.events.last), contains(digest('helper();')));
+      expect(jsonEncode(c.events.last), contains(digest(assertion)));
     },
   );
   test('per-file, aggregate and count limits fail closed', () async {
@@ -124,17 +150,26 @@ void main() {
     for (final (n, size) in [(1, 2097153), (9, 1900000), (129, 2), (128, 2)]) {
       final value = 'x' * size;
       final files = {for (var i = 0; i < n; i++) 'test/$i': '$i$value'};
-      checkout(c, other, files);
-      await lockFiles(
+      checkout(c, fixtureCommit([n, size]), files);
+      final result = await lockFiles(
         c,
         input: manifest(
-          other,
+          c.git.current,
           files: [
             for (final p in files.keys) {'path': p},
           ],
         ),
         code: n == 128 ? 0 : 1,
       );
+      if (n != 128)
+        problem(
+          result,
+          n == 129
+              ? '128'
+              : n == 1
+              ? 'test/0'
+              : 'total',
+        );
     }
     expect(c.events.last['action'], 'lock-tests');
   });
@@ -155,12 +190,15 @@ void main() {
     final s = Project(runner, [plan()]);
     final c = Scene(s, git, await s.create(work(storyId), parent: planId));
     checkout(c, other, {spec: '$marker\n$assertion'});
-    await lockFiles(c, line: 1, code: 1);
+    problem(await lockFiles(c, line: 1, code: 1), spec);
     checkout(c, head, {spec: 'DEFER\n$assertion'});
     git.duringRead = () {
       changedPolicy = true;
     };
-    await lockFiles(c, line: 1, code: 1);
+    refused(
+      await lockFiles(c, line: 1, code: 1),
+      'workflow.configuration_changed',
+    );
     expect(c.events, hasLength(1));
     git.duringRead = null;
     changedPolicy = false;
@@ -184,7 +222,7 @@ void main() {
           );
         }
       };
-      await lockFiles(c, code: 1);
+      problem(await lockFiles(c, code: 1), move);
       expect(c.events, hasLength(1));
     });
   }

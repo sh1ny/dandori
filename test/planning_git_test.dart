@@ -60,7 +60,14 @@ void main() {
           ('test/Parcel_test.dart', text),
           (spec, assertion),
         ]) {
-          await c.submit(from: start, sha: await publish(name, bytes), code: 1);
+          problem(
+            await c.submit(
+              from: start,
+              sha: await publish(name, bytes),
+              code: 1,
+            ),
+            spec,
+          );
         }
         final sha = await publish(spec, text);
         await c.submit(from: start, sha: sha);

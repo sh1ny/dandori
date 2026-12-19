@@ -114,14 +114,18 @@ void main() {
     );
     await files.last.writeAsString('unrelated data');
     final rev = decodeMarkdown(await rootFile.readAsString()).revision;
-    await standalone(
-      root,
-      [
-        for (final arg in note)
-          arg == note[note.indexOf('--revision') + 1] ? rev : arg,
-      ],
-      input: 'Different note.',
-      code: 1,
+    problem(
+      await standalone(
+        root,
+        [
+          for (final arg in note)
+            arg == note[note.indexOf('--revision') + 1] ? rev : arg,
+          '--json',
+        ],
+        input: 'Different note.',
+        code: 1,
+      ),
+      idOf(tasks.last),
     );
     expect(await files.last.readAsString(), 'unrelated data');
   });

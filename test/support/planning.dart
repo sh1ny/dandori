@@ -13,6 +13,55 @@ final v3 = layer(
   'story.yaml',
 );
 
+void refused(Result result, String rule) {
+  final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+  expect(errors.map((e) => e['rule']), contains(rule), reason: result.out);
+}
+
+void problem(Result result, String detail) {
+  final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+  expect(
+    errors.map((e) => e.values.join(' ').toLowerCase()),
+    anyElement(contains(detail.toLowerCase())),
+    reason: result.out,
+  );
+}
+
+Future<void> rejectCreate(
+  Project s,
+  Item item,
+  String detail, {
+  String? parent,
+  List<String> extra = const [],
+}) async {
+  final before = s.snapshot();
+  final result = await s.run(
+    [
+      'create',
+      '--kind',
+      item.fields['kind'] as String,
+      '--summary',
+      item.fields['summary'] as String,
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--text-file',
+      '-',
+      if (parent != null) ...['--parent', parent],
+      if (item.fields['kind'] == 'task') ...['--field', 'complexity="simple"'],
+      ...extra,
+    ],
+    text: body(item),
+    code: 1,
+  );
+  problem(result, detail);
+  expect(s.snapshot(), before);
+}
+
+String fixtureCommit(Object value) =>
+    digest(jsonEncode(value)).substring(0, 40);
+
 Future<Scene> story({
   ComparisonSource? source,
   ConfiguredWorkflow? runner,
@@ -38,8 +87,9 @@ void checkout(
   String sha,
   Map<String, String> tests, {
   String code = changed,
+  String? parent,
 }) {
-  c.git.add(sha, {file: code, ...tests}, [base]);
+  c.git.add(sha, {file: code, ...tests}, [parent ?? base]);
   c.git.current = sha;
 }
 
@@ -198,12 +248,16 @@ Future<Scene> released({Item? input}) async {
   return c;
 }
 
-Future<Scene> ready({String test = assertion}) async {
+Future<Scene> ready({
+  String test = assertion,
+  Map<String, String> extra = const {},
+  String code = changed,
+}) async {
   final c = await released();
   checkout(c, other, {spec: test});
   await lockFiles(c);
   await completeGenerated(c);
-  checkout(c, candidate, {spec: test});
+  checkout(c, candidate, {spec: test, ...extra}, code: code);
   return c;
 }
 

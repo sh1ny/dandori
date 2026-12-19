@@ -7,12 +7,12 @@ import 'support/compiled.dart';
 
 void main() {
   group('planning skill contracts', () {
-    final manifest = parseWorkflowYaml((
+    final workflow = parseWorkflowYaml((
       name: 'default.yaml',
       bytes: bundledWorkflowBytes,
     ));
     final pins = {
-      for (final row in rows(manifest, 'skills')) row['id'] as String: row,
+      for (final row in rows(workflow, 'skills')) row['id'] as String: row,
     };
     void checkPin(Object? skill, String id) {
       final value = skill as Fields;

@@ -22,15 +22,27 @@ void main() {
     await c.complete();
     checkout(c, fix, {spec: correction, helper: 'original'});
     s.answer = 'approve-test ${c.id}';
-    await approve(c, assertion, fix, agent: author, code: 1);
-    await approve(c, assertion, fix, person: 'pat', code: 1);
-    await approve(c, assertion, fix, path: 'test/unlisted', code: 1);
-    await approve(c, assertion, head, code: 1);
-    await approve(c, 'stale', fix, code: 1);
+    refused(
+      await approve(c, assertion, fix, agent: author, code: 1),
+      'states.actor',
+    );
+    refused(
+      await approve(c, assertion, fix, person: 'pat', code: 1),
+      'states.actor',
+    );
+    problem(
+      await approve(c, assertion, fix, path: 'test/unlisted', code: 1),
+      'test/unlisted',
+    );
+    problem(await approve(c, assertion, head, code: 1), 'commit');
+    problem(await approve(c, 'stale', fix, code: 1), 'digest');
     await approve(c, assertion, fix, preview: true);
     expect(s.prompts, isEmpty);
     s.interactive = false;
-    await approve(c, assertion, fix, code: 1);
+    refused(
+      await approve(c, assertion, fix, code: 1),
+      'commands.terminal_required',
+    );
     s.interactive = true;
     await approve(c, assertion, fix);
     for (final value in [
@@ -57,7 +69,7 @@ void main() {
     ]) {
       expect(jsonEncode(subject), contains(value));
     }
-    await approve(c, assertion, fix, code: 1);
+    problem(await approve(c, assertion, fix, code: 1), 'digest');
     await s.invalidHistory(
       c.id,
       (events) =>
@@ -70,19 +82,30 @@ void main() {
       {spec: correction, helper: 'edited'},
       {spec: '$correction\n', helper: 'original'},
     ]) {
-      checkout(c, head, files);
-      await c.submit(code: 1);
+      checkout(c, fixtureCommit(files), files);
+      problem(
+        await c.submit(code: 1),
+        files[helper] == 'edited' ? helper : spec,
+      );
     }
-    c.git.add(base, {file: original, spec: correction, helper: 'original'}, []);
-    checkout(c, candidate, {spec: correction, helper: 'original'});
-    await c.submit();
+    final start = fixtureCommit('correction outside diff');
+    c.git.add(start, {
+      file: original,
+      spec: correction,
+      helper: 'original',
+    }, []);
+    checkout(c, candidate, {
+      spec: correction,
+      helper: 'original',
+    }, parent: start);
+    await c.submit(from: start);
     final packet = jsonEncode(await c.packet('correctness'));
     for (final text in [assertion.trim(), correction.trim(), reason]) {
       expect(packet, contains(text));
     }
-    await approve(c, correction, other, code: 1);
+    refused(await approve(c, correction, other, code: 1), 'states.transition');
     await c.verdict();
-    await approve(c, correction, other, code: 1);
+    refused(await approve(c, correction, other, code: 1), 'states.transition');
     await c.finish();
     await reopen(c);
   });
@@ -96,10 +119,10 @@ void main() {
     await approve(c, old, fix);
     await c.complete();
     await c.submit();
-    await c.verdict(code: 1);
+    problem(await c.verdict(code: 1), spec);
     await c.withdraw();
     checkout(c, head, {spec: assertion});
-    await c.submit(code: 1);
+    problem(await c.submit(code: 1), spec);
     checkout(c, candidate, {spec: correction});
     await c.submit();
     await c.verdict();
@@ -120,13 +143,16 @@ void main() {
         changed: row.changed,
       );
     };
-    await approve(c, assertion, fix, code: 1);
+    refused(
+      await approve(c, assertion, fix, code: 1),
+      'store.snapshot_changed',
+    );
     expect(c.events.last['action'], 'lock-tests');
     s.duringPrompt = null;
     s.store.rows[0] = row;
     await approve(c, assertion, fix);
     checkout(c, head, {spec: 'expect(receipt.id, 42);'});
-    await approve(c, assertion, head, code: 1);
+    problem(await approve(c, assertion, head, code: 1), 'digest');
     await approve(c, correction, head);
     await reopen(c);
     await s.invalidHistory(
@@ -172,7 +198,10 @@ void main() {
     await lockFiles(c);
     checkout(c, fix, {spec: correction});
     const args = ['--approval-channel', 'ticket', '--approval-ref', '42'];
-    await approve(c, assertion, fix, args: args, code: 1);
+    refused(
+      await approve(c, assertion, fix, args: args, code: 1),
+      'approval.rejected',
+    );
     mismatch = false;
     await approve(c, assertion, fix, args: args);
     expect(s.prompts, isEmpty);

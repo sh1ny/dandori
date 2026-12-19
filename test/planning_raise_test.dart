@@ -12,20 +12,26 @@ void main() {
   ]) {
     test('$n counted lines plus 120 locked lines select rank $rank', () async {
       final text = 'check();\n' * 120;
-      final c = await ready(test: text);
-      checkout(c, candidate, {
-        spec: text,
-        'lib/scan.dart': 'call();\n' * n,
-      }, code: original);
+      final c = await ready(
+        test: text,
+        extra: {'lib/scan.dart': 'call();\n' * n},
+        code: original,
+      );
       await c.submit();
       if (rank > 1) {
         expect(c.status, 'awaiting-code-acceptance');
         await reopen(c);
-        await c.s.run(['code-review', c.id], code: 1);
-        await c.verdict(roles: roles, code: 1);
-        await c.finish(code: 1);
+        refused(
+          await c.s.run(['code-review', c.id], code: 1),
+          'code_review.unavailable',
+        );
+        refused(await c.verdict(roles: roles, code: 1), 'states.transition');
+        refused(await c.finish(code: 1), 'states.transition');
         c.s.answer = 'accept ${c.id}';
-        await c.s.write('accept', c.id, agent: 'maker', code: 1);
+        refused(
+          await c.s.write('accept', c.id, agent: 'maker', code: 1),
+          'states.actor',
+        );
         await c.s.write('accept', c.id);
         expect(c.s.prompts.single, contains(candidate));
         await c.s.invalidHistory(c.id, (events) => events.removeLast());
@@ -46,18 +52,14 @@ void main() {
   test(
     'withdraw before correction, retain raise debt and bind the new candidate',
     () async {
-      final c = await ready();
-      checkout(c, candidate, {
-        spec: assertion,
-        'test/extra.dart': 'line\n' * 100,
-      });
+      final c = await ready(extra: {'test/extra.dart': 'line\n' * 100});
       await c.submit();
       expect(c.status, 'awaiting-code-acceptance');
       checkout(c, fix, {spec: correction});
       c.s.answer = 'approve-test ${c.id}';
-      await approve(c, assertion, fix, code: 1);
+      refused(await approve(c, assertion, fix, code: 1), 'states.transition');
       c.s.answer = 'accept ${c.id}';
-      await c.s.write('accept', c.id, code: 1);
+      problem(await c.s.write('accept', c.id, code: 1), 'candidate');
       await c.withdraw();
       await reopen(c);
       c.s.answer = 'approve-test ${c.id}';
@@ -89,7 +91,7 @@ void main() {
         ),
       );
       await completeGenerated(c);
-      await c.submit(code: 1);
+      refused(await c.submit(code: 1), 'code_review.supplement_required');
       await c.submit(extra: {'supplement': supplement});
       expect(c.status, 'awaiting-code-acceptance');
       c.s.answer = 'accept ${c.id}';

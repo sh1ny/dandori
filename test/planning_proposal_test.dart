@@ -17,29 +17,32 @@ void main() {
         ['simple | Scan.', 'involved | Scan.'],
         [for (var i = 1; i <= 4; i++) 'simple | Scan $i.'],
       ]) {
-        await s.create(brief(bullets: bullets), code: 1);
+        await rejectCreate(s, brief(bullets: bullets), 'Work');
       }
       final id = await s.create(brief());
       expect(id, startsWith('c-'));
-      await s.write(
-        'replace',
-        id,
-        agent: author,
-        args: ['--section', 'Work'],
-        text: '- unknown | Scan.',
-        code: 1,
+      for (final (section, text) in [
+        ('Work', '- unknown | Scan.'),
+        ('Design', design('state', 'yes', false)),
+      ]) {
+        problem(
+          await s.write(
+            'replace',
+            id,
+            agent: author,
+            args: ['--section', section],
+            text: text,
+            code: 1,
+          ),
+          section,
+        );
+      }
+      problem(
+        await Project(s.runner, [
+          change(s.item(id), text: {'Work': '- simple | '}),
+        ]).run(['check'], code: 1),
+        'Work',
       );
-      await s.write(
-        'replace',
-        id,
-        agent: author,
-        args: ['--section', 'Design'],
-        text: design('state', 'yes', false),
-        code: 1,
-      );
-      await Project(s.runner, [
-        change(s.item(id), text: {'Work': '- simple | '}),
-      ]).run(['check'], code: 1);
     },
   );
   test(
@@ -92,7 +95,7 @@ void main() {
     expect(p['round'], 2);
     expect(jsonEncode(p['diff']), contains('Keep exactly one receipt.'));
     expect(jsonEncode(p['findings']), contains('1.1'));
-    await releaseWork(c, code: 1);
+    refused(await releaseWork(c, code: 1), 'review.decision_missing');
   });
   test('patched threshold and provenance remain visible after restart', () async {
     const path = 'kinds[id=change].formats[id=change-v1]';
@@ -157,11 +160,14 @@ void main() {
       '--json',
     ];
     final text = body(brief()).replaceFirst('## Work', '## Edits');
-    await standalone(
-      root,
-      args,
-      input: text.replaceFirst('- simple', '- simple | More.\n- simple'),
-      code: 1,
+    problem(
+      await standalone(
+        root,
+        args,
+        input: text.replaceFirst('- simple', '- simple | More.\n- simple'),
+        code: 1,
+      ),
+      'Edits',
     );
     final id = data(await standalone(root, args, input: text))['id'] as String;
     expect(id, startsWith('z-'));

@@ -105,6 +105,9 @@ steps:
       root,
       b,
     ).parent.rename(record(root, 'c-${b.substring(2)}').parent.path);
-    await standalone(root, ['check'], code: 1);
+    problem(
+      await standalone(root, ['check', '--json'], code: 1),
+      'c-${b.substring(2)}',
+    );
   });
 }

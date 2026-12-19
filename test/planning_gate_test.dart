@@ -17,7 +17,7 @@ void main() {
         c.git.links.remove(other);
         checkout(c, head, {spec: before});
         await c.submit();
-        await c.verdict(code: 1);
+        problem(await c.verdict(code: 1), spec);
         await c.withdraw();
         for (final bad in [
           '$assertion\n',
@@ -60,33 +60,41 @@ void main() {
       ),
     );
     await c.complete();
-    c.git.add(base, {file: original, spec: assertion, helper: 'wrong'}, []);
+    final start = fixtureCommit('helper outside diff');
+    c.git.add(start, {file: original, spec: assertion, helper: 'wrong'}, []);
     for (final paths in [
       {spec: assertion},
       {spec: assertion, 'test/Helper.dart': 'helper();'},
       {...files, helper: 'wrong'},
     ]) {
-      checkout(c, fix, paths);
-      expect((await c.submit(code: 1)).out, contains(helper));
+      checkout(c, fixtureCommit(paths), paths, parent: start);
+      problem(await c.submit(from: start, code: 1), helper);
     }
     for (final mode in ['100755', '120000', '160000']) {
-      checkout(c, fix, files);
-      c.git.trees[fix]![helper] = (
+      final sha = fixtureCommit(mode);
+      checkout(c, sha, files, parent: start);
+      c.git.trees[sha]![helper] = (
         mode: mode,
-        object: c.git.trees[fix]![helper]!.object,
+        object: c.git.trees[sha]![helper]!.object,
       );
-      await c.submit(code: 1);
+      problem(await c.submit(from: start, code: 1), helper);
     }
-    checkout(c, candidate, files);
-    await c.submit();
+    checkout(c, candidate, files, parent: start);
+    await c.submit(from: start);
     c.git.add(head, {file: changed, ...files, helper: 'lost'}, [candidate]);
     c.git.current = head;
-    await c.verdict(input: c.envelope(sha: candidate), code: 1);
+    problem(
+      await c.verdict(input: c.envelope(sha: candidate), code: 1),
+      'tree',
+    );
     c.git.current = candidate;
     await c.verdict();
-    await c.finish(input: {...c.evidence(), 'tested': head}, code: 1);
+    problem(
+      await c.finish(input: {...c.evidence(), 'tested': head}, code: 1),
+      'tested',
+    );
     c.git.current = head;
-    await c.finish(code: 1);
+    problem(await c.finish(code: 1), 'head');
     c.git.current = candidate;
     await c.finish();
     expect(c.status, 'done');

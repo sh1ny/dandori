@@ -12,11 +12,17 @@ void main() {
         input: brief(bullets: [for (final v in scopes) 'simple | $v']),
       );
       final s = c.s;
-      await releaseWork(c, agent: author, code: 1);
-      await releaseWork(
-        c,
-        findings: [finding(at: citation(unit: 'Acceptance', line: 1))],
-        code: 1,
+      refused(
+        await releaseWork(c, agent: author, code: 1),
+        'evidence.self_review',
+      );
+      refused(
+        await releaseWork(
+          c,
+          findings: [finding(at: citation(unit: 'Acceptance', line: 1))],
+          code: 1,
+        ),
+        'review.verdict_mismatch',
       );
       await releaseWork(c, preview: true);
       expect(children(c), isEmpty);
@@ -41,21 +47,37 @@ void main() {
         );
         expect(jsonEncode(c.events.last), contains(idOf(child)));
         for (final key in ['Work', 'Acceptance']) {
-          await s.write(
-            'replace',
-            idOf(child),
-            agent: author,
-            args: ['--section', key],
-            text: '- Changed.',
-            code: 1,
+          refused(
+            await s.write(
+              'replace',
+              idOf(child),
+              agent: author,
+              args: ['--section', key],
+              text: '- Changed.',
+              code: 1,
+            ),
+            'states.edit',
           );
         }
       }
-      await s.task(c.id, code: 1);
-      await s.create(work(storyId), parent: c.id, code: 1);
-      await s.create(work(epicId), parent: c.id, code: 1);
-      await s.task(planId, extra: ['--design', '${c.id}#context'], code: 1);
-      await s.task(planId, extra: ['--depends', ids.first], code: 1);
+      await rejectCreate(s, taskBody(), 'parent', parent: c.id);
+      for (final id in [storyId, epicId]) {
+        await rejectCreate(s, work(id), 'graph.parent_kind', parent: c.id);
+      }
+      await rejectCreate(
+        s,
+        taskBody(),
+        'graph.foreign_design_ref',
+        parent: planId,
+        extra: ['--design', '${c.id}#context'],
+      );
+      await rejectCreate(
+        s,
+        taskBody(),
+        'graph.foreign_dependency',
+        parent: planId,
+        extra: ['--depends', ids.first],
+      );
       final ordinary = await s.task(planId);
       await s.write(
         'replace',
@@ -64,14 +86,7 @@ void main() {
         args: ['--section', 'Work'],
         text: 'Ordinary edit.',
       );
-      await s.write('start', ids.first, code: 1);
-      await lockFiles(c, input: manifest(candidate, files: []));
-      for (final scope in scopes) {
-        final id = data(await s.run(['next', '--plan', c.id]))['id'] as String;
-        expect(s.item(id).sections['Work'], scope);
-        await s.write('start', id);
-        await s.write('finish', id, reason: 'Read.');
-      }
+      expect(children(c).map((child) => child.sections['Work']), scopes);
       await reopen(c);
       await s.invalidHistory(
         c.id,
@@ -97,9 +112,18 @@ void main() {
         expect(c.status, 'passed');
         expect(children(c), isEmpty);
         await reopen(c);
-        await s.write('accept', c.id, agent: author, code: 1);
-        await s.write('accept', c.id, person: 'pat', code: 1);
-        await s.write('accept', c.id, rev: '0' * 64, code: 1);
+        refused(
+          await s.write('accept', c.id, agent: author, code: 1),
+          'states.actor',
+        );
+        refused(
+          await s.write('accept', c.id, person: 'pat', code: 1),
+          'states.actor',
+        );
+        refused(
+          await s.write('accept', c.id, rev: '0' * 64, code: 1),
+          'store.stale_revision',
+        );
         s.answer = 'accept ${c.id}';
         await releaseWork(c, accept: true);
         expect(s.prompts.single, contains('medium'));
@@ -130,12 +154,15 @@ void main() {
     final q = await proposalScene(
       input: brief(questions: '- [blocking] Which receipt?'),
     );
-    await releaseWork(q, code: 1);
+    problem(await releaseWork(q, code: 1), 'question');
     expect(children(q), isEmpty);
     final c = await proposalScene(input: brief(hit: 'boundary'));
     await releaseWork(c);
     c.s.answer = 'accept $planId';
-    await releaseWork(c, accept: true, code: 1);
+    refused(
+      await releaseWork(c, accept: true, code: 1),
+      'commands.confirm_mismatch',
+    );
     expect(children(c), isEmpty);
     await c.s.write('revise', c.id, agent: author);
     expect(c.status, 'draft');
