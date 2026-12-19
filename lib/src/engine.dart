@@ -212,7 +212,11 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
     for (final entry in workflow.readCommands.entries) {
       final step = registry.readStep(entry.value);
       final desc = step?.description ?? entry.value;
-      buffer.writeln('  ${entry.key} <ID>  $desc [--json]');
+      final opts = workflow.readCommandOptions[entry.key] ?? const <String>[];
+      final optText = opts.isEmpty
+          ? ''
+          : ' ${opts.map((o) => '[--$o <${o.toUpperCase()}>]').join(' ')}';
+      buffer.writeln('  ${entry.key} <ID>$optText  $desc [--json]');
     }
   }
 

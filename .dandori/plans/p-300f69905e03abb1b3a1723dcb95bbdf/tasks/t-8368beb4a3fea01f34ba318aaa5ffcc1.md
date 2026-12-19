@@ -2,7 +2,7 @@
 format: 1
 id: "t-8368beb4a3fea01f34ba318aaa5ffcc1"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Validate run identity and tested ancestry before story closure"
 parent: "s-f21521a642bb249a581dad27a7bfc040"
 depends: ["t-3405354eff2ea555ed8b2e72bfbaf7b4"]
@@ -11,7 +11,8 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:42:26Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T12:43:58Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-19T16:03:16Z"}
-seal: {"metadata":"f1e838bc1641beb291f97d25b0b315a0f9dedc6113cb67fbc5badd404b0c5ac2","structure":"712038356ac183e78b4eceb16a6af2ed8bacb8e2629148e357bb95e68db32b9d","Work":"57767bf1723ca544e53afd861a85cc776d301818cb36cd8a709bb6c9a974726b","Acceptance":"682563dca5761a09bc98b113ea0a7e565c5a26992d326fdd88db7afd4f62920f","Notes":"6d3dadf14f2fc43aec10e5c8a5e7e5a5d8dbd044f9d16e86de4f5598e7f4ee67"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-19T16:09:18Z","reason":"Implemented code review finish CI verification and verdict HEAD tree check in f4c1c5e; CI run 50508875811 green on all three platforms."}
+seal: {"metadata":"abba495f95a5c0b1285c6ac434707d4f52f6afe8e02c1c9fad190891bddaefab","structure":"712038356ac183e78b4eceb16a6af2ed8bacb8e2629148e357bb95e68db32b9d","Work":"57767bf1723ca544e53afd861a85cc776d301818cb36cd8a709bb6c9a974726b","Acceptance":"682563dca5761a09bc98b113ea0a7e565c5a26992d326fdd88db7afd4f62920f","Notes":"6d3dadf14f2fc43aec10e5c8a5e7e5a5d8dbd044f9d16e86de4f5598e7f4ee67"}
 ---
 # Validate run identity and tested ancestry before story closure
 
