@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'checks.dart';
 import 'codec.dart';
 import 'default_workflow_bundle.dart';
 import 'integrity.dart';
 import 'types.dart';
+import 'workflow.dart';
 import 'workflow_loader.dart';
+import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
 typedef WorkflowSource = ({String name, List<int> bytes});
@@ -61,11 +64,62 @@ Future<ConfiguredWorkflow> loadWorkflow({
   PluginHost? host,
   Future<List<WorkflowSource>> Function()? rereadSources,
 }) async {
-  final source = project == null
-      ? (name: 'default.yaml', bytes: bundledWorkflowBytes)
-      : copyWorkflowSource(project);
-  final node = yaml_subset.parseWorkflowYamlNode(source);
-  final compiled = compileWorkflowNode(node, handlers: handlers);
+  yaml_subset.YamlMapNode baseNode;
+  final patchNodes = <yaml_subset.YamlMapNode>[];
+
+  if (project == null) {
+    baseNode = yaml_subset.parseWorkflowYamlNode((
+      name: 'default.yaml',
+      bytes: bundledDefaultWorkflowBytes,
+    ));
+  } else {
+    final projectCopy = copyWorkflowSource(project);
+    final parsedProject = yaml_subset.parseWorkflowYamlNode(projectCopy);
+    final typeNode = parsedProject['type'];
+    final docType = typeNode is yaml_subset.YamlScalarNode
+        ? typeNode.value
+        : null;
+    if (docType == 'patch') {
+      baseNode = yaml_subset.parseWorkflowYamlNode((
+        name: 'default.yaml',
+        bytes: bundledDefaultWorkflowBytes,
+      ));
+      patchNodes.add(parsedProject);
+    } else if (docType == 'workflow') {
+      baseNode = parsedProject;
+    } else {
+      throw FormatException(
+        '${projectCopy.name}:${typeNode?.line ?? parsedProject.line}: Expected document type "workflow" or "patch", got "$docType".',
+      );
+    }
+  }
+
+  for (final patchSource in patches) {
+    patchNodes.add(
+      yaml_subset.parseWorkflowYamlNode(copyWorkflowSource(patchSource)),
+    );
+  }
+
+  yaml_subset.YamlMapNode effectiveNode = baseNode;
+  AppliedPatchSummary? patchSummary;
+  if (patchNodes.isNotEmpty) {
+    patchSummary = applyPatchLayers(baseNode, patchNodes);
+    effectiveNode = patchSummary.document;
+  }
+
+  final ({Workflow workflow, CheckRegistry registry}) compiled;
+  try {
+    compiled = compileWorkflowNode(effectiveNode, handlers: handlers);
+  } on FormatException catch (error) {
+    if (patchSummary?.lastLayerName != null) {
+      throw FormatException(
+        '${patchSummary!.lastLayerName}:${patchSummary.lastOperationLine} '
+        '(operation [${patchSummary.lastOperationIndex}]): ${error.message}',
+      );
+    }
+    rethrow;
+  }
+
   final codec = MarkdownCodec(
     workflow: compiled.workflow,
     validateRecord: assertRecordIntegrity,
