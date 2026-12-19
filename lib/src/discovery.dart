@@ -1,6 +1,7 @@
 import 'checks.dart';
 import 'codec.dart';
 import 'graph.dart';
+import 'graph_eval.dart';
 import 'integrity.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -244,7 +245,8 @@ List<Map<String, Object?>> filterTreeItems(
   final rows = <Map<String, Object?>>[];
   for (final id in graph.orderedIds) {
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    final item = graph.byId[id]!.item;
+    final stored = graph.byId[id]!;
+    final item = stored.item;
     final itemKind = item.fields['kind'] as String?;
     final itemStatus = item.fields['status'] as String?;
     if (kind != null && itemKind != kind) continue;
@@ -266,6 +268,7 @@ List<Map<String, Object?>> filterTreeItems(
       'status': itemStatus,
       'title': item.title,
       'parent': item.fields['parent'],
+      'revision': stored.revision,
       if (itemErrors.isNotEmpty)
         'errors': [for (final d in itemErrors) d.toJson()],
     });
@@ -324,9 +327,14 @@ bool isTaskReady(GraphSnapshot graph, String id) {
 Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final item = stored.item;
+  final kindSpec = graph.kindOf(id);
   final text = graph.codec.renderBody(item);
   final assignee = graph.effectiveAssigneeOf(id);
   final summaryField = graph.workflow.summaryFieldName;
+  final customFields = <String, Object?>{
+    for (final cf in kindSpec.customFields)
+      if (item.fields.containsKey(cf.id)) cf.id: item.fields[cf.id],
+  };
 
   final ancestors = [
     for (final ancId in graph.ancestorsOf(id))
@@ -378,25 +386,32 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     'design': design,
   };
 
+  final guidance = computeNextGuidanceDetails(graph, id);
+
   return {
     'id': id,
     'revision': stored.revision,
+    if (customFields.isNotEmpty) 'fields': customFields,
     'text': text,
     'context': context,
-    'next': computeNextGuidance(graph, id),
+    'next': guidance.text,
+    if (guidance.command != null) 'command': guidance.command,
   };
 }
 
-/// Computes the suggested next command or unmet prerequisite purely from the
-/// workflow's transition table, actor roles, evidence field options, and check
-/// registry.
-String computeNextGuidance(GraphSnapshot graph, String id) {
+/// Computes the suggested next guidance text and runnable direct-person
+/// command purely from the workflow's transition table, actor roles, evidence
+/// field options, and check registry.
+({String text, String? command}) computeNextGuidanceDetails(
+  GraphSnapshot graph,
+  String id,
+) {
   final stored = graph.byId[id]!;
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
 
   if (kindSpec.isClosed(status)) {
-    return 'Item is $status; no further action.';
+    return (text: 'Item is $status; no further action.', command: null);
   }
 
   final candidates = [
@@ -404,12 +419,16 @@ String computeNextGuidance(GraphSnapshot graph, String id) {
       if (t.from.contains(status) && t.suggest) t,
   ];
   if (candidates.isEmpty) {
-    return 'No further transition from status "$status".';
+    return (
+      text: 'No further transition from status "$status".',
+      command: null,
+    );
   }
 
-  String? firstBlockedExplanation;
+  ({String text, String command})? firstBlocked;
 
   for (final transition in candidates) {
+    final person = suggestedPersonForRole(graph, id, transition.actor);
     final command = formatTransitionCommand(
       graph: graph,
       id: id,
@@ -435,20 +454,102 @@ String computeNextGuidance(GraphSnapshot graph, String id) {
         }
       }
     }
-
-    if (unmet == null) {
-      if (needsTerminal) {
-        final person = suggestedPersonForRole(graph, id, transition.actor);
-        return 'Person $person must confirm at a terminal: $command';
+    if (unmet == null && transition.edges.isNotEmpty) {
+      final fromEdges = transition.edgesFromStatus(status);
+      if (fromEdges.length == 1) {
+        for (final gateId in fromEdges.single.gates) {
+          final gate = graph.workflow.gates[gateId];
+          if (gate == null) continue;
+          for (final checkRef in gate.checks) {
+            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+              final reg = graph.registry.lookup(checkRef.name);
+              if (reg.requiresInteractiveTerminal) {
+                needsTerminal = true;
+                continue;
+              }
+              if (reg.snapshot != null) {
+                final diag = reg.snapshot!(
+                  SnapshotCheckContext(
+                    graph: graph,
+                    id: id,
+                    action: transition.action,
+                  ),
+                );
+                if (diag != null) {
+                  unmet = diag;
+                  break;
+                }
+              }
+            }
+          }
+          if (unmet != null) break;
+        }
       }
-      return command;
     }
 
-    firstBlockedExplanation ??= '${unmet.reason} ($command)';
+    final formatted = _formatTransitionGuidance(
+      role: transition.actor,
+      person: person,
+      command: command,
+      needsTerminal: needsTerminal,
+    );
+    if (unmet == null) {
+      return (text: formatted, command: command);
+    }
+
+    firstBlocked ??= (text: '${unmet.reason} ($formatted)', command: command);
   }
 
-  return firstBlockedExplanation!;
+  return (text: firstBlocked!.text, command: firstBlocked.command);
 }
+
+/// Computes the suggested next command or unmet prerequisite purely from the
+/// workflow's transition table, actor roles, evidence field options, and check
+/// registry.
+String computeNextGuidance(GraphSnapshot graph, String id) =>
+    computeNextGuidanceDetails(graph, id).text;
+
+String _formatTransitionGuidance({
+  required ActorRole role,
+  required String person,
+  required String command,
+  required bool needsTerminal,
+}) {
+  final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
+  return switch (role) {
+    ActorRole.owner =>
+      'Owner-only ($person; --agent is forbidden$terminalNote): $command',
+    ActorRole.directPerson =>
+      'Direct person only ($person; --agent is forbidden$terminalNote): $command',
+    ActorRole.assignee =>
+      needsTerminal
+          ? 'Assignee $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
+          : '$command (assignee: $person acting directly, or add [--agent AGENT] when acting for $person)',
+    ActorRole.author || ActorRole.reviewer || ActorRole.authorOrOwner =>
+      needsTerminal
+          ? '${actorRoleLabel(role)} $person must confirm at a terminal: $command (optional [--agent AGENT])'
+          : '$command (optional [--agent AGENT])',
+  };
+}
+
+String actorRoleLabel(ActorRole role) => switch (role) {
+  ActorRole.author => 'author',
+  ActorRole.reviewer => 'reviewer',
+  ActorRole.owner => 'owner',
+  ActorRole.assignee => 'assignee',
+  ActorRole.authorOrOwner => 'author or owner',
+  ActorRole.directPerson => 'person',
+};
+
+/// Returns whether [role] permits delegated execution via `--agent`.
+bool actorRoleAllowsAgent(ActorRole role) => switch (role) {
+  ActorRole.owner => false,
+  ActorRole.directPerson => false,
+  ActorRole.author => true,
+  ActorRole.reviewer => true,
+  ActorRole.assignee => true,
+  ActorRole.authorOrOwner => true,
+};
 
 String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
     switch (role) {
@@ -486,7 +587,11 @@ String formatTransitionCommand({
   return parts.join(' ');
 }
 
-String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
+String renderItemPlain(
+  Map<String, Object?> payload,
+  GraphSnapshot graph, {
+  bool includeDesignBodies = true,
+}) {
   final id = payload['id'] as String;
   final item = graph.byId[id]!.item;
   final context = payload['context'] as Map<String, Object?>;
@@ -498,6 +603,12 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
+  final customFields = payload['fields'] as Map<String, Object?>?;
+  if (customFields != null && customFields.isNotEmpty) {
+    for (final entry in customFields.entries) {
+      buffer.writeln('${entry.key}: ${entry.value}');
+    }
+  }
 
   final ancestors = (context['ancestors'] as List).cast<Map<String, Object?>>();
   if (ancestors.isNotEmpty) {
@@ -547,13 +658,20 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
   final design = (context['design'] as List).cast<Map<String, Object?>>();
   if (design.isNotEmpty) {
     buffer.writeln();
-    buffer.writeln('Design blocks:');
-    for (final block in design) {
-      buffer.writeln();
-      buffer.writeln(block['address']);
-      buffer.writeln(block['heading']);
-      buffer.writeln();
-      buffer.writeln(block['body']);
+    if (includeDesignBodies) {
+      buffer.writeln('Design blocks:');
+      for (final block in design) {
+        buffer.writeln();
+        buffer.writeln(block['address']);
+        buffer.writeln(block['heading']);
+        buffer.writeln();
+        buffer.writeln(block['body']);
+      }
+    } else {
+      buffer.writeln('Design blocks (run "dandori show <ADDRESS>" to read):');
+      for (final block in design) {
+        buffer.writeln('- ${block['address']}');
+      }
     }
   }
 
@@ -563,6 +681,24 @@ String renderItemPlain(Map<String, Object?> payload, GraphSnapshot graph) {
     buffer.writeln('Next: $next');
   }
   return buffer.toString();
+}
+
+/// Selects the first ready executable item in tree order matching optional
+/// [planId] and [person] filters, surfacing any handler evaluation error
+/// instead of skipping the item.
+Future<({String? id, Diagnostic? error})> selectNextReadyTaskAsync(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+}) async {
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
+    final res = await evaluateTaskReadiness(graph, id);
+    if (res.error != null) return (id: null, error: res.error);
+    if (res.ready) return (id: id, error: null);
+  }
+  return (id: null, error: null);
 }
 
 /// Selects the first ready executable item in tree order matching optional
@@ -581,112 +717,199 @@ String? selectNextReadyTask(
   return null;
 }
 
+typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
+
+/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
+/// live parent whose children are all closed and that declares a completion
+/// transition; otherwise returns null.
+ParentGuidance? buildWaitingParentGuidanceDetails(
+  GraphSnapshot graph,
+  String id,
+) {
+  final kindSpec = graph.kindOf(id);
+  if (kindSpec.allowedChildren.isEmpty) return null;
+  final status = graph.statusOf(id);
+  if (!kindSpec.isLive(status)) return null;
+  if (kindSpec.isRoot && !kindSpec.canHaveChildrenIn.contains(status)) {
+    return null;
+  }
+
+  final children = graph.childrenByParent[id] ?? const <String>[];
+  if (children.isEmpty) return null;
+  final hasLiveChild = children.any(
+    (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
+  );
+  if (hasLiveChild) return null;
+
+  final completion = _completionTransitionOf(kindSpec);
+  if (completion == null) return null;
+
+  final stored = graph.byId[id]!;
+  final responsible = suggestedPersonForRole(graph, id, completion.actor);
+  final command = formatTransitionCommand(
+    graph: graph,
+    id: id,
+    transition: completion,
+    revision: stored.revision,
+  );
+
+  String? prerequisite;
+  if (!completion.from.contains(status)) {
+    prerequisite =
+        '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
+  } else {
+    for (final checkName in completion.checks) {
+      final reg = graph.registry.lookup(checkName);
+      if (reg.requiresInteractiveTerminal) continue;
+      if (reg.snapshot != null) {
+        final diag = reg.snapshot!(
+          SnapshotCheckContext(graph: graph, id: id, action: completion.action),
+        );
+        if (diag != null) {
+          prerequisite = diag.reason;
+          break;
+        }
+      }
+    }
+    if (prerequisite == null && completion.edges.isNotEmpty) {
+      final matchingEdges = completion.edgesFromStatus(status);
+      if (matchingEdges.length == 1) {
+        for (final gateId in matchingEdges.single.gates) {
+          final gate = graph.workflow.gates[gateId];
+          if (gate == null) continue;
+          for (final checkRef in gate.checks) {
+            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+              final reg = graph.registry.lookup(checkRef.name);
+              if (reg.requiresInteractiveTerminal) continue;
+              if (reg.snapshot != null) {
+                final diag = reg.snapshot!(
+                  SnapshotCheckContext(
+                    graph: graph,
+                    id: id,
+                    action: completion.action,
+                  ),
+                );
+                if (diag != null) {
+                  prerequisite = diag.reason;
+                  break;
+                }
+              }
+            }
+          }
+          if (prerequisite != null) break;
+        }
+      }
+    }
+  }
+
+  return (
+    data: {
+      'id': id,
+      'title': stored.item.title,
+      'kind': kindSpec.name,
+      'revision': stored.revision,
+      'person': responsible,
+      'role': actorRoleLabel(completion.actor),
+      'command': command,
+      'prerequisite': prerequisite,
+    },
+    actorRole: completion.actor,
+  );
+}
+
+/// Builds completion guidance for [id] if it is a live parent whose children
+/// are all closed and that declares a completion transition; otherwise returns
+/// null.
+Map<String, Object?>? buildWaitingParentGuidance(
+  GraphSnapshot graph,
+  String id,
+) => buildWaitingParentGuidanceDetails(graph, id)?.data;
+
 /// Builds the no-ready-task payload with explanation reason and waiting
 /// parents evaluated through the workflow's completion transition and
 /// [CheckRegistry].
+({Map<String, Object?> payload, List<ParentGuidance> parents})
+buildNoReadyDetails(GraphSnapshot graph, {String? planId, String? person}) {
+  final reason = _explainNoReadyTask(graph, planId: planId, person: person);
+  final parents = <ParentGuidance>[];
+
+  for (final id in graph.orderedIds) {
+    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+    final guidance = buildWaitingParentGuidanceDetails(graph, id);
+    if (guidance != null) {
+      parents.add(guidance);
+    }
+  }
+
+  return (
+    payload: {
+      'item': null,
+      'reason': reason,
+      'parents': [for (final p in parents) p.data],
+    },
+    parents: parents,
+  );
+}
+
 Map<String, Object?> buildNoReadyPayload(
   GraphSnapshot graph, {
   String? planId,
   String? person,
+}) => buildNoReadyDetails(graph, planId: planId, person: person).payload;
+
+String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
+  ActorRole.owner => 'owner-only ($person; --agent is forbidden)',
+  ActorRole.directPerson =>
+    'direct person only ($person; --agent is forbidden)',
+  ActorRole.assignee =>
+    'assignee ($person acting directly, or with optional [--agent AGENT])',
+  ActorRole.author || ActorRole.reviewer || ActorRole.authorOrOwner =>
+    '${actorRoleLabel(role)} ($person; optional [--agent AGENT])',
+};
+
+String renderParentGuidancePlain(
+  ParentGuidance guidance, {
+  String indent = '',
 }) {
-  final reason = _explainNoReadyTask(graph, planId: planId, person: person);
-  final parents = <Map<String, Object?>>[];
-
-  for (final id in graph.orderedIds) {
-    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    final kindSpec = graph.kindOf(id);
-    if (kindSpec.allowedChildren.isEmpty) continue;
-    final status = graph.statusOf(id);
-    if (!kindSpec.isLive(status)) continue;
-    if (kindSpec.isRoot && !kindSpec.canHaveChildrenIn.contains(status)) {
-      continue;
-    }
-
-    final children = graph.childrenByParent[id] ?? const <String>[];
-    if (children.isEmpty) continue;
-    final hasLiveChild = children.any(
-      (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
-    );
-    if (hasLiveChild) continue;
-
-    final completion = _completionTransitionOf(kindSpec);
-    if (completion == null) continue;
-
-    final stored = graph.byId[id]!;
-    final responsible = suggestedPersonForRole(graph, id, completion.actor);
-    final command = formatTransitionCommand(
-      graph: graph,
-      id: id,
-      transition: completion,
-      revision: stored.revision,
-    );
-
-    String? prerequisite;
-    if (!completion.from.contains(status)) {
-      prerequisite =
-          '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
-    } else {
-      for (final checkName in completion.checks) {
-        final reg = graph.registry.lookup(checkName);
-        if (reg.snapshot != null) {
-          final diag = reg.snapshot!(
-            SnapshotCheckContext(
-              graph: graph,
-              id: id,
-              action: completion.action,
-            ),
-          );
-          if (diag != null) {
-            prerequisite = diag.reason;
-            break;
-          }
-        }
-      }
-    }
-
-    parents.add({
-      'id': id,
-      'title': stored.item.title,
-      'kind': kindSpec.name,
-      'person': responsible,
-      'command': command,
-      'prerequisite': prerequisite,
-    });
+  final parent = guidance.data;
+  final buffer = StringBuffer();
+  final person = parent['person'] as String;
+  final command = parent['command'] as String;
+  final prereq = parent['prerequisite'] as String?;
+  final roleNote = _formatActorRoleSummary(guidance.actorRole, person);
+  buffer.writeln(
+    '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
+  );
+  if (prereq != null) {
+    buffer.writeln('$indent  Prerequisite: $prereq');
+    buffer.writeln('$indent  Command (unavailable until cleared): $command');
+  } else {
+    buffer.writeln('$indent  Check the acceptance criteria and run: $command');
   }
-
-  return {'item': null, 'reason': reason, 'parents': parents};
+  return buffer.toString();
 }
 
-String renderNoReadyPlain(Map<String, Object?> payload) {
+String renderNoReadyPlain(
+  Map<String, Object?> payload, {
+  List<ParentGuidance> parents = const [],
+}) {
   final buffer = StringBuffer();
   buffer.writeln('No ready task: ${payload['reason']}');
-  final parents = (payload['parents'] as List).cast<Map<String, Object?>>();
   if (parents.isNotEmpty) {
     buffer.writeln();
     buffer.writeln('Parents awaiting completion:');
     for (final parent in parents) {
-      buffer.writeln(
-        '- ${parent['title']} (${parent['id']}, ${parent['kind']}), person: ${parent['person']}',
-      );
-      final prereq = parent['prerequisite'] as String?;
-      if (prereq != null) {
-        buffer.writeln('  Prerequisite: $prereq');
-        buffer.writeln(
-          '  Command (unavailable until cleared): ${parent['command']}',
-        );
-      } else {
-        buffer.writeln(
-          '  Check the acceptance criteria and run: ${parent['command']}',
-        );
-      }
+      buffer.write(renderParentGuidancePlain(parent));
     }
   }
   return buffer.toString();
 }
 
 TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
+  final done = kindSpec.doneStatus;
+  if (done == null) return null;
   for (final transition in kindSpec.transitions.values) {
-    if (transition.to == kindSpec.doneStatus) return transition;
+    if (transition.targetStatuses.contains(done)) return transition;
   }
   return null;
 }

@@ -5,8 +5,8 @@ import 'support/records.dart';
 
 void main() {
   test('a draft follows the default plan sections and submits for review', () {
-    const Workflow workflow = defaultWorkflow;
-    const DocumentCodec codec = MarkdownCodec(workflow: workflow);
+    final Workflow workflow = defaultWorkflow;
+    final DocumentCodec codec = MarkdownCodec(workflow: workflow);
     final draft = codec.decode(document(plan(status: 'draft'))).item;
     final kind = workflow.kinds[draft.fields['kind']]!;
 

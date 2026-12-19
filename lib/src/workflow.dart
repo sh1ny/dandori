@@ -5,6 +5,8 @@
 /// or transition logic.
 library;
 
+export 'default_workflow.dart' show defaultWorkflow;
+
 enum SectionShape {
   prose,
   designBlocks,
@@ -50,9 +52,146 @@ class EvidenceFieldSpec {
   final String? placeholder;
 }
 
-class SectionSpec {
-  const SectionSpec(this.name, this.shape, {this.requiredLabels = const []});
+enum CustomFieldType { string, integer, boolean }
 
+class CustomFieldSpec {
+  const CustomFieldSpec({
+    required this.id,
+    required this.type,
+    required this.required,
+  });
+
+  final String id;
+  final CustomFieldType type;
+  final bool required;
+}
+
+enum StepRole { active, blocked, done, dropped }
+
+enum TriggerPhase { enter, leave, transition }
+
+class ActionOutputsSpec {
+  const ActionOutputsSpec({this.sections = const [], this.evidence = const []});
+
+  final List<String> sections;
+  final List<String> evidence;
+}
+
+class ActionBindingSpec {
+  const ActionBindingSpec({
+    required this.id,
+    required this.name,
+    this.params = const {},
+    this.outputs = const ActionOutputsSpec(),
+  });
+
+  final String id;
+  final String name;
+  final Map<String, Object?> params;
+  final ActionOutputsSpec outputs;
+}
+
+class TriggerSpec {
+  const TriggerSpec({
+    required this.id,
+    required this.on,
+    required this.actions,
+  });
+
+  final String id;
+  final TriggerPhase on;
+  final List<ActionBindingSpec> actions;
+}
+
+class CheckRefSpec {
+  const CheckRefSpec({
+    required this.id,
+    required this.name,
+    this.negated = false,
+    this.params = const {},
+  });
+
+  final String id;
+  final String name;
+  final bool negated;
+  final Map<String, Object?> params;
+}
+
+class GateSpec {
+  const GateSpec({required this.id, required this.checks});
+
+  final String id;
+  final List<CheckRefSpec> checks;
+}
+
+class GuardSpec {
+  const GuardSpec({
+    required this.id,
+    required this.name,
+    this.params = const {},
+  });
+
+  final String id;
+  final String name;
+  final Map<String, Object?> params;
+}
+
+class EdgeSpec {
+  const EdgeSpec({
+    required this.id,
+    required this.fromStep,
+    this.toStep,
+    required this.fromStatus,
+    this.toStatus,
+    this.restoreBeforeBlock = false,
+    this.gates = const [],
+    this.loop,
+  });
+
+  final String id;
+  final String fromStep;
+  final String? toStep;
+  final String fromStatus;
+  final String? toStatus;
+  final bool restoreBeforeBlock;
+  final List<String> gates;
+  final String? loop;
+}
+
+class LoopSpec {
+  const LoopSpec({required this.id, required this.limit});
+
+  final String id;
+  final int limit;
+}
+
+class StepSpec {
+  const StepSpec({
+    required this.id,
+    required this.formatRef,
+    required this.status,
+    this.terminal = false,
+    this.role,
+    this.triggers = const [],
+  });
+
+  final String id;
+  final String formatRef;
+  final String status;
+  final bool terminal;
+  final StepRole? role;
+  final List<TriggerSpec> triggers;
+}
+
+class SectionSpec {
+  const SectionSpec(
+    this.name,
+    this.shape, {
+    this.id,
+    this.requiredLabels = const [],
+  });
+
+  final String? id;
   final String name;
   final SectionShape shape;
   final List<String> requiredLabels;
@@ -78,6 +217,7 @@ class EditRule {
 
 class TransitionSpec {
   const TransitionSpec({
+    this.id,
     required this.action,
     required this.from,
     this.to,
@@ -95,8 +235,12 @@ class TransitionSpec {
     this.writesSections = const {},
     this.adviceSection,
     this.checks = const [],
+    this.edges = const [],
+    this.guards = const [],
+    this.triggers = const [],
   });
 
+  final String? id;
   final String action;
   final Set<String> from;
   final String? to;
@@ -114,6 +258,21 @@ class TransitionSpec {
   final Set<String> writesSections;
   final String? adviceSection;
   final List<String> checks;
+  final List<EdgeSpec> edges;
+  final List<GuardSpec> guards;
+  final List<TriggerSpec> triggers;
+
+  Set<String> get targetStatuses => edges.isNotEmpty
+      ? {
+          for (final e in edges)
+            if (e.toStatus != null) e.toStatus!,
+        }
+      : {if (to != null) to!};
+
+  List<EdgeSpec> edgesFromStatus(String status) => [
+    for (final e in edges)
+      if (e.fromStatus == status) e,
+  ];
 }
 
 class KindSpec {
@@ -127,12 +286,16 @@ class KindSpec {
     required this.bootstrapInitialStatuses,
     required this.liveStatuses,
     required this.closedStatuses,
-    required this.doneStatus,
-    required this.droppedStatus,
+    this.doneStatus,
+    this.droppedStatus,
     this.activeStatus,
     this.blockedStatus,
     required this.canHaveChildrenIn,
     required this.sections,
+    this.customFields = const [],
+    this.stepsByStatus = const {},
+    this.formatId,
+    this.formatNumber,
     this.descriptionSection,
     this.lockedSections = const {},
     this.hasOwner = false,
@@ -159,12 +322,16 @@ class KindSpec {
   final Set<String> bootstrapInitialStatuses;
   final Set<String> liveStatuses;
   final Set<String> closedStatuses;
-  final String doneStatus;
-  final String droppedStatus;
+  final String? doneStatus;
+  final String? droppedStatus;
   final String? activeStatus;
   final String? blockedStatus;
   final Set<String> canHaveChildrenIn;
   final List<SectionSpec> sections;
+  final List<CustomFieldSpec> customFields;
+  final Map<String, StepSpec> stepsByStatus;
+  final String? formatId;
+  final int? formatNumber;
   final String? descriptionSection;
   final Set<String> lockedSections;
   final bool hasOwner;
@@ -192,6 +359,20 @@ class KindSpec {
     return null;
   }
 
+  SectionSpec? sectionById(String id) {
+    for (final s in sections) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  CustomFieldSpec? customFieldById(String id) {
+    for (final f in customFields) {
+      if (f.id == id) return f;
+    }
+    return null;
+  }
+
   SectionSpec? get designSection {
     for (final s in sections) {
       if (s.shape == SectionShape.designBlocks) return s;
@@ -214,7 +395,7 @@ class KindSpec {
   TransitionSpec? get activationTransition {
     if (activeStatus == null) return null;
     for (final transition in transitions.values) {
-      if (transition.to == activeStatus) return transition;
+      if (transition.targetStatuses.contains(activeStatus)) return transition;
     }
     return null;
   }
@@ -222,6 +403,7 @@ class KindSpec {
 
 class Workflow {
   const Workflow({
+    this.id,
     required this.formatVersion,
     required this.summaryMaxScalarLength,
     required this.summaryFieldName,
@@ -239,8 +421,14 @@ class Workflow {
     required this.evidenceFields,
     required this.kinds,
     this.readCommands = const {},
+    this.gates = const {},
+    this.loops = const {},
+    this.steps = const {},
+    this.providers = const [],
+    this.fromYaml = false,
   });
 
+  final String? id;
   final int formatVersion;
   final int summaryMaxScalarLength;
   final String summaryFieldName;
@@ -258,6 +446,11 @@ class Workflow {
   final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;
   final Map<String, String> readCommands;
+  final Map<String, GateSpec> gates;
+  final Map<String, LoopSpec> loops;
+  final Map<String, StepSpec> steps;
+  final List<String> providers;
+  final bool fromYaml;
 
   Set<String> get allowedChannels => {cliChannel, bootstrapChannel};
 
@@ -272,6 +465,9 @@ class Workflow {
     if (base == null) return null;
     final versioned = base.versions[format];
     if (versioned != null) return versioned;
+    if (fromYaml) {
+      return base.formatNumber == format ? base : null;
+    }
     if (format == formatVersion) return base;
     return null;
   }
@@ -288,6 +484,10 @@ class Workflow {
   Iterable<KindSpec> allKindVersions(String kindName) sync* {
     final base = kinds[kindName];
     if (base == null) return;
+    if (fromYaml && base.versions.isNotEmpty) {
+      yield* base.versions.values;
+      return;
+    }
     yield base;
     for (final entry in base.versions.entries) {
       if (entry.key != formatVersion) {
@@ -331,6 +531,7 @@ class Workflow {
 /// Return a workflow with only the supplied CLI name to read-step bindings.
 Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
     Workflow(
+      id: workflow.id,
       formatVersion: workflow.formatVersion,
       summaryMaxScalarLength: workflow.summaryMaxScalarLength,
       summaryFieldName: workflow.summaryFieldName,
@@ -348,565 +549,9 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       evidenceFields: workflow.evidenceFields,
       kinds: workflow.kinds,
       readCommands: Map<String, String>.unmodifiable(commands),
+      gates: workflow.gates,
+      loops: workflow.loops,
+      steps: workflow.steps,
+      providers: workflow.providers,
+      fromYaml: workflow.fromYaml,
     );
-
-const KindSpec _defaultPlanFormat2 = KindSpec(
-  name: 'plan',
-  prefix: 'p',
-  isRoot: true,
-  allowedChildren: {'epic', 'story', 'task'},
-  directoryName: null,
-  initialStatus: 'draft',
-  bootstrapInitialStatuses: {'draft', 'review'},
-  liveStatuses: {'draft', 'review', 'passed', 'accepted'},
-  closedStatuses: {'done', 'dropped'},
-  doneStatus: 'done',
-  droppedStatus: 'dropped',
-  canHaveChildrenIn: {'accepted'},
-  sections: [
-    SectionSpec('Why', SectionShape.prose),
-    SectionSpec('What', SectionShape.prose),
-    SectionSpec(
-      'Risk',
-      SectionShape.labeledFields,
-      requiredLabels: ['Users', 'Threats', 'Scale', 'Good enough'],
-    ),
-    SectionSpec('Plan', SectionShape.prose),
-    SectionSpec('Design', SectionShape.designBlocks),
-    SectionSpec('Acceptance', SectionShape.bulletList),
-    SectionSpec('Open questions', SectionShape.openQuestions),
-    SectionSpec('Notes', SectionShape.prose),
-  ],
-  lockedSections: {
-    'Why',
-    'What',
-    'Risk',
-    'Plan',
-    'Design',
-    'Acceptance',
-    'Open questions',
-  },
-  hasOwner: true,
-  allowsAssignee: false,
-  allowsDepends: false,
-  allowsDependencyTarget: false,
-  allowsDesignRefs: false,
-  importableStatuses: {'draft'},
-  importActor: ActorRole.directPerson,
-  importRequiredFields: {'reason', 'sections'},
-  readStepStatuses: {
-    'reviewPacket': {'review'},
-  },
-  editRules: [
-    EditRule(
-      statuses: {'draft'},
-      actor: ActorRole.author,
-      allowAnySection: true,
-      allowDesignBlock: true,
-      allowSummary: true,
-    ),
-    EditRule(
-      statuses: {'accepted'},
-      actor: ActorRole.author,
-      sections: {'Notes'},
-    ),
-  ],
-  transitions: {
-    'submit': TransitionSpec(
-      action: 'submit',
-      from: {'draft'},
-      to: 'review',
-      recordsAuthorship: true,
-      actor: ActorRole.author,
-      checks: ['structuralValid'],
-    ),
-    'withdraw': TransitionSpec(
-      action: 'withdraw',
-      from: {'review'},
-      to: 'draft',
-      suggest: false,
-      actor: ActorRole.author,
-    ),
-    'request': TransitionSpec(
-      action: 'request',
-      from: {'review'},
-      to: 'draft',
-      suggest: false,
-      actor: ActorRole.reviewer,
-      requiredFields: {'reason', 'report'},
-      verdictRole: VerdictRole.request,
-      writesSections: {'Notes'},
-      adviceSection: 'Notes',
-      checks: ['distinctReviewer', 'reviewVerdict'],
-    ),
-    'pass': TransitionSpec(
-      action: 'pass',
-      from: {'review'},
-      to: 'passed',
-      actor: ActorRole.reviewer,
-      requiredFields: {'review', 'locks', 'report'},
-      lockEffect: LockEffect.computeAndSet,
-      verdictRole: VerdictRole.pass,
-      writesSections: {'Notes'},
-      adviceSection: 'Notes',
-      checks: ['distinctReviewer', 'reviewVerdict', 'noBlockingQuestions'],
-    ),
-    'revise': TransitionSpec(
-      action: 'revise',
-      from: {'passed'},
-      to: 'draft',
-      suggest: false,
-      actor: ActorRole.author,
-      lockEffect: LockEffect.clear,
-    ),
-    'accept': TransitionSpec(
-      action: 'accept',
-      from: {'passed'},
-      to: 'accepted',
-      grantsChildren: true,
-      successNote: 'Local acceptance is attested, not verified.',
-      actor: ActorRole.owner,
-      requiredFields: {'pass', 'assurance'},
-      bootstrapExtraFields: {'decision'},
-      checks: [
-        'locksMatchLatestPass',
-        'immediatelyAfterPass',
-        'terminalConfirm',
-        'reviewAdvice',
-      ],
-    ),
-    'finish': TransitionSpec(
-      action: 'finish',
-      from: {'accepted'},
-      to: 'done',
-      actor: ActorRole.owner,
-      requiredFields: {'reason'},
-      checks: ['parentChildrenComplete'],
-    ),
-    'drop': TransitionSpec(
-      action: 'drop',
-      from: {'draft', 'review', 'passed', 'accepted'},
-      to: 'dropped',
-      suggest: false,
-      actor: ActorRole.owner,
-      requiredFields: {'reason'},
-      lockEffect: LockEffect.retain,
-      checks: ['noLiveChildren'],
-    ),
-  },
-);
-
-const Workflow defaultWorkflow = Workflow(
-  formatVersion: 1,
-  readCommands: {'review': 'reviewPacket'},
-  summaryMaxScalarLength: 240,
-  summaryFieldName: 'summary',
-  fieldOrder: [
-    'format',
-    'id',
-    'kind',
-    'status',
-    'summary',
-    'owner',
-    'assignee',
-    'parent',
-    'depends',
-    'design',
-    'history',
-    'locks',
-  ],
-  cliChannel: 'cli',
-  bootstrapChannel: 'bootstrap',
-  createAction: 'create',
-  editAction: 'edit',
-  editSectionField: 'section',
-  importAction: 'import',
-  lockExtraFields: ['title', 'summary', 'identity'],
-  identityLockFields: ['format', 'id', 'kind', 'owner'],
-  evidenceFields: {
-    'reason': EvidenceFieldSpec(
-      kind: EvidenceKind.nonblankText,
-      cliOption: 'reason',
-      placeholder: 'EVIDENCE',
-    ),
-    'review': EvidenceFieldSpec(
-      kind: EvidenceKind.nonblankText,
-      cliOption: 'review',
-      placeholder: 'REVIEW',
-    ),
-    'decision': EvidenceFieldSpec(kind: EvidenceKind.nonblankText),
-    'assurance': EvidenceFieldSpec(
-      kind: EvidenceKind.constantString,
-      constantValue: 'attested',
-    ),
-    'pass': EvidenceFieldSpec(kind: EvidenceKind.passPosition),
-    'locks': EvidenceFieldSpec(kind: EvidenceKind.locksMap),
-    'section': EvidenceFieldSpec(kind: EvidenceKind.editSectionTarget),
-    'sections': EvidenceFieldSpec(kind: EvidenceKind.orderedSectionList),
-    'report': EvidenceFieldSpec(
-      kind: EvidenceKind.structuredJson,
-      cliOption: 'text-file',
-      placeholder: 'FILE',
-    ),
-  },
-  kinds: {
-    'plan': KindSpec(
-      name: 'plan',
-      prefix: 'p',
-      isRoot: true,
-      allowedChildren: {'epic', 'story', 'task'},
-      directoryName: null,
-      initialStatus: 'draft',
-      bootstrapInitialStatuses: {'draft', 'review'},
-      liveStatuses: {'draft', 'review', 'passed', 'accepted'},
-      closedStatuses: {'done', 'dropped'},
-      doneStatus: 'done',
-      droppedStatus: 'dropped',
-      canHaveChildrenIn: {'accepted'},
-      sections: [
-        SectionSpec('Why', SectionShape.prose),
-        SectionSpec('What', SectionShape.prose),
-        SectionSpec('Plan', SectionShape.prose),
-        SectionSpec('Design', SectionShape.designBlocks),
-        SectionSpec('Acceptance', SectionShape.bulletList),
-        SectionSpec('Open questions', SectionShape.openQuestions),
-        SectionSpec('Notes', SectionShape.prose),
-      ],
-      lockedSections: {
-        'Why',
-        'What',
-        'Plan',
-        'Design',
-        'Acceptance',
-        'Open questions',
-      },
-      hasOwner: true,
-      allowsAssignee: false,
-      allowsDepends: false,
-      allowsDependencyTarget: false,
-      allowsDesignRefs: false,
-      importableStatuses: {'draft'},
-      importActor: ActorRole.directPerson,
-      importRequiredFields: {'reason', 'sections'},
-      editRules: [
-        EditRule(
-          statuses: {'draft'},
-          actor: ActorRole.author,
-          allowAnySection: true,
-          allowDesignBlock: true,
-          allowSummary: true,
-        ),
-        EditRule(
-          statuses: {'accepted'},
-          actor: ActorRole.author,
-          sections: {'Notes'},
-        ),
-      ],
-      transitions: {
-        'submit': TransitionSpec(
-          action: 'submit',
-          from: {'draft'},
-          to: 'review',
-          recordsAuthorship: true,
-          actor: ActorRole.author,
-          checks: ['structuralValid'],
-        ),
-        'withdraw': TransitionSpec(
-          action: 'withdraw',
-          from: {'review'},
-          to: 'draft',
-          suggest: false,
-          actor: ActorRole.author,
-        ),
-        'request': TransitionSpec(
-          action: 'request',
-          from: {'review'},
-          to: 'draft',
-          suggest: false,
-          actor: ActorRole.reviewer,
-          requiredFields: {'reason'},
-          checks: ['distinctReviewer'],
-        ),
-        'pass': TransitionSpec(
-          action: 'pass',
-          from: {'review'},
-          to: 'passed',
-          actor: ActorRole.reviewer,
-          requiredFields: {'review', 'locks'},
-          lockEffect: LockEffect.computeAndSet,
-          checks: ['noBlockingQuestions', 'distinctReviewer'],
-        ),
-        'revise': TransitionSpec(
-          action: 'revise',
-          from: {'passed'},
-          to: 'draft',
-          suggest: false,
-          actor: ActorRole.author,
-          lockEffect: LockEffect.clear,
-        ),
-        'accept': TransitionSpec(
-          action: 'accept',
-          from: {'passed'},
-          to: 'accepted',
-          grantsChildren: true,
-          successNote: 'Local acceptance is attested, not verified.',
-          actor: ActorRole.owner,
-          requiredFields: {'pass', 'assurance'},
-          bootstrapExtraFields: {'decision'},
-          checks: [
-            'locksMatchLatestPass',
-            'immediatelyAfterPass',
-            'terminalConfirm',
-          ],
-        ),
-        'finish': TransitionSpec(
-          action: 'finish',
-          from: {'accepted'},
-          to: 'done',
-          actor: ActorRole.owner,
-          requiredFields: {'reason'},
-          checks: ['parentChildrenComplete'],
-        ),
-        'drop': TransitionSpec(
-          action: 'drop',
-          from: {'draft', 'review', 'passed', 'accepted'},
-          to: 'dropped',
-          suggest: false,
-          actor: ActorRole.owner,
-          requiredFields: {'reason'},
-          lockEffect: LockEffect.retain,
-          checks: ['noLiveChildren'],
-        ),
-      },
-      versions: {2: _defaultPlanFormat2},
-      createFormat: 2,
-    ),
-    'epic': KindSpec(
-      name: 'epic',
-      prefix: 'e',
-      isRoot: false,
-      allowedChildren: {'story', 'task'},
-      directoryName: 'epics',
-      initialStatus: 'open',
-      bootstrapInitialStatuses: {'open'},
-      liveStatuses: {'open', 'blocked'},
-      closedStatuses: {'done', 'dropped'},
-      doneStatus: 'done',
-      droppedStatus: 'dropped',
-      blockedStatus: 'blocked',
-      canHaveChildrenIn: {'open', 'blocked'},
-      descriptionSection: 'Outcome',
-      sections: [
-        SectionSpec('Outcome', SectionShape.prose),
-        SectionSpec('Acceptance', SectionShape.bulletList),
-        SectionSpec('Notes', SectionShape.prose),
-      ],
-      hasOwner: false,
-      allowsAssignee: true,
-      allowsDepends: false,
-      allowsDependencyTarget: false,
-      allowsDesignRefs: true,
-      editRules: [
-        EditRule(
-          statuses: {'open'},
-          actor: ActorRole.authorOrOwner,
-          sections: {'Outcome', 'Acceptance'},
-        ),
-        EditRule(
-          statuses: {'open', 'blocked'},
-          actor: ActorRole.assignee,
-          sections: {'Notes'},
-        ),
-      ],
-      transitions: {
-        'block': TransitionSpec(
-          action: 'block',
-          from: {'open'},
-          to: 'blocked',
-          setsBlocked: true,
-          suggest: false,
-          actor: ActorRole.assignee,
-          requiredFields: {'reason'},
-        ),
-        'resume': TransitionSpec(
-          action: 'resume',
-          from: {'blocked'},
-          restoreBeforeBlock: true,
-          actor: ActorRole.assignee,
-          checks: ['noBlockedAncestor'],
-        ),
-        'finish': TransitionSpec(
-          action: 'finish',
-          from: {'open'},
-          to: 'done',
-          actor: ActorRole.assignee,
-          requiredFields: {'reason'},
-          checks: ['noBlockedAncestor', 'parentChildrenComplete'],
-        ),
-        'drop': TransitionSpec(
-          action: 'drop',
-          from: {'open', 'blocked'},
-          to: 'dropped',
-          suggest: false,
-          actor: ActorRole.owner,
-          requiredFields: {'reason'},
-          checks: ['noLiveChildren'],
-        ),
-      },
-    ),
-    'story': KindSpec(
-      name: 'story',
-      prefix: 's',
-      isRoot: false,
-      allowedChildren: {'task'},
-      directoryName: 'stories',
-      initialStatus: 'open',
-      bootstrapInitialStatuses: {'open'},
-      liveStatuses: {'open', 'blocked'},
-      closedStatuses: {'done', 'dropped'},
-      doneStatus: 'done',
-      droppedStatus: 'dropped',
-      blockedStatus: 'blocked',
-      canHaveChildrenIn: {'open', 'blocked'},
-      descriptionSection: 'Scenario',
-      sections: [
-        SectionSpec('Scenario', SectionShape.prose),
-        SectionSpec('Acceptance', SectionShape.bulletList),
-        SectionSpec('Notes', SectionShape.prose),
-      ],
-      hasOwner: false,
-      allowsAssignee: true,
-      allowsDepends: false,
-      allowsDependencyTarget: false,
-      allowsDesignRefs: true,
-      editRules: [
-        EditRule(
-          statuses: {'open'},
-          actor: ActorRole.authorOrOwner,
-          sections: {'Scenario', 'Acceptance'},
-        ),
-        EditRule(
-          statuses: {'open', 'blocked'},
-          actor: ActorRole.assignee,
-          sections: {'Notes'},
-        ),
-      ],
-      transitions: {
-        'block': TransitionSpec(
-          action: 'block',
-          from: {'open'},
-          to: 'blocked',
-          setsBlocked: true,
-          suggest: false,
-          actor: ActorRole.assignee,
-          requiredFields: {'reason'},
-        ),
-        'resume': TransitionSpec(
-          action: 'resume',
-          from: {'blocked'},
-          restoreBeforeBlock: true,
-          actor: ActorRole.assignee,
-          checks: ['noBlockedAncestor'],
-        ),
-        'finish': TransitionSpec(
-          action: 'finish',
-          from: {'open'},
-          to: 'done',
-          actor: ActorRole.assignee,
-          requiredFields: {'reason'},
-          checks: ['noBlockedAncestor', 'parentChildrenComplete'],
-        ),
-        'drop': TransitionSpec(
-          action: 'drop',
-          from: {'open', 'blocked'},
-          to: 'dropped',
-          suggest: false,
-          actor: ActorRole.owner,
-          requiredFields: {'reason'},
-          checks: ['noLiveChildren'],
-        ),
-      },
-    ),
-    'task': KindSpec(
-      name: 'task',
-      prefix: 't',
-      isRoot: false,
-      allowedChildren: {},
-      directoryName: 'tasks',
-      initialStatus: 'open',
-      bootstrapInitialStatuses: {'open'},
-      liveStatuses: {'open', 'active', 'blocked'},
-      closedStatuses: {'done', 'dropped'},
-      doneStatus: 'done',
-      droppedStatus: 'dropped',
-      activeStatus: 'active',
-      blockedStatus: 'blocked',
-      canHaveChildrenIn: {},
-      descriptionSection: 'Work',
-      sections: [
-        SectionSpec('Work', SectionShape.prose),
-        SectionSpec('Acceptance', SectionShape.bulletList),
-        SectionSpec('Notes', SectionShape.prose),
-      ],
-      hasOwner: false,
-      allowsAssignee: true,
-      allowsDepends: true,
-      allowsDependencyTarget: true,
-      allowsDesignRefs: true,
-      editRules: [
-        EditRule(
-          statuses: {'open'},
-          actor: ActorRole.authorOrOwner,
-          sections: {'Work', 'Acceptance'},
-        ),
-        EditRule(
-          statuses: {'open', 'active', 'blocked'},
-          actor: ActorRole.assignee,
-          sections: {'Notes'},
-        ),
-      ],
-      transitions: {
-        'start': TransitionSpec(
-          action: 'start',
-          from: {'open'},
-          to: 'active',
-          actor: ActorRole.assignee,
-          checks: ['noBlockedAncestor', 'allDependenciesDone'],
-        ),
-        'block': TransitionSpec(
-          action: 'block',
-          from: {'open', 'active'},
-          to: 'blocked',
-          setsBlocked: true,
-          suggest: false,
-          actor: ActorRole.assignee,
-          requiredFields: {'reason'},
-        ),
-        'resume': TransitionSpec(
-          action: 'resume',
-          from: {'blocked'},
-          restoreBeforeBlock: true,
-          actor: ActorRole.assignee,
-          checks: ['noBlockedAncestor'],
-        ),
-        'finish': TransitionSpec(
-          action: 'finish',
-          from: {'active'},
-          to: 'done',
-          actor: ActorRole.assignee,
-          requiredFields: {'reason'},
-          checks: ['noBlockedAncestor'],
-        ),
-        'drop': TransitionSpec(
-          action: 'drop',
-          from: {'open', 'active', 'blocked'},
-          to: 'dropped',
-          suggest: false,
-          actor: ActorRole.owner,
-          requiredFields: {'reason'},
-          checks: ['noLiveDependants'],
-        ),
-      },
-    ),
-  },
-);

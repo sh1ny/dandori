@@ -11,8 +11,9 @@ import 'src/workflow.dart';
 export 'src/codec.dart' show DocumentCodec, MarkdownCodec;
 export 'src/types.dart';
 export 'src/workflow.dart' show Workflow, defaultWorkflow;
+export 'src/configuration.dart';
 
-const DocumentCodec _defaultCodec = MarkdownCodec(
+final DocumentCodec _defaultCodec = MarkdownCodec(
   workflow: defaultWorkflow,
   validateRecord: assertRecordIntegrity,
 );

@@ -599,8 +599,30 @@ GraphSnapshot analyzeGraph(
         workflow.kinds[kindName]!;
     final ranChecks = <String>{};
     for (final transition in kindSpec.transitions.values) {
-      if (transition.to != status) continue;
-      for (final checkName in transition.checks) {
+      final matchesTarget = transition.edges.isNotEmpty
+          ? transition.edges.any((e) => e.toStatus == status)
+          : transition.to == status;
+      if (!matchesTarget) continue;
+      final candidateChecks = <String>[...transition.checks];
+      if (transition.edges.isNotEmpty) {
+        final matchingEdges = [
+          for (final e in transition.edges)
+            if (e.toStatus == status) e,
+        ];
+        if (matchingEdges.length == 1) {
+          for (final gateId in matchingEdges.single.gates) {
+            final gate = workflow.gates[gateId];
+            if (gate == null) continue;
+            for (final checkRef in gate.checks) {
+              if (!checkRef.negated &&
+                  effectiveRegistry.contains(checkRef.name)) {
+                candidateChecks.add(checkRef.name);
+              }
+            }
+          }
+        }
+      }
+      for (final checkName in candidateChecks) {
         if (!ranChecks.add(checkName)) continue;
         final reg = effectiveRegistry.lookup(checkName);
         if (reg.stateInvariant && reg.snapshot != null) {

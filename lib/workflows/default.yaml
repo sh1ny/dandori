@@ -1,0 +1,501 @@
+schema: 1
+type: workflow
+id: dandori-default
+formatVersion: 1
+summaryMaxScalarLength: 240
+summaryFieldName: summary
+fieldOrder:
+  - format
+  - id
+  - kind
+  - status
+  - summary
+  - owner
+  - assignee
+  - parent
+  - depends
+  - design
+  - history
+  - locks
+cliChannel: cli
+bootstrapChannel: bootstrap
+createAction: create
+editAction: edit
+editSectionField: section
+importAction: import
+lockExtraFields:
+  - title
+  - summary
+  - identity
+titleLockKey: title
+identityLockKey: identity
+identityLockFields:
+  - format
+  - id
+  - kind
+  - owner
+readCommands:
+  - {id: review, command: review, step: reviewPacket}
+evidenceFields:
+  - {id: reason, kind: nonblankText, cliOption: reason, placeholder: EVIDENCE}
+  - {id: review, kind: nonblankText, cliOption: review, placeholder: REVIEW}
+  - {id: decision, kind: nonblankText}
+  - {id: assurance, kind: constantString, constantValue: attested}
+  - {id: pass, kind: passPosition}
+  - {id: locks, kind: locksMap}
+  - {id: section, kind: editSectionTarget}
+  - {id: sections, kind: orderedSectionList}
+  - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
+kinds:
+  - id: plan
+    prefix: p
+    root: true
+    children: [epic, story, task]
+    createFormat: 2
+    formats:
+      - id: plan-v1
+        format: 1
+        initial: plan-v1-draft
+        bootstrapInitials: [plan-v1-draft, plan-v1-review]
+        canHaveChildrenIn: [plan-v1-accepted]
+        hasOwner: true
+        lockedSections: [why, what, plan, design, acceptance, open-questions]
+        import:
+          steps: [plan-v1-draft]
+          actor: directPerson
+          requiredFields: [reason, sections]
+        editRules:
+          - id: plan-v1-draft-edit
+            steps: [plan-v1-draft]
+            actor: author
+            allowAnySection: true
+            allowDesignBlock: true
+            allowSummary: true
+          - id: plan-v1-accepted-notes
+            steps: [plan-v1-accepted]
+            actor: author
+            sections: [notes]
+        sections:
+          - {id: why, name: Why, shape: prose}
+          - {id: what, name: What, shape: prose}
+          - {id: plan, name: Plan, shape: prose}
+          - {id: design, name: Design, shape: designBlocks}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: open-questions, name: Open questions, shape: openQuestions}
+          - {id: notes, name: Notes, shape: prose}
+      - id: plan-v2
+        format: 2
+        initial: plan-draft
+        bootstrapInitials: [plan-draft, plan-review]
+        canHaveChildrenIn: [plan-accepted]
+        hasOwner: true
+        lockedSections: [why, what, risk, plan, design, acceptance, open-questions]
+        import:
+          steps: [plan-draft]
+          actor: directPerson
+          requiredFields: [reason, sections]
+        readSteps:
+          - {id: plan-v2-review-packet, step: reviewPacket, steps: [plan-review]}
+        editRules:
+          - id: plan-v2-draft-edit
+            steps: [plan-draft]
+            actor: author
+            allowAnySection: true
+            allowDesignBlock: true
+            allowSummary: true
+          - id: plan-v2-accepted-notes
+            steps: [plan-accepted]
+            actor: author
+            sections: [notes]
+        sections:
+          - {id: why, name: Why, shape: prose}
+          - {id: what, name: What, shape: prose}
+          - id: risk
+            name: Risk
+            shape: labeledFields
+            requiredLabels: [Users, Threats, Scale, Good enough]
+          - {id: plan, name: Plan, shape: prose}
+          - {id: design, name: Design, shape: designBlocks}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: open-questions, name: Open questions, shape: openQuestions}
+          - {id: notes, name: Notes, shape: prose}
+  - id: epic
+    prefix: e
+    root: false
+    directory: epics
+    children: [story, task]
+    createFormat: 1
+    formats:
+      - id: epic-v1
+        format: 1
+        initial: epic-open
+        canHaveChildrenIn: [epic-open, epic-blocked]
+        allowsAssignee: true
+        allowsDesignRefs: true
+        descriptionSection: outcome
+        editRules:
+          - id: epic-open-edit
+            steps: [epic-open]
+            actor: authorOrOwner
+            sections: [outcome, acceptance]
+          - id: epic-notes-edit
+            steps: [epic-open, epic-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: outcome, name: Outcome, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: notes, name: Notes, shape: prose}
+  - id: story
+    prefix: s
+    root: false
+    directory: stories
+    children: [task]
+    createFormat: 1
+    formats:
+      - id: story-v1
+        format: 1
+        initial: story-open
+        canHaveChildrenIn: [story-open, story-blocked]
+        allowsAssignee: true
+        allowsDesignRefs: true
+        descriptionSection: scenario
+        editRules:
+          - id: story-open-edit
+            steps: [story-open]
+            actor: authorOrOwner
+            sections: [scenario, acceptance]
+          - id: story-notes-edit
+            steps: [story-open, story-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: scenario, name: Scenario, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: notes, name: Notes, shape: prose}
+  - id: task
+    prefix: t
+    root: false
+    directory: tasks
+    children: []
+    createFormat: 1
+    formats:
+      - id: task-v1
+        format: 1
+        initial: task-open
+        allowsAssignee: true
+        allowsDepends: true
+        allowsDependencyTarget: true
+        allowsDesignRefs: true
+        descriptionSection: work
+        editRules:
+          - id: task-open-edit
+            steps: [task-open]
+            actor: authorOrOwner
+            sections: [work, acceptance]
+          - id: task-notes-edit
+            steps: [task-open, task-active, task-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: work, name: Work, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: notes, name: Notes, shape: prose}
+steps:
+  - {id: plan-v1-draft, formatRef: plan-v1, status: draft}
+  - {id: plan-v1-review, formatRef: plan-v1, status: review}
+  - {id: plan-v1-passed, formatRef: plan-v1, status: passed}
+  - {id: plan-v1-accepted, formatRef: plan-v1, status: accepted}
+  - {id: plan-v1-done, formatRef: plan-v1, status: done, terminal: true, role: done}
+  - {id: plan-v1-dropped, formatRef: plan-v1, status: dropped, terminal: true, role: dropped}
+  - {id: plan-draft, formatRef: plan-v2, status: draft}
+  - {id: plan-review, formatRef: plan-v2, status: review}
+  - {id: plan-passed, formatRef: plan-v2, status: passed}
+  - {id: plan-accepted, formatRef: plan-v2, status: accepted}
+  - {id: plan-done, formatRef: plan-v2, status: done, terminal: true, role: done}
+  - {id: plan-dropped, formatRef: plan-v2, status: dropped, terminal: true, role: dropped}
+  - {id: epic-open, formatRef: epic-v1, status: open}
+  - {id: epic-blocked, formatRef: epic-v1, status: blocked, role: blocked}
+  - {id: epic-done, formatRef: epic-v1, status: done, terminal: true, role: done}
+  - {id: epic-dropped, formatRef: epic-v1, status: dropped, terminal: true, role: dropped}
+  - {id: story-open, formatRef: story-v1, status: open}
+  - {id: story-blocked, formatRef: story-v1, status: blocked, role: blocked}
+  - {id: story-done, formatRef: story-v1, status: done, terminal: true, role: done}
+  - {id: story-dropped, formatRef: story-v1, status: dropped, terminal: true, role: dropped}
+  - {id: task-open, formatRef: task-v1, status: open}
+  - {id: task-active, formatRef: task-v1, status: active, role: active}
+  - {id: task-blocked, formatRef: task-v1, status: blocked, role: blocked}
+  - {id: task-done, formatRef: task-v1, status: done, terminal: true, role: done}
+  - {id: task-dropped, formatRef: task-v1, status: dropped, terminal: true, role: dropped}
+transitions:
+  - id: plan-v1-submit
+    command: submit
+    actor: author
+    recordsAuthorship: true
+    guards:
+      - {id: structural-valid, name: structuralValid}
+    edges:
+      - {id: to-review, from: plan-v1-draft, to: plan-v1-review}
+  - id: plan-v1-withdraw
+    command: withdraw
+    actor: author
+    suggest: false
+    edges:
+      - {id: back-to-draft, from: plan-v1-review, to: plan-v1-draft, loop: plan-returns}
+  - id: plan-v1-request
+    command: request
+    actor: reviewer
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+    edges:
+      - {id: return-to-draft, from: plan-v1-review, to: plan-v1-draft, loop: plan-returns}
+  - id: plan-v1-pass
+    command: pass
+    actor: reviewer
+    requiredFields: [review, locks]
+    lockEffect: computeAndSet
+    guards:
+      - {id: no-blocking-questions, name: noBlockingQuestions}
+      - {id: distinct-reviewer, name: distinctReviewer}
+    edges:
+      - {id: to-passed, from: plan-v1-review, to: plan-v1-passed}
+  - id: plan-v1-revise
+    command: revise
+    actor: author
+    suggest: false
+    lockEffect: clear
+    edges:
+      - {id: revise-to-draft, from: plan-v1-passed, to: plan-v1-draft, loop: plan-returns}
+  - id: plan-v1-accept
+    command: accept
+    actor: owner
+    grantsChildren: true
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [pass, assurance]
+    bootstrapExtraFields: [decision]
+    guards:
+      - {id: locks-match-pass, name: locksMatchLatestPass}
+      - {id: immediately-after-pass, name: immediatelyAfterPass}
+      - {id: terminal-confirm, name: terminalConfirm}
+    edges:
+      - {id: to-accepted, from: plan-v1-passed, to: plan-v1-accepted}
+  - id: plan-v1-finish
+    command: finish
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: plan-v1-accepted, to: plan-v1-done}
+  - id: plan-v1-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    lockEffect: retain
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-draft, from: plan-v1-draft, to: plan-v1-dropped}
+      - {id: from-review, from: plan-v1-review, to: plan-v1-dropped}
+      - {id: from-passed, from: plan-v1-passed, to: plan-v1-dropped}
+      - {id: from-accepted, from: plan-v1-accepted, to: plan-v1-dropped}
+  - id: plan-v2-submit
+    command: submit
+    actor: author
+    recordsAuthorship: true
+    guards:
+      - {id: structural-valid, name: structuralValid}
+    edges:
+      - {id: to-review, from: plan-draft, to: plan-review}
+  - id: plan-v2-withdraw
+    command: withdraw
+    actor: author
+    suggest: false
+    edges:
+      - {id: back-to-draft, from: plan-review, to: plan-draft, loop: plan-returns}
+  - id: plan-v2-request
+    command: request
+    actor: reviewer
+    suggest: false
+    requiredFields: [reason, report]
+    verdictRole: request
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+    edges:
+      - {id: return-to-draft, from: plan-review, to: plan-draft, loop: plan-returns}
+  - id: plan-v2-pass
+    command: pass
+    actor: reviewer
+    requiredFields: [review, locks, report]
+    lockEffect: computeAndSet
+    verdictRole: pass
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+      - {id: no-blocking-questions, name: noBlockingQuestions}
+    edges:
+      - {id: to-passed, from: plan-review, to: plan-passed}
+  - id: plan-v2-revise
+    command: revise
+    actor: author
+    suggest: false
+    lockEffect: clear
+    edges:
+      - {id: revise-to-draft, from: plan-passed, to: plan-draft, loop: plan-returns}
+  - id: plan-v2-accept
+    command: accept
+    actor: owner
+    grantsChildren: true
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [pass, assurance]
+    bootstrapExtraFields: [decision]
+    guards:
+      - {id: locks-match-pass, name: locksMatchLatestPass}
+      - {id: immediately-after-pass, name: immediatelyAfterPass}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: review-advice, name: reviewAdvice}
+    edges:
+      - {id: to-accepted, from: plan-passed, to: plan-accepted}
+  - id: plan-v2-finish
+    command: finish
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: plan-accepted, to: plan-done}
+  - id: plan-v2-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    lockEffect: retain
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-draft, from: plan-draft, to: plan-dropped}
+      - {id: from-review, from: plan-review, to: plan-dropped}
+      - {id: from-passed, from: plan-passed, to: plan-dropped}
+      - {id: from-accepted, from: plan-accepted, to: plan-dropped}
+  - id: epic-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: to-blocked, from: epic-open, to: epic-blocked}
+  - id: epic-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: epic-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: epic-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: epic-open, to: epic-done}
+  - id: epic-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-open, from: epic-open, to: epic-dropped}
+      - {id: from-blocked, from: epic-blocked, to: epic-dropped}
+  - id: story-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: to-blocked, from: story-open, to: story-blocked}
+  - id: story-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: story-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: story-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: story-open, to: story-done}
+  - id: story-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-open, from: story-open, to: story-dropped}
+      - {id: from-blocked, from: story-blocked, to: story-dropped}
+  - id: task-start
+    command: start
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: all-dependencies-done, name: allDependenciesDone}
+    edges:
+      - {id: to-active, from: task-open, to: task-active}
+  - id: task-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: task-open, to: task-blocked}
+      - {id: from-active, from: task-active, to: task-blocked}
+  - id: task-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: task-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: task-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: to-done, from: task-active, to: task-done}
+  - id: task-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-dependants, name: noLiveDependants}
+    edges:
+      - {id: from-open, from: task-open, to: task-dropped}
+      - {id: from-active, from: task-active, to: task-dropped}
+      - {id: from-blocked, from: task-blocked, to: task-dropped}
+loops:
+  - {id: plan-returns, limit: 100}
+  - {id: work-blocks, limit: 100}

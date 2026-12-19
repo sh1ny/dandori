@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
@@ -110,6 +112,77 @@ typedef PromptAugmentFn = PromptAugmentResult Function(
   PromptAugmentContext ctx,
 );
 
+class ParamSpec {
+  const ParamSpec({required this.type, required this.required});
+
+  final String type; // 'string', 'integer', 'boolean'
+  final bool required;
+}
+
+class HandlerSpec {
+  const HandlerSpec({
+    required this.name,
+    required this.kind,
+    this.params = const {},
+    this.outputSections = const [],
+    this.outputEvidence = const [],
+    this.isExternal = false,
+    required this.invoke,
+  });
+
+  final String name;
+  final String kind; // 'check' or 'action'
+  final Map<String, ParamSpec> params;
+  final List<String> outputSections;
+  final List<String> outputEvidence;
+  final bool isExternal;
+  final FutureOr<Fields> Function(Fields params, Fields context) invoke;
+}
+
+/// Fixed engine envelope and event base keys that custom actions may never write.
+const Set<String> engineEnvelopeOutputFields = {
+  'action',
+  'to',
+  'person',
+  'agent',
+  'channel',
+  'at',
+  'status',
+  'id',
+  'kind',
+  'format',
+  'history',
+  'locks',
+  'seal',
+  'title',
+  'revision',
+};
+
+/// Returns true when [fieldName] is protected from custom action output writes
+/// under [workflow]: either a fixed engine envelope/event key, the workflow's
+/// edit target field, `owner` when any kind declares ownership, or an evidence
+/// field whose declared kind is engine-produced (pass position, locks map,
+/// constant attestation, ordered section list, or edit target).
+bool isProtectedActionOutputField(Workflow workflow, String fieldName) {
+  if (engineEnvelopeOutputFields.contains(fieldName)) return true;
+  if (fieldName == workflow.editSectionField) return true;
+  if (fieldName == 'owner' && workflow.allKindSpecs.any((k) => k.hasOwner)) {
+    return true;
+  }
+  final evSpec = workflow.evidenceFields[fieldName];
+  if (evSpec != null) {
+    return switch (evSpec.kind) {
+      EvidenceKind.passPosition ||
+      EvidenceKind.locksMap ||
+      EvidenceKind.constantString ||
+      EvidenceKind.orderedSectionList ||
+      EvidenceKind.editSectionTarget => true,
+      EvidenceKind.nonblankText || EvidenceKind.structuredJson => false,
+    };
+  }
+  return false;
+}
+
 /// A named workflow check registered with the engine.
 ///
 /// [replay] runs during history replay of each event.
@@ -126,6 +199,7 @@ class RegisteredCheck {
     this.augmentPrompt,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
+    this.nonNegatable = false,
   });
 
   final ReplayCheckFn? replay;
@@ -134,6 +208,7 @@ class RegisteredCheck {
   final PromptAugmentFn? augmentPrompt;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
+  final bool nonNegatable;
 }
 
 class ReadStepContext {
@@ -169,14 +244,45 @@ class CheckRegistry {
   const CheckRegistry(
     this._checks, {
     Map<String, RegisteredReadStep> readSteps = const {},
-  }) : _readSteps = readSteps;
+    Map<String, HandlerSpec> handlers = const {},
+  }) : _readSteps = readSteps,
+       _handlers = handlers;
 
   final Map<String, RegisteredCheck> _checks;
   final Map<String, RegisteredReadStep> _readSteps;
+  final Map<String, HandlerSpec> _handlers;
 
   RegisteredCheck? operator [](String name) => _checks[name];
 
   bool contains(String name) => _checks.containsKey(name);
+
+  HandlerSpec? handler(String name) => _handlers[name];
+
+  bool containsHandler(String name) => _handlers.containsKey(name);
+
+  bool containsAny(String name) =>
+      _checks.containsKey(name) ||
+      _handlers.containsKey(name) ||
+      _readSteps.containsKey(name);
+
+  CheckRegistry extendWithHandlers(Iterable<HandlerSpec> extra) {
+    final nextHandlers = Map<String, HandlerSpec>.from(_handlers);
+    for (final h in extra) {
+      if (_checks.containsKey(h.name) ||
+          _readSteps.containsKey(h.name) ||
+          nextHandlers.containsKey(h.name)) {
+        throw FormatException(
+          'Duplicate or shadowing workflow handler registration "${h.name}".',
+        );
+      }
+      nextHandlers[h.name] = h;
+    }
+    return CheckRegistry(
+      _checks,
+      readSteps: _readSteps,
+      handlers: Map<String, HandlerSpec>.unmodifiable(nextHandlers),
+    );
+  }
 
   RegisteredCheck lookup(String name) {
     final check = _checks[name];
@@ -290,7 +396,8 @@ class CheckRegistry {
               'writesSections references unknown section "$sectionName".',
             );
           }
-          if (kind.lockedSections.contains(sectionName)) {
+          if (transition.triggers.isEmpty &&
+              kind.lockedSections.contains(sectionName)) {
             throw FormatException(
               'Workflow kind "${kind.name}" transition "${transition.action}" '
               'writesSections cannot include locked section "$sectionName".',
@@ -342,6 +449,7 @@ class CheckRegistry {
 final CheckRegistry defaultCheckRegistry = CheckRegistry(
   {
     'structuralValid': RegisteredCheck(
+      nonNegatable: true,
       snapshot: (ctx) {
         final stored = ctx.graph.byId[ctx.id]!;
         final replay = inspectRecordIntegrity(
@@ -353,6 +461,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       },
     ),
     'distinctReviewer': RegisteredCheck(
+      nonNegatable: true,
       replay: (ctx) {
         if (ctx.lastAuthor != null && ctx.actor == ctx.lastAuthor) {
           return Diagnostic(
@@ -407,6 +516,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       },
     ),
     'locksMatchLatestPass': RegisteredCheck(
+      nonNegatable: true,
       replay: (ctx) {
         final passFieldName = _findFieldByKind(
           ctx.workflow,
@@ -453,6 +563,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       },
     ),
     'immediatelyAfterPass': RegisteredCheck(
+      nonNegatable: true,
       replay: (ctx) {
         if (ctx.latestPassPosition == null ||
             ctx.position != ctx.latestPassPosition! + 1) {
@@ -487,6 +598,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     ),
     'terminalConfirm': RegisteredCheck(
       requiresInteractiveTerminal: true,
+      nonNegatable: true,
       snapshot: (ctx) {
         if (ctx.terminal != null && !ctx.terminal!.interactive) {
           return Diagnostic(
@@ -524,15 +636,18 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
           if (!ctx.graph.byId.containsKey(depId)) continue;
           final depKind = ctx.graph.kindOf(depId);
           final depStatus = ctx.graph.statusOf(depId);
-          if (depStatus != depKind.doneStatus) {
+          if (depKind.doneStatus == null || depStatus != depKind.doneStatus) {
+            final expected = depKind.doneStatus == null
+                ? 'a completed status'
+                : '"${depKind.doneStatus}"';
             return Diagnostic(
               location: ctx.id,
               field: 'depends',
               rule: 'graph.unfinished_dependency',
               reason:
-                  'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not "${depKind.doneStatus}".',
+                  'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not $expected.',
               repair:
-                  'Finish "$depId" before running "${ctx.action}" on "${ctx.id}".',
+                  'Complete "$depId" before running "${ctx.action}" on "${ctx.id}".',
             );
           }
         }
@@ -546,14 +661,17 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
         if (kindSpec.allowedChildren.isEmpty) return null;
         final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
         if (children.isEmpty) {
+          final doneLabel = kindSpec.doneStatus == null
+              ? 'completed'
+              : '"${kindSpec.doneStatus}"';
           return Diagnostic(
             location: ctx.id,
             field: 'status',
             rule: 'graph.no_done_child',
             reason:
-                '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one "${kindSpec.doneStatus}" child.',
+                '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one $doneLabel child.',
             repair:
-                'Create and finish at least one child under "${ctx.id}", or drop it.',
+                'Create and complete at least one child under "${ctx.id}", or close it.',
           );
         }
         var doneCount = 0;
@@ -572,7 +690,8 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
                   'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
             );
           }
-          if (childStatus == childKind.doneStatus) {
+          if (childKind.doneStatus != null &&
+              childStatus == childKind.doneStatus) {
             doneCount++;
           }
         }
@@ -640,10 +759,12 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       },
     ),
     'reviewVerdict': RegisteredCheck(
+      nonNegatable: true,
       replay: replayReviewVerdict,
       prepare: prepareReviewVerdict,
     ),
     'reviewAdvice': RegisteredCheck(
+      nonNegatable: true,
       augmentPrompt: augmentAcceptWithReviewAdvice,
     ),
   },

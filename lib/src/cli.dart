@@ -7,7 +7,8 @@ import 'checks.dart' show defaultCheckRegistry;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
 import 'integrity.dart';
-import 'store.dart' show StorageException;
+import 'store.dart' show MarkdownStore, StorageException;
+import 'workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 class StdioTerminal implements Terminal {
   const StdioTerminal();
@@ -24,10 +25,22 @@ class StdioTerminal implements Terminal {
   }
 }
 
-/// Thin native CLI host: parses `--root`, discovers the nearest `.dandori`
-/// ancestor, wires native stdio/file adapters, and delegates all workflow
-/// behavior to [runDandori]. Unexpected exceptions are mapped to documented
-/// exit codes (3 for storage or I/O failures, 1 otherwise).
+/// Extracted host-level CLI flags (`--root`, repeatable `--patch`, repeatable
+/// `--plugin ID=ABSOLUTE_PATH`) and remaining command arguments.
+typedef ExtractedHostFlags = ({
+  String? root,
+  List<String> patches,
+  Map<String, String> plugins,
+  List<String>? forwarded,
+  Diagnostic? error,
+});
+
+/// Thin native CLI host: parses host flags (`--root`, `--patch`, `--plugin`),
+/// discovers the nearest `.dandori` ancestor, loads the effective YAML
+/// workflow and patches via [loadWorkflow], wires native stdio/file adapters,
+/// and delegates all workflow behavior to the loaded [ConfiguredWorkflow].
+/// Unexpected exceptions are mapped to documented exit codes (3 for storage or
+/// I/O failures, 2 for CLI usage, 1 otherwise).
 Future<int> runCli(
   List<String> arguments, {
   Directory? workingDirectory,
@@ -48,7 +61,7 @@ Future<int> runCli(
   try {
     final cwd = (workingDirectory ?? Directory.current).absolute;
 
-    final extracted = extractRootFlag(arguments, workflow: defaultWorkflow);
+    final extracted = extractHostFlags(arguments);
     if (extracted.error != null) {
       return await emit(
         _cliError(code: 2, json: jsonRequested, diagnostic: extracted.error!),
@@ -56,14 +69,35 @@ Future<int> runCli(
     }
 
     final forwarded = extracted.forwarded!;
-    if (isHelpRequested(forwarded, defaultWorkflow)) {
+    final patchArgs = extracted.patches;
+    final pluginGrants = extracted.plugins;
+
+    final helpRequested = isHelpRequested(forwarded, defaultWorkflow);
+
+    String? rootPath;
+    if (extracted.root != null) {
+      rootPath = _resolveAgainstCwd(cwd, extracted.root!);
+    } else {
+      final discovered = findNearestStoreRoot(cwd);
+      if (discovered != null) {
+        rootPath = discovered.path;
+      }
+    }
+
+    // General help outside a store with no explicit layers uses the shipped
+    // default workflow and starts no plugin.
+    if (helpRequested &&
+        rootPath == null &&
+        patchArgs.isEmpty &&
+        pluginGrants.isEmpty) {
       return await emit((
         code: 0,
         out: renderWorkflowHelp(defaultWorkflow, defaultCheckRegistry),
         err: '',
       ));
     }
-    if (forwarded.isEmpty) {
+
+    if (!helpRequested && forwarded.isEmpty) {
       return await emit(
         _cliError(
           code: 2,
@@ -78,31 +112,108 @@ Future<int> runCli(
       );
     }
 
-    final String rootPath;
-    if (extracted.root != null) {
-      rootPath = _resolveAgainstCwd(cwd, extracted.root!);
-    } else {
-      final discovered = findNearestStoreRoot(cwd);
-      if (discovered == null) {
-        return await emit(
-          _cliError(
-            code: 1,
-            json: jsonRequested,
-            diagnostic: Diagnostic(
-              location: cwd.path,
-              rule: 'store.not_found',
-              reason:
-                  'No ".dandori" store found in "${cwd.path}" or any parent directory.',
-              repair: 'Run inside an existing project or pass "--root <dir>" when creating the first plan.',
-            ),
+    if (!helpRequested && rootPath == null) {
+      return await emit(
+        _cliError(
+          code: 1,
+          json: jsonRequested,
+          diagnostic: Diagnostic(
+            location: cwd.path,
+            rule: 'store.not_found',
+            reason:
+                'No ".dandori" store found in "${cwd.path}" or any parent directory.',
+            repair: 'Run inside an existing project or pass "--root <dir>" when creating the first plan.',
           ),
-        );
-      }
-      rootPath = discovered.path;
+        ),
+      );
     }
 
-    final store = (openStore ?? markdownStore)(rootPath);
-    final result = await runDandori(
+    // Read optional project configuration (.dandori/workflow.yaml) without
+    // ever following a symbolic link or junction.
+    WorkflowSource? projectSource;
+    if (rootPath != null) {
+      projectSource = await _readProjectWorkflow(rootPath);
+    }
+
+    // Read explicit --patch layers in command-line order relative to cwd.
+    final resolvedPatches = <({String displayName, String fullPath})>[];
+    final patchSources = <WorkflowSource>[];
+    for (final rawPatch in patchArgs) {
+      final fullPath = _resolveAgainstCwd(cwd, rawPatch);
+      final bytes = await _readExplicitPatch(rawPatch, fullPath);
+      resolvedPatches.add((displayName: rawPatch, fullPath: fullPath));
+      patchSources.add((name: rawPatch, bytes: bytes));
+    }
+
+    final capturedRootPath = rootPath;
+    final hadProjectSource = projectSource != null;
+    Future<List<WorkflowSource>> rereadSources() async {
+      final list = <WorkflowSource>[];
+      if (capturedRootPath != null) {
+        final currentProject = await _readProjectWorkflow(capturedRootPath);
+        if (currentProject != null) {
+          list.add(currentProject);
+        } else if (hadProjectSource) {
+          throw StorageException(
+            'Project workflow ".dandori/workflow.yaml" was removed before commit.',
+            location: _joinPath(
+              _joinPath(capturedRootPath, '.dandori'),
+              'workflow.yaml',
+            ),
+          );
+        }
+      }
+      for (final p in resolvedPatches) {
+        final bytes = await _readExplicitPatch(p.displayName, p.fullPath);
+        list.add((name: p.displayName, bytes: bytes));
+      }
+      return list;
+    }
+
+    final ConfiguredWorkflow configured;
+    try {
+      configured = await loadWorkflow(
+        project: projectSource,
+        patches: patchSources,
+        plugins: pluginGrants,
+        projectRoot: rootPath,
+        rereadSources: rereadSources,
+      );
+    } on FormatException catch (error) {
+      final fallbackLocation =
+          projectSource?.name ??
+          (patchSources.isNotEmpty ? patchSources.last.name : 'workflow');
+      return await emit(
+        _cliError(
+          code: 1,
+          json: jsonRequested,
+          diagnostic: Diagnostic(
+            location: fallbackLocation,
+            rule: 'workflow.invalid',
+            reason: error.message,
+            repair: 'Fix the workflow configuration, patch layers, or plugin grants and retry.',
+          ),
+        ),
+      );
+    }
+
+    if (isHelpRequested(forwarded, configured.codec.workflow)) {
+      final runner = configured is ConfiguredWorkflowRunner ? configured : null;
+      return await emit((
+        code: 0,
+        out: renderWorkflowHelp(
+          configured.codec.workflow,
+          runner?.registry ?? defaultCheckRegistry,
+        ),
+        err: '',
+      ));
+    }
+
+    final effectiveRoot = rootPath!;
+    final store = openStore != null
+        ? openStore(effectiveRoot)
+        : MarkdownStore(effectiveRoot, codec: configured.codec);
+    final result = await configured.run(
       forwarded,
       store: store,
       now: now ?? () => DateTime.now().toUtc(),
@@ -165,8 +276,76 @@ Future<int> runCli(
   }
 }
 
+Future<WorkflowSource?> _readProjectWorkflow(String rootPath) async {
+  final dandoriPath = _joinPath(rootPath, '.dandori');
+  final dandoriType = FileSystemEntity.typeSync(
+    dandoriPath,
+    followLinks: false,
+  );
+  if (dandoriType == FileSystemEntityType.link) {
+    throw StorageException(
+      'Store directory "$dandoriPath" must not be a symbolic link or junction.',
+      location: dandoriPath,
+    );
+  }
+  if (dandoriType == FileSystemEntityType.notFound) {
+    return null;
+  }
+  if (dandoriType != FileSystemEntityType.directory) {
+    throw StorageException(
+      'Store path "$dandoriPath" exists and is not a directory.',
+      location: dandoriPath,
+    );
+  }
+
+  final workflowPath = _joinPath(dandoriPath, 'workflow.yaml');
+  final workflowType = FileSystemEntity.typeSync(
+    workflowPath,
+    followLinks: false,
+  );
+  if (workflowType == FileSystemEntityType.link) {
+    throw StorageException(
+      'Project workflow "$workflowPath" must not be a symbolic link.',
+      location: workflowPath,
+    );
+  }
+  if (workflowType == FileSystemEntityType.notFound) {
+    return null;
+  }
+  if (workflowType != FileSystemEntityType.file) {
+    throw StorageException(
+      'Project workflow "$workflowPath" is not a regular file.',
+      location: workflowPath,
+    );
+  }
+
+  final bytes = await File(workflowPath).readAsBytes();
+  return (name: workflowPath, bytes: bytes);
+}
+
+Future<List<int>> _readExplicitPatch(
+  String displayName,
+  String fullPath,
+) async {
+  final type = FileSystemEntity.typeSync(fullPath, followLinks: true);
+  if (type == FileSystemEntityType.notFound) {
+    throw StorageException(
+      'Patch file "$displayName" was not found at "$fullPath".',
+      location: displayName,
+    );
+  }
+  if (type != FileSystemEntityType.file) {
+    throw StorageException(
+      'Patch path "$displayName" is not a readable file.',
+      location: displayName,
+    );
+  }
+  return File(fullPath).readAsBytes();
+}
+
 /// Walks upward from [start] to find the nearest ancestor containing a real
-/// `.dandori` directory (without following links).
+/// `.dandori` directory (without following links). Throws [StorageException]
+/// if a linked `.dandori` directory is encountered.
 Directory? findNearestStoreRoot(Directory start) {
   var current = start.absolute;
   while (true) {
@@ -174,6 +353,12 @@ Directory? findNearestStoreRoot(Directory start) {
     final type = FileSystemEntity.typeSync(candidate, followLinks: false);
     if (type == FileSystemEntityType.directory) {
       return current;
+    }
+    if (type == FileSystemEntityType.link) {
+      throw StorageException(
+        'Store directory "$candidate" must not be a symbolic link or junction.',
+        location: candidate,
+      );
     }
     final parent = current.parent;
     if (parent.path == current.path) {
@@ -183,14 +368,167 @@ Directory? findNearestStoreRoot(Directory start) {
   }
 }
 
+/// Extracts `--root <dir>`, repeatable `--patch <file>`, and repeatable
+/// `--plugin <ID=ABSOLUTE_PATH>` when they appear in option position, without
+/// consuming them when they appear as values of other value-taking options.
+ExtractedHostFlags extractHostFlags(List<String> args, {Workflow? workflow}) {
+  final valueOptions = engineValueOptions(workflow ?? defaultWorkflow);
+  const hostOrFlagTokens = {
+    '--root',
+    '--patch',
+    '--plugin',
+    '--json',
+    '--dry-run',
+    '--help',
+    '-h',
+  };
+  const booleanFlags = {'json', 'dry-run', 'help'};
+
+  ExtractedHostFlags fail(String field, String reason, String repair) => (
+    root: null,
+    patches: const [],
+    plugins: const {},
+    forwarded: null,
+    error: Diagnostic(
+      location: 'cli',
+      field: field,
+      rule: 'cli.usage',
+      reason: reason,
+      repair: repair,
+    ),
+  );
+
+  String? root;
+  final patches = <String>[];
+  final plugins = <String, String>{};
+  final forwarded = <String>[];
+
+  var i = 0;
+  while (i < args.length) {
+    final token = args[i];
+    if (token == '--root') {
+      if (i + 1 >= args.length) {
+        return fail(
+          'root',
+          'Option "--root" requires a directory path.',
+          'Pass "--root <directory>".',
+        );
+      }
+      if (root != null) {
+        return fail(
+          'root',
+          'Option "--root" cannot be repeated.',
+          'Pass "--root" at most once.',
+        );
+      }
+      final value = args[i + 1];
+      if (value.trim().isEmpty) {
+        return fail(
+          'root',
+          'Option "--root" must be a nonblank directory path.',
+          'Pass a nonblank path to "--root".',
+        );
+      }
+      root = value;
+      i += 2;
+      continue;
+    }
+
+    if (token == '--patch') {
+      if (i + 1 >= args.length) {
+        return fail(
+          'patch',
+          'Option "--patch" requires a file path.',
+          'Pass "--patch <file>".',
+        );
+      }
+      final value = args[i + 1];
+      if (value.trim().isEmpty) {
+        return fail(
+          'patch',
+          'Option "--patch" must be a nonblank file path.',
+          'Pass a nonblank file path to "--patch".',
+        );
+      }
+      patches.add(value);
+      i += 2;
+      continue;
+    }
+
+    if (token == '--plugin') {
+      if (i + 1 >= args.length) {
+        return fail(
+          'plugin',
+          'Option "--plugin" requires ID=ABSOLUTE_PATH.',
+          'Pass "--plugin <ID=ABSOLUTE_PATH>".',
+        );
+      }
+      final value = args[i + 1];
+      final eq = value.indexOf('=');
+      if (eq <= 0 || eq == value.length - 1) {
+        return fail(
+          'plugin',
+          'Invalid "--plugin" value "$value"; expected ID=ABSOLUTE_PATH.',
+          'Pass "--plugin <ID=ABSOLUTE_PATH>".',
+        );
+      }
+      final id = value.substring(0, eq);
+      final execPath = value.substring(eq + 1);
+      if (id.trim().isEmpty || execPath.trim().isEmpty) {
+        return fail(
+          'plugin',
+          'Invalid "--plugin" value "$value"; provider ID and path must be nonblank.',
+          'Pass "--plugin <ID=ABSOLUTE_PATH>".',
+        );
+      }
+      if (plugins.containsKey(id)) {
+        return fail(
+          'plugin',
+          'Duplicate "--plugin" grant for provider "$id".',
+          'Grant each plugin provider ID at most once per invocation.',
+        );
+      }
+      plugins[id] = execPath;
+      i += 2;
+      continue;
+    }
+
+    forwarded.add(token);
+    if (token.startsWith('--') && token.length > 2) {
+      final name = token.substring(2);
+      if (valueOptions.contains(name) && i + 1 < args.length) {
+        forwarded.add(args[i + 1]);
+        i += 2;
+        continue;
+      }
+      if (!booleanFlags.contains(name) &&
+          i + 1 < args.length &&
+          !hostOrFlagTokens.contains(args[i + 1])) {
+        forwarded.add(args[i + 1]);
+        i += 2;
+        continue;
+      }
+    }
+    i++;
+  }
+
+  return (
+    root: root,
+    patches: List<String>.unmodifiable(patches),
+    plugins: Map<String, String>.unmodifiable(plugins),
+    forwarded: forwarded,
+    error: null,
+  );
+}
+
 /// Extracts `--root <dir>` when it appears in option position, without
 /// consuming `--root` when it is the argument value of another value-taking
 /// option defined by [engineValueOptions].
 ({String? root, List<String>? forwarded, Diagnostic? error}) extractRootFlag(
   List<String> args, {
-  Workflow workflow = defaultWorkflow,
+  Workflow? workflow,
 }) {
-  final valueOptions = engineValueOptions(workflow);
+  final valueOptions = engineValueOptions(workflow ?? defaultWorkflow);
 
   String? root;
   final forwarded = <String>[];

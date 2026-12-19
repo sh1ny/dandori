@@ -15,6 +15,14 @@ description = "Run the local dandori CLI entry point."
 raw_args = true
 run = "dart run bin/dandori.dart"
 
+[tasks.build]
+description = "Build the standalone native dandori CLI executable."
+run = "dart run tool/build_native.dart dandori"
+
+[tasks.build-native]
+description = "Build native dandori CLI and fixture plugin executables."
+run = "dart run tool/build_native.dart dandori editorial"
+
 [tasks.analyze]
 description = "Run Dart static analysis."
 run = "dart analyze"

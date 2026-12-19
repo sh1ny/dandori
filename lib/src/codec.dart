@@ -89,10 +89,13 @@ typedef RecordValidator = void Function(
 });
 
 class MarkdownCodec implements DocumentCodec {
-  const MarkdownCodec({this.workflow = defaultWorkflow, this.validateRecord});
+  const MarkdownCodec({Workflow? workflow, this.validateRecord})
+    : _workflow = workflow;
+
+  final Workflow? _workflow;
 
   @override
-  final Workflow workflow;
+  Workflow get workflow => _workflow ?? defaultWorkflow;
 
   final RecordValidator? validateRecord;
 
@@ -135,6 +138,8 @@ class MarkdownCodec implements DocumentCodec {
         'Unsupported format version "$format" for kind "$kindName".',
       );
     }
+
+    _validateFrontMatterKeyOrder(parsedFront.keyOrder, kindSpec);
 
     final bodyLines = lines.sublist(fmEnd + 1);
     final parsedBody = _parseBodyLines(kindSpec, bodyLines);
@@ -183,7 +188,11 @@ class MarkdownCodec implements DocumentCodec {
     )!;
 
     final front = StringBuffer('---\n');
-    for (final key in workflow.fieldOrder) {
+    final fieldKeys = [
+      ...workflow.fieldOrder,
+      for (final cf in kindSpec.customFields) cf.id,
+    ];
+    for (final key in fieldKeys) {
       if (!item.fields.containsKey(key)) continue;
       final value = item.fields[key];
       if (key == 'history') {
@@ -530,13 +539,17 @@ class MarkdownCodec implements DocumentCodec {
     );
   }
 
-  ({Fields fields, Map<String, String> seal, String metadataForHash})
+  ({
+    Fields fields,
+    Map<String, String> seal,
+    String metadataForHash,
+    List<String> keyOrder,
+  })
   _parseFrontMatter(List<String> frontLines) {
     final fields = <String, Object?>{};
+    final keyOrder = <String>[];
     Map<String, String>? seal;
     final metadataBuffer = StringBuffer('---\n');
-    final allowedOrder = [...workflow.fieldOrder, 'seal'];
-    var lastOrderIndex = -1;
 
     var i = 0;
     while (i < frontLines.length) {
@@ -553,16 +566,15 @@ class MarkdownCodec implements DocumentCodec {
       }
 
       if (line == 'history:') {
-        final orderIndex = allowedOrder.indexOf('history');
+        if (seal != null) {
+          throw const FormatException(
+            'Front matter key "history" cannot appear after "seal".',
+          );
+        }
         if (fields.containsKey('history')) {
           throw const FormatException('Duplicate front matter key "history".');
         }
-        if (orderIndex < lastOrderIndex) {
-          throw const FormatException(
-            'Front matter key "history" is out of order.',
-          );
-        }
-        lastOrderIndex = orderIndex;
+        keyOrder.add('history');
         metadataBuffer.writeln(line);
         i++;
 
@@ -592,21 +604,21 @@ class MarkdownCodec implements DocumentCodec {
       }
       final key = line.substring(0, colon);
       final rawValue = line.substring(colon + 2);
-      final orderIndex = allowedOrder.indexOf(key);
-      if (orderIndex == -1) {
-        throw FormatException('Unknown front matter key "$key".');
-      }
       if (key == 'seal') {
         if (seal != null) {
           throw const FormatException('Duplicate front matter key "seal".');
         }
-      } else if (fields.containsKey(key)) {
-        throw FormatException('Duplicate front matter key "$key".');
+      } else {
+        if (seal != null) {
+          throw FormatException(
+            'Front matter key "$key" cannot appear after "seal".',
+          );
+        }
+        if (fields.containsKey(key)) {
+          throw FormatException('Duplicate front matter key "$key".');
+        }
       }
-      if (orderIndex < lastOrderIndex) {
-        throw FormatException('Front matter key "$key" is out of order.');
-      }
-      lastOrderIndex = orderIndex;
+      keyOrder.add(key);
 
       final decoded = strictJsonDecode(rawValue);
       if (key == 'seal') {
@@ -641,7 +653,27 @@ class MarkdownCodec implements DocumentCodec {
       fields: fields,
       seal: seal,
       metadataForHash: metadataBuffer.toString(),
+      keyOrder: keyOrder,
     );
+  }
+
+  void _validateFrontMatterKeyOrder(List<String> keyOrder, KindSpec kindSpec) {
+    final allowedOrder = [
+      ...workflow.fieldOrder,
+      for (final cf in kindSpec.customFields) cf.id,
+      'seal',
+    ];
+    var lastOrderIndex = -1;
+    for (final key in keyOrder) {
+      final orderIndex = allowedOrder.indexOf(key);
+      if (orderIndex == -1) {
+        throw FormatException('Unknown front matter key "$key".');
+      }
+      if (orderIndex < lastOrderIndex) {
+        throw FormatException('Front matter key "$key" is out of order.');
+      }
+      lastOrderIndex = orderIndex;
+    }
   }
 
   ParsedBody _parseBodyLines(KindSpec kindSpec, List<String> lines) {
@@ -1049,9 +1081,32 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
     );
   }
 
+  final allowedFieldKeys = <String>{
+    ...workflow.fieldOrder,
+    for (final cf in kindSpec.customFields) cf.id,
+  };
   for (final key in fields.keys) {
-    if (!workflow.fieldOrder.contains(key)) {
+    if (!allowedFieldKeys.contains(key)) {
       throw FormatException('Unknown field "$key".');
+    }
+  }
+  for (final cf in kindSpec.customFields) {
+    if (!fields.containsKey(cf.id)) {
+      if (cf.required) {
+        throw FormatException('Missing required custom field "${cf.id}".');
+      }
+      continue;
+    }
+    final value = fields[cf.id];
+    final valid = switch (cf.type) {
+      CustomFieldType.string => value is String,
+      CustomFieldType.integer => value is int,
+      CustomFieldType.boolean => value is bool,
+    };
+    if (!valid) {
+      throw FormatException(
+        'Custom field "${cf.id}" must be of type ${cf.type.name}.',
+      );
     }
   }
 
