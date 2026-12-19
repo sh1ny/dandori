@@ -361,8 +361,38 @@ void main() {
     await c.verdict();
     await c.finish();
     expect(c.status, 'done');
-    await c.s.invalidHistory(c.id, (events) {
-      final report = events.last['report'] as Fields;
+
+    Future<void> expectInvalidReport(
+      void Function(Fields report) mutate,
+    ) async {
+      final copy = (jsonDecode(jsonEncode(history(c.s.item(c.id)))) as List)
+          .cast<Fields>();
+      mutate(copy.last['report'] as Fields);
+      final bad = Project(c.s.runner, [
+        for (final r in c.s.store.rows)
+          if (idOf(r.item) == c.id)
+            change(r.item, fields: {'history': copy})
+          else
+            r.item,
+      ]);
+      final res = await bad.run(['check'], code: 1);
+      expect(bad.store.writes, 0);
+      final errors = (jsonDecode(res.out)['errors'] as List).cast<Fields>();
+      expect(
+        errors.any((e) => e['rule'] == 'code_review.invalid_report'),
+        isTrue,
+        reason: errors.toString(),
+      );
+    }
+
+    // testedTreeDigest differs from passTreeDigest.
+    await expectInvalidReport((report) {
+      report['testedTreeDigest'] = '0' * 64;
+    });
+    // Both report digests equal the same wrong value, exercising the check
+    // against the pinned submission digest (latestPassTreeDigest).
+    await expectInvalidReport((report) {
+      report['passTreeDigest'] = '0' * 64;
       report['testedTreeDigest'] = '0' * 64;
     });
   });

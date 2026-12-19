@@ -53,7 +53,7 @@ void main() {
               )['id']
               as String;
       expect(lb.s.item(id).fields['format'], 2);
-      expect(legacy.workflow.creationFormatFor('task'), 1);
+      expect(legacy.codec.workflow.creationFormatFor('task'), 1);
     },
   );
 
