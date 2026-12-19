@@ -389,8 +389,6 @@ transitions:
     successNote: "Local acceptance is attested, not verified."
     requiredFields: [pass, assurance]
     bootstrapExtraFields: [decision]
-    approvals:
-      - {id: terminal, provider: terminal}
     guards:
       - {id: locks-match-pass, name: locksMatchLatestPass}
       - {id: immediately-after-pass, name: immediatelyAfterPass}
