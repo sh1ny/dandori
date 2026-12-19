@@ -246,12 +246,16 @@ class ReadStepContext {
     required this.id,
     required this.command,
     required this.stepName,
+    this.options = const {},
+    this.comparison,
   });
 
   final GraphSnapshot graph;
   final String id;
   final String command;
   final String stepName;
+  final Map<String, String> options;
+  final ComparisonSource? comparison;
 }
 
 typedef ReadStepResult = ({
@@ -260,7 +264,7 @@ typedef ReadStepResult = ({
   List<Diagnostic> diagnostics,
 });
 
-typedef ReadStepFn = ReadStepResult Function(ReadStepContext ctx);
+typedef ReadStepFn = FutureOr<ReadStepResult> Function(ReadStepContext ctx);
 
 class RegisteredReadStep {
   const RegisteredReadStep({required this.run, this.description});
@@ -814,18 +818,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       description: 'Generate the review packet for a submitted item.',
     ),
     'codeReviewPacket': RegisteredReadStep(
-      run: (ctx) => (
-        data: null,
-        plain: null,
-        diagnostics: [
-          Diagnostic(
-            location: ctx.id,
-            rule: 'code_review.unimplemented',
-            reason: 'codeReviewPacket is not yet implemented.',
-            repair: 'Wait for code review packet generation to be wired.',
-          ),
-        ],
-      ),
+      run: runCodeReviewPacketReadStep,
       description: 'Generate the code review packet for a submitted item.',
     ),
   },

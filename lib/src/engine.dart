@@ -4058,8 +4058,10 @@ class DandoriEngine {
     _ParsedArgs args,
     Store store,
   ) async {
+    final allowedOptions =
+        (workflow.readCommandOptions[command] ?? const <String>[]).toSet();
     if (args.positionals.length != 1 ||
-        args.options.isNotEmpty ||
+        args.options.keys.any((k) => !allowedOptions.contains(k)) ||
         args.multiOptions.isNotEmpty ||
         args.flags.any((f) => f != 'json')) {
       return _errorResult(
@@ -4109,12 +4111,14 @@ class DandoriEngine {
     }
 
     final step = registry.lookupReadStep(stepName);
-    final result = step.run(
+    final result = await step.run(
       ReadStepContext(
         graph: graph,
         id: id,
         command: command,
         stepName: stepName,
+        options: args.options,
+        comparison: comparison,
       ),
     );
     if (result.diagnostics.isNotEmpty) {
@@ -4434,6 +4438,7 @@ class DandoriEngine {
       ...engineSingleValueOptions,
       for (final spec in workflow.evidenceFields.values)
         if (spec.cliOption != null) spec.cliOption!,
+      for (final opts in workflow.readCommandOptions.values) ...opts,
     };
     const multiValueOptions = engineMultiValueOptions;
 

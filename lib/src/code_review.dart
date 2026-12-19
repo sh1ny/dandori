@@ -1131,3 +1131,184 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
 
   return null;
 }
+
+/// Generates either the code-review listing (`code-review <id>`) or a
+/// role-specific packet (`code-review <id> --reviewer <role>`) by
+/// reconstructing the exact diff from [ReadStepContext.comparison] verified
+/// against the pinned submission receipt.
+Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
+  ReadStepResult fail(String rule, String reason, String repair) => (
+    data: null,
+    plain: null,
+    diagnostics: [
+      Diagnostic(location: ctx.id, rule: rule, reason: reason, repair: repair),
+    ],
+  );
+
+  final graph = ctx.graph;
+  final stored = graph.byId[ctx.id];
+  if (stored == null) {
+    return fail(
+      'code_review.missing_item',
+      'Item "${ctx.id}" was not found.',
+      'Pass a valid item ID.',
+    );
+  }
+  final kindSpec = graph.kindOf(ctx.id);
+  final status = graph.statusOf(ctx.id);
+  final allowedStatuses = kindSpec.readStepStatuses[ctx.stepName];
+  if (allowedStatuses == null || !allowedStatuses.contains(status)) {
+    return fail(
+      'code_review.unavailable',
+      '"${ctx.command}" is not available for "${kindSpec.name}" "${ctx.id}" in status "$status".',
+      'Submit the story for code review before requesting a packet.',
+    );
+  }
+
+  final state = codeReviewStateOf(graph, ctx.id);
+  final submission = state?.latestSubmission;
+  if (submission == null) {
+    return fail(
+      'code_review.no_submission',
+      'Item "${ctx.id}" has no active code review submission.',
+      'Run submit-code before requesting a code review packet.',
+    );
+  }
+
+  final reviewers = (submission['reviewers'] as List).cast<Fields>();
+  final base = submission['base'] as String;
+  final candidate = submission['candidate'] as String;
+  final expectedTreeDigest = submission['treeDigest'] as String?;
+  final role = ctx.options['reviewer'];
+
+  if (role == null) {
+    final payload = <String, Object?>{
+      'id': ctx.id,
+      'revision': stored.revision,
+      'base': base,
+      'candidate': candidate,
+      'rank': submission['rank'],
+      'round': submission['round'],
+      'batchRound': submission['batchRound'],
+      'reviewers': reviewers,
+      if (submission.containsKey('hits')) 'hits': submission['hits'],
+      if (submission.containsKey('supplement'))
+        'supplement': submission['supplement'],
+      if (submission.containsKey('signals')) 'signals': submission['signals'],
+    };
+    final plain = StringBuffer()
+      ..writeln('Code review for ${ctx.id}')
+      ..writeln('Revision: ${stored.revision}')
+      ..writeln('Candidate: $candidate')
+      ..writeln(
+        'Rank: ${submission['rank']}  Round: ${submission['round']} (batch ${submission['batchRound']})',
+      )
+      ..writeln('Reviewers: ${reviewers.map((r) => r['id']).join(', ')}');
+    return (
+      data: payload,
+      plain: plain.toString(),
+      diagnostics: const <Diagnostic>[],
+    );
+  }
+
+  Fields? matchedReviewer;
+  for (final r in reviewers) {
+    if (r['id'] == role) {
+      matchedReviewer = r;
+      break;
+    }
+  }
+  if (matchedReviewer == null) {
+    return fail(
+      'code_review.unknown_reviewer',
+      'Reviewer "$role" is not selected for "${ctx.id}".',
+      'Choose one of: ${reviewers.map((r) => r['id']).join(', ')}.',
+    );
+  }
+
+  final pinnedSkill = matchedReviewer['skill'] as Fields;
+  final pinnedSkillId = pinnedSkill['id'] as String;
+  final pinnedSkillSha = pinnedSkill['sha256'] as String;
+  final resolvedSkill = graph.workflow.skillById(pinnedSkillId);
+  if (resolvedSkill == null ||
+      resolvedSkill.instructions == null ||
+      resolvedSkill.sha256 != pinnedSkillSha) {
+    return fail(
+      'code_review.missing_skill',
+      'Pinned skill "$pinnedSkillId" ($pinnedSkillSha) is not available in the loaded workflow.',
+      'Restore the pinned skill resource for "$pinnedSkillId".',
+    );
+  }
+
+  final comparison = ctx.comparison;
+  if (comparison == null) {
+    return fail(
+      'code_review.no_comparison',
+      'No Git comparison source is configured to reconstruct the diff for "${ctx.id}".',
+      'Provide a ComparisonSource when loading the workflow.',
+    );
+  }
+
+  final cmp = await compareCodeTrees(
+    comparison: comparison,
+    workflow: graph.workflow,
+    id: ctx.id,
+    base: base,
+    candidate: candidate,
+    verifyHead: false,
+  );
+  if (cmp.error != null) {
+    return (data: null, plain: null, diagnostics: [cmp.error!]);
+  }
+  final diffResult = cmp.result!;
+  if (expectedTreeDigest != null &&
+      diffResult.treeDigest != expectedTreeDigest) {
+    return fail(
+      'code_review.digest_mismatch',
+      'Reconstructed Git diff digest "${diffResult.treeDigest}" does not match pinned submission "$expectedTreeDigest".',
+      'Ensure the repository contains the exact committed objects for "$base" and "$candidate".',
+    );
+  }
+
+  final diffRows = <Fields>[
+    for (final d in diffResult.diffLines)
+      {'path': d.path, 'side': d.side, 'line': d.line, 'text': d.text},
+  ];
+  final payload = <String, Object?>{
+    'id': ctx.id,
+    'revision': stored.revision,
+    'reviewer': role,
+    'base': base,
+    'candidate': candidate,
+    'rank': submission['rank'],
+    'round': submission['round'],
+    'batchRound': submission['batchRound'],
+    'skill': pinnedSkill,
+    'instructions': resolvedSkill.instructions!,
+    'diff': diffRows,
+    if (diffResult.opaqueChanges.isNotEmpty)
+      'opaque': [
+        for (final o in diffResult.opaqueChanges)
+          {'path': o.path, 'kind': o.kind},
+      ],
+    if (submission.containsKey('hits')) 'hits': submission['hits'],
+    if (submission.containsKey('supplement'))
+      'supplement': submission['supplement'],
+    if (submission.containsKey('signals')) 'signals': submission['signals'],
+  };
+
+  final plain = StringBuffer()
+    ..writeln('Code review packet for ${ctx.id} ($role)')
+    ..writeln('Revision: ${stored.revision}')
+    ..writeln('Candidate: $candidate')
+    ..writeln(
+      'Round: ${submission['round']} (batch ${submission['batchRound']})',
+    )
+    ..writeln('Skill: $pinnedSkillId@${pinnedSkill['version']}')
+    ..writeln('Changed lines: ${diffRows.length}');
+  return (
+    data: payload,
+    plain: plain.toString(),
+    diagnostics: const <Diagnostic>[],
+  );
+}
