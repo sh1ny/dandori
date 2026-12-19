@@ -13,15 +13,19 @@ import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'review.dart';
+import 'store.dart' show storeDirName, storeLockFileName, storePlansDirName;
 import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
 const String codeReviewStateKey = 'codeReview';
+const int _maxDiffEditDistance = 4000;
+const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';
+const String _excludedLockPath = '$storeDirName/$storeLockFileName';
 
 final RegExp _commitShaPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
 final RegExp _pluginBindingPattern = RegExp(
-  r'\bname\s*:\s*[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+',
+  r'\bname:\s*[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+',
 );
 
 const Set<String> _submitInputKeys = {
@@ -88,9 +92,47 @@ const Set<String> _validCodeDecisionResults = {'open', 'resolved', 'advice'};
 
 /// Returns true when [path] is excluded from code-review diff comparisons.
 bool isCodeReviewExcludedPath(String path) {
-  if (path.startsWith('.dandori/plans/')) return true;
-  if (path.startsWith('.dandori/.lock')) return true;
+  if (path.startsWith(_excludedPlansPrefix)) return true;
+  if (path == _excludedLockPath) return true;
   return false;
+}
+
+String _asciiLower(String input) {
+  final units = input.codeUnits;
+  var changed = false;
+  for (final u in units) {
+    if (u >= 0x41 && u <= 0x5A) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return input;
+  return String.fromCharCodes([
+    for (final u in units) (u >= 0x41 && u <= 0x5A) ? u + 32 : u,
+  ]);
+}
+
+bool _matchesSensitiveSegment(String path, Set<String> lowerSegments) {
+  for (final rawSeg in path.split('/')) {
+    if (rawSeg.isEmpty) continue;
+    final lowerSeg = _asciiLower(rawSeg);
+    if (lowerSegments.contains(lowerSeg)) return true;
+    final dot = lowerSeg.indexOf('.');
+    if (dot > 0 && lowerSegments.contains(lowerSeg.substring(0, dot))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Splits exact UTF-8 text into lines without normalizing CRLF to LF so
+/// line-ending differences remain visible.
+List<String> _splitExactUtf8Lines(String text) {
+  if (text.isEmpty) return const [];
+  final trimmed = text.endsWith('\n')
+      ? text.substring(0, text.length - 1)
+      : text;
+  return trimmed.split('\n');
 }
 
 /// Replay state tracked per item across code-review events.
@@ -102,6 +144,7 @@ class CodeReviewReplayState {
   final List<Fields> pinnedHits = <Fields>[];
   final Map<String, String> pinnedSupplement = <String, String>{};
   final List<Fields> pinnedReviewers = <Fields>[];
+  Fields? pinnedPolicy;
   Fields? latestSubmission;
   int? latestSubmitPosition;
   String? lastReviewedCandidate;
@@ -154,11 +197,14 @@ class TreeComparisonResult {
 }
 
 /// Computes an exact line diff between [oldLines] and [newLines] using
-/// prefix/suffix trimming + Myers shortest edit script.
-List<({String side, int line, String text})> diffTextLines(
+/// prefix/suffix trimming + Myers shortest edit script storing only the
+/// `[-d, d]` diagonal band per step. Returns `null` if the edit distance
+/// exceeds [maxEditDistance] so callers can treat huge diffs as opaque.
+List<({String side, int line, String text})>? diffTextLines(
   List<String> oldLines,
-  List<String> newLines,
-) {
+  List<String> newLines, {
+  int maxEditDistance = _maxDiffEditDistance,
+}) {
   var prefix = 0;
   final minLen = oldLines.length < newLines.length
       ? oldLines.length
@@ -194,16 +240,22 @@ List<({String side, int line, String text})> diffTextLines(
     ];
   }
 
-  // Myers O((n+m)*d) algorithm.
+  // Myers shortest edit script storing only the [-d, d] band per step (O(d^2) memory).
   final max = n + m;
-  final offset = max;
-  final v = List<int>.filled(2 * max + 1, 0);
+  final limit = max < maxEditDistance ? max : maxEditDistance;
+  final offset = limit;
+  final v = List<int>.filled(2 * limit + 1, 0);
   final trace = <List<int>>[];
 
-  var foundD = 0;
+  var foundD = -1;
   outer:
-  for (var d = 0; d <= max; d++) {
-    trace.add(List<int>.from(v));
+  for (var d = 0; d <= limit; d++) {
+    // Snapshot only the [-d, d] band (2*d + 1 ints).
+    final band = List<int>.filled(2 * d + 1, 0);
+    for (var k = -d; k <= d; k++) {
+      band[k + d] = v[offset + k];
+    }
+    trace.add(band);
     for (var k = -d; k <= d; k += 2) {
       int x;
       if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])) {
@@ -223,20 +275,21 @@ List<({String side, int line, String text})> diffTextLines(
       }
     }
   }
+  if (foundD < 0) return null;
 
   final edits = <({String side, int line, String text})>[];
   var x = n;
   var y = m;
   for (var d = foundD; d > 0; d--) {
-    final prevV = trace[d];
+    final prevBand = trace[d]; // [-d, d] snapshot before step d
     final k = x - y;
     int prevK;
-    if (k == -d || (k != d && prevV[offset + k - 1] < prevV[offset + k + 1])) {
+    if (k == -d || (k != d && prevBand[k - 1 + d] < prevBand[k + 1 + d])) {
       prevK = k + 1;
     } else {
       prevK = k - 1;
     }
-    final prevX = prevV[offset + prevK];
+    final prevX = prevBand[prevK + d];
     final prevY = prevX - prevK;
     while (x > prevX && y > prevY) {
       x--;
@@ -377,14 +430,38 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
         continue;
       }
 
+      final oldText = oldEntry == null ? '' : utf8.decode(oldBytes);
+      final newText = newEntry == null ? '' : utf8.decode(newBytes);
       final oldLines = oldEntry == null
           ? const <String>[]
-          : splitNormalizedLines(utf8.decode(oldBytes));
+          : _splitExactUtf8Lines(oldText);
       final newLines = newEntry == null
           ? const <String>[]
-          : splitNormalizedLines(utf8.decode(newBytes));
+          : _splitExactUtf8Lines(newText);
 
-      final fileEdits = diffTextLines(oldLines, newLines);
+      final rawEdits = diffTextLines(oldLines, newLines);
+      if (rawEdits == null) {
+        opaqueChanges.add((path: path, kind: 'large-diff'));
+        continue;
+      }
+      final fileEdits = List<({String side, int line, String text})>.from(
+        rawEdits,
+      );
+      if (fileEdits.isEmpty && oldText != newText) {
+        if (!oldText.endsWith('\n') && newText.endsWith('\n')) {
+          fileEdits.add((
+            side: 'new',
+            line: newLines.length + 1,
+            text: '<eof-newline-added>',
+          ));
+        } else if (oldText.endsWith('\n') && !newText.endsWith('\n')) {
+          fileEdits.add((
+            side: 'old',
+            line: oldLines.length + 1,
+            text: '<eof-newline-removed>',
+          ));
+        }
+      }
       totalChangedLines += fileEdits.length;
       final added = <String>[];
       for (final edit in fileEdits) {
@@ -441,10 +518,9 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
             if (rule.trigger != null) triggeredIds.add(rule.trigger!);
           }
         case 'pathSegment':
-          final segSet = rule.segments.toSet();
+          final segSet = {for (final s in rule.segments) _asciiLower(s)};
           for (final path in changedPaths) {
-            final parts = path.split('/');
-            if (parts.any(segSet.contains)) {
+            if (_matchesSensitiveSegment(path, segSet)) {
               if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
               signals.add({
                 'rule': rule.id,
@@ -988,64 +1064,133 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     }
   }
 
-  // Select reviewers in workflow declaration order, preserving any previously
-  // pinned reviewers monotonically across resubmissions.
-  final selectedById = <String, Fields>{};
-  final selectedOrder = <String>[];
+  // Snapshot policy and normalized skill instructions on first submission;
+  // reuse the pinned policy snapshot on resubmissions so later patches cannot
+  // alter an in-flight review.
+  final bool isFirstSubmission = prev == null || !prev.hasSubmitted;
+  final Fields policySnapshot = isFirstSubmission
+      ? <String, Object?>{
+          'step': reviewStep.id,
+          'selection': reviewStep.selection ?? 'default',
+          'choices': reviewStep.choices,
+          'roundLimit': reviewStep.roundLimit ?? 3,
+          'release': reviewStep.release ?? 'story-v2-handoff',
+          'reviewers': [
+            for (final r in attachedForStep)
+              <String, Object?>{
+                'id': r.id,
+                'when': r.attachmentForStep(reviewStep.id)!.when,
+                if (r.attachmentForStep(reviewStep.id)!.rank != null)
+                  'rank': r.attachmentForStep(reviewStep.id)!.rank,
+                'skill': <String, Object?>{
+                  'id': workflow.skillById(r.skill)!.id,
+                  'version': workflow.skillById(r.skill)!.version,
+                  'sha256': workflow.skillById(r.skill)!.sha256,
+                  'instructions': workflow.skillById(r.skill)!.instructions!,
+                },
+              },
+          ],
+          'raiseRules': [
+            for (final rr in workflow.raiseRules)
+              <String, Object?>{
+                'id': rr.id,
+                'kind': rr.kind,
+                'level': rr.level,
+                if (rr.threshold != null) 'threshold': rr.threshold,
+                if (rr.segments.isNotEmpty) 'segments': rr.segments,
+                if (rr.paths.isNotEmpty) 'paths': rr.paths,
+                if (rr.literal != null) 'literal': rr.literal,
+                if (rr.trigger != null) 'trigger': rr.trigger,
+              },
+          ],
+        }
+      : prev.pinnedPolicy!;
 
-  void addReviewer(String reviewerId, String reason, {Fields? pinnedSkill}) {
-    if (selectedById.containsKey(reviewerId)) return;
-    final Fields skillInfo;
-    if (pinnedSkill != null) {
-      skillInfo = pinnedSkill;
-    } else {
-      final spec = attachedById[reviewerId]!;
-      final skill = workflow.skillById(spec.skill)!;
-      skillInfo = {
-        'id': skill.id,
-        'version': skill.version,
-        'sha256': skill.sha256,
-      };
+  // Select reviewers in pinned policy declaration order, preserving earlier
+  // reviewers monotonically with carry-over reasons.
+  final policyReviewers = (policySnapshot['reviewers'] as List).cast<Fields>();
+  final selectionMode = (policySnapshot['selection'] as String?) ?? 'default';
+  final policyChoices = ((policySnapshot['choices'] as List?) ?? const [])
+      .cast<String>()
+      .toSet();
+  final inputChoiceReason = <String, String>{
+    for (final c in inputChoices) c.id: c.reason,
+  };
+  final prevById = <String, Fields>{
+    if (prev != null)
+      for (final pr in prev.pinnedReviewers) pr['id'] as String: pr,
+  };
+
+  final roster = <Fields>[];
+  final seenInRoster = <String>{};
+  for (final prSpec in policyReviewers) {
+    final rid = prSpec['id'] as String;
+    final when = prSpec['when'] as String;
+    final attRank = prSpec['rank'] as int?;
+    final currentReasons = <String>[];
+    if (when == 'always') {
+      currentReasons.add('always');
+    } else if (when == 'minimum' &&
+        attRank != null &&
+        effectiveRank >= attRank) {
+      currentReasons.add('rank');
     }
-    selectedOrder.add(reviewerId);
-    selectedById[reviewerId] = {
-      'id': reviewerId,
-      'reason': reason,
-      'skill': skillInfo,
+    if (selectionMode == 'explicit' && policyChoices.contains(rid)) {
+      currentReasons.add('explicit');
+    } else if (selectionMode == 'auto' && inputChoiceReason.containsKey(rid)) {
+      currentReasons.add(inputChoiceReason[rid]!);
+    }
+
+    final prior = prevById[rid];
+    if (currentReasons.isEmpty && prior == null) continue;
+
+    final reasons = <String>[...currentReasons];
+    if (prior != null) {
+      final priorReasons =
+          (prior['reasons'] as List?)?.cast<String>() ??
+          [if (prior['reason'] is String) prior['reason'] as String];
+      for (final r in priorReasons) {
+        if (!reasons.contains(r)) reasons.add(r);
+      }
+      if (currentReasons.isEmpty && !reasons.contains('carry-over')) {
+        reasons.insert(0, 'carry-over');
+      }
+    }
+
+    final skillSnap = prSpec['skill'] as Fields;
+    final skillMeta = <String, Object?>{
+      'id': skillSnap['id'],
+      'version': skillSnap['version'],
+      'sha256': skillSnap['sha256'],
     };
+    seenInRoster.add(rid);
+    roster.add(<String, Object?>{
+      'id': rid,
+      'reason': reasons.first,
+      'reasons': reasons,
+      'skill': skillMeta,
+    });
   }
-
-  if (prev != null && prev.pinnedReviewers.isNotEmpty) {
-    for (final pr in prev.pinnedReviewers) {
-      addReviewer(
-        pr['id'] as String,
-        pr['reason'] as String,
-        pinnedSkill: Map<String, Object?>.from(pr['skill'] as Fields),
-      );
+  // Preserve any carried-over reviewer that might not appear in policyReviewers.
+  if (prev != null) {
+    for (final prior in prev.pinnedReviewers) {
+      final rid = prior['id'] as String;
+      if (seenInRoster.contains(rid)) continue;
+      final priorReasons =
+          (prior['reasons'] as List?)?.cast<String>() ??
+          [if (prior['reason'] is String) prior['reason'] as String];
+      final reasons = <String>[
+        if (!priorReasons.contains('carry-over')) 'carry-over',
+        ...priorReasons,
+      ];
+      roster.add(<String, Object?>{
+        'id': rid,
+        'reason': reasons.first,
+        'reasons': reasons,
+        'skill': Map<String, Object?>.from(prior['skill'] as Fields),
+      });
     }
   }
-
-  for (final r in attachedForStep) {
-    final att = r.attachmentForStep(reviewStep.id)!;
-    if (att.when == 'always') {
-      addReviewer(r.id, 'always');
-    } else if (att.when == 'minimum' && effectiveRank >= att.rank!) {
-      addReviewer(r.id, 'rank');
-    }
-  }
-
-  final selectionMode = reviewStep.selection ?? 'default';
-  if (selectionMode == 'explicit') {
-    for (final cid in reviewStep.choices) {
-      addReviewer(cid, 'explicit');
-    }
-  } else if (selectionMode == 'auto') {
-    for (final c in inputChoices) {
-      addReviewer(c.id, c.reason);
-    }
-  }
-
-  final roster = [for (final rid in selectedOrder) selectedById[rid]!];
 
   // Excluded actors: submitter + all completed task finishers + any prior excluded.
   final excludedSet = <ActorPair>{
@@ -1093,6 +1238,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     },
     'excluded': excludedList,
     'reviewers': roster,
+    if (isFirstSubmission) 'policy': policySnapshot,
     if (mergedHits.isNotEmpty) 'hits': mergedHits,
     if (mergedSupplement.isNotEmpty) 'supplement': mergedSupplement,
     if (diffResult.signals.isNotEmpty) 'signals': diffResult.signals,
@@ -1142,6 +1288,10 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
   }
 
   final st = _stateFor(ctx.state);
+  final reviewerIds = <String>{
+    for (final r in reviewers)
+      if (r is Map<String, Object?> && r['id'] is String) r['id'] as String,
+  };
   if (st.hasSubmitted) {
     if (st.pinnedBase != null && base != st.pinnedBase) {
       return Diagnostic(
@@ -1162,9 +1312,51 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
         repair: 'Restore monotonic review rank.',
       );
     }
+    for (final prior in st.pinnedReviewers) {
+      final pid = prior['id'] as String;
+      if (!reviewerIds.contains(pid)) {
+        return Diagnostic(
+          location: ctx.id,
+          field: '${ctx.fieldLabel}.report.reviewers',
+          rule: 'code_review.reviewer_dropped',
+          reason: 'submit-code dropped previously selected reviewer "$pid".',
+          repair:
+              'Retain every previously selected reviewer across resubmissions.',
+        );
+      }
+    }
   } else {
     st.pinnedBase = base;
     st.hasSubmitted = true;
+    final policy = report['policy'];
+    if (policy is Map<String, Object?>) {
+      st.pinnedPolicy = policy;
+    }
+  }
+
+  // Verify the roster satisfies the pinned policy floor for this rank.
+  final policy = st.pinnedPolicy;
+  if (policy != null && policy['reviewers'] is List) {
+    for (final pr in (policy['reviewers'] as List).whereType<Fields>()) {
+      final rid = pr['id'];
+      final when = pr['when'];
+      final attRank = pr['rank'];
+      if (rid is! String || when is! String) continue;
+      final requiredByFloor =
+          when == 'always' ||
+          (when == 'minimum' && attRank is int && rank >= attRank);
+      if (requiredByFloor && !reviewerIds.contains(rid)) {
+        return Diagnostic(
+          location: ctx.id,
+          field: '${ctx.fieldLabel}.report.reviewers',
+          rule: 'code_review.missing_floor_reviewer',
+          reason:
+              'submit-code roster is missing policy-required reviewer "$rid" for rank $rank.',
+          repair:
+              'Include every reviewer required by the pinned policy for rank $rank.',
+        );
+      }
+    }
   }
 
   st.implementer = ctx.actor;
@@ -1175,17 +1367,28 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
   st.latestSubmitPosition = ctx.position;
 
   final excluded = report['excluded'];
+  final eventExcluded = <ActorPair>{};
   if (excluded is List) {
     for (final entry in excluded) {
       if (entry is Map<String, Object?> && entry['person'] is String) {
-        st.excluded.add(
-          ActorPair(
-            entry['person'] as String,
-            entry['agent'] is String ? entry['agent'] as String : null,
-          ),
+        final pair = ActorPair(
+          entry['person'] as String,
+          entry['agent'] is String ? entry['agent'] as String : null,
         );
+        eventExcluded.add(pair);
+        st.excluded.add(pair);
       }
     }
+  }
+  if (!eventExcluded.contains(ctx.actor)) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report.excluded',
+      rule: 'code_review.implementer_not_excluded',
+      reason:
+          'submit-code excluded set must include the submitter/implementer.',
+      repair: 'Include the submitter in the excluded actor list.',
+    );
   }
 
   final hits = report['hits'];
@@ -1308,16 +1511,48 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
 
   final pinnedSkill = matchedReviewer['skill'] as Fields;
   final pinnedSkillId = pinnedSkill['id'] as String;
+  final pinnedSkillVersion = pinnedSkill['version'] as String?;
   final pinnedSkillSha = pinnedSkill['sha256'] as String;
-  final resolvedSkill = graph.workflow.skillById(pinnedSkillId);
-  if (resolvedSkill == null ||
-      resolvedSkill.instructions == null ||
-      resolvedSkill.sha256 != pinnedSkillSha) {
-    return fail(
-      'code_review.missing_skill',
-      'Pinned skill "$pinnedSkillId" ($pinnedSkillSha) is not available in the loaded workflow.',
-      'Restore the pinned skill resource for "$pinnedSkillId".',
-    );
+
+  // Prefer the instructions snapshotted into the submission's pinned policy so
+  // later patches that edit or remove skill text cannot break an in-flight
+  // packet; fall back to workflow.skillById for legacy submissions without a
+  // policy snapshot.
+  String? pinnedInstructions;
+  final policy = state!.pinnedPolicy;
+  if (policy != null && policy['reviewers'] is List) {
+    for (final pr in (policy['reviewers'] as List).whereType<Fields>()) {
+      if (pr['id'] == role && pr['skill'] is Map<String, Object?>) {
+        final ps = pr['skill'] as Fields;
+        if (ps['id'] == pinnedSkillId &&
+            ps['sha256'] == pinnedSkillSha &&
+            ps['instructions'] is String) {
+          pinnedInstructions = ps['instructions'] as String;
+        }
+        break;
+      }
+    }
+  }
+
+  final installedSkill = graph.workflow.skillById(pinnedSkillId);
+  String? skillDriftNote;
+  if (pinnedInstructions == null) {
+    if (installedSkill == null ||
+        installedSkill.instructions == null ||
+        installedSkill.sha256 != pinnedSkillSha) {
+      return fail(
+        'code_review.missing_skill',
+        'Pinned skill "$pinnedSkillId" ($pinnedSkillSha) is not available in the loaded workflow.',
+        'Restore the pinned skill resource for "$pinnedSkillId".',
+      );
+    }
+    pinnedInstructions = installedSkill.instructions!;
+  } else if (installedSkill == null ||
+      installedSkill.version != pinnedSkillVersion ||
+      installedSkill.sha256 != pinnedSkillSha) {
+    skillDriftNote =
+        'Serving pinned $pinnedSkillId@$pinnedSkillVersion ($pinnedSkillSha); '
+        'installed workflow copy differs.';
   }
 
   final comparison = ctx.comparison;
@@ -1350,22 +1585,62 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     );
   }
 
+  // Locate root plan's Risk section (plan risk bar) and story's Acceptance/Scenario.
+  String? planRiskBar;
+  String? cursorId = ctx.id;
+  while (cursorId != null) {
+    final cur = graph.byId[cursorId];
+    if (cur == null) break;
+    if (graph.kindOf(cursorId).isRoot) {
+      planRiskBar = cur.item.sections['Risk'];
+      break;
+    }
+    cursorId = cur.item.fields['parent'] as String?;
+  }
+  final storyAcceptance = stored.item.sections['Acceptance'];
+  final storyScenario = stored.item.sections['Scenario'];
+
   final diffRows = <Fields>[
     for (final d in diffResult.diffLines)
       {'path': d.path, 'side': d.side, 'line': d.line, 'text': d.text},
   ];
-  final pendingFindings = state!.openBlockersByRole[role] ?? const <Fields>[];
+  final pendingFindings = state.openBlockersByRole[role] ?? const <Fields>[];
+  final reviewerReasons =
+      (matchedReviewer['reasons'] as List?)?.cast<String>() ??
+      [
+        if (matchedReviewer['reason'] is String)
+          matchedReviewer['reason'] as String,
+      ];
+  final contextBlock = <String, Object?>{
+    if (storyScenario != null) 'scenario': storyScenario,
+    if (storyAcceptance != null) 'acceptance': storyAcceptance,
+    if (planRiskBar != null) 'riskBar': planRiskBar,
+    if (submission.containsKey('hits')) 'hits': submission['hits'],
+    if (submission.containsKey('supplement'))
+      'supplement': submission['supplement'],
+  };
   final payload = <String, Object?>{
     'id': ctx.id,
     'revision': stored.revision,
+    'submit': state.latestSubmitPosition,
     'reviewer': role,
+    'reasons': reviewerReasons,
     'base': base,
     'candidate': candidate,
+    'comparison': <String, Object?>{
+      'base': roundBase,
+      'candidate': candidate,
+      'cumulativeBase': base,
+    },
+    'subjectNotice':
+        'Committed code only; working tree and untracked files are excluded.',
     'rank': submission['rank'],
     'round': submission['round'],
     'batchRound': submission['batchRound'],
     'skill': pinnedSkill,
-    'instructions': resolvedSkill.instructions!,
+    'instructions': pinnedInstructions,
+    if (skillDriftNote != null) 'note': skillDriftNote,
+    'context': contextBlock,
     'diff': diffRows,
     if (pendingFindings.isNotEmpty) 'findings': pendingFindings,
     if (diffResult.opaqueChanges.isNotEmpty)
