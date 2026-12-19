@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'codec.dart';
 import 'types.dart';
+import 'yaml_subset.dart' as yaml_subset;
 
 typedef WorkflowSource = ({String name, List<int> bytes});
 typedef WorkflowHandler = ({
@@ -43,7 +44,8 @@ abstract interface class ConfiguredWorkflow {
   });
 }
 
-Fields parseWorkflowYaml(WorkflowSource source) => throw UnimplementedError();
+Fields parseWorkflowYaml(WorkflowSource source) =>
+    yaml_subset.parseWorkflowYaml(source);
 
 List<int> get bundledWorkflowBytes => throw UnimplementedError();
 
