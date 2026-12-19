@@ -36,9 +36,7 @@ const Set<String> blockingReviewClasses = {
 const Set<String> validReviewDecisionResults = {'open', 'resolved', 'advice'};
 
 const Set<String> _validSeverities = validReviewSeverities;
-const Set<String> _blockingSeverities = blockingReviewSeverities;
 const Set<String> _validClasses = validReviewClasses;
-const Set<String> _blockingClasses = blockingReviewClasses;
 const Set<String> _validDecisionResults = validReviewDecisionResults;
 
 const Set<String> _reportInputKeys = {
