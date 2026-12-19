@@ -41,6 +41,7 @@ void main(List<String> args) {
     return;
   }
 
+  final shaLabel = event == 'pull_request' ? 'Merge SHA' : 'Event SHA';
   final buffer = StringBuffer()
     ..writeln('### Checkout identity')
     ..writeln()
@@ -48,7 +49,7 @@ void main(List<String> args) {
     ..writeln('- Run ID: `$runId`')
     ..writeln('- Attempt: `$attempt`')
     ..writeln('- Checked-out SHA: `$checkedOutSha`')
-    ..writeln('- GitHub SHA: `$githubSha`');
+    ..writeln('- $shaLabel: `$githubSha`');
   if (prHeadSha != null) {
     buffer.writeln('- PR head SHA: `$prHeadSha`');
   }
