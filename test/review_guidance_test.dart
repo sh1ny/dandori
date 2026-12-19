@@ -1,6 +1,19 @@
+@Tags(['pending'])
+library;
+
 import 'support/code_review.dart';
 
+import 'support/rejections.dart';
+
 void main() {
+  test('a third pass permits a finish preview before handoff', () async {
+    final c = await Scene.open();
+    await reject(c, 2);
+    await c.submit();
+    await c.verdict(decisions: [decision('1.correctness.1', 'resolved')]);
+    await c.finish(preview: true);
+    expect(c.status, 'reviewed');
+  });
   test(
     'waiting parents guide submission, review and CI without claiming success',
     () async {

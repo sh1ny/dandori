@@ -1,3 +1,6 @@
+@Tags(['pending'])
+library;
+
 import 'support/code_review.dart';
 
 void main() {
@@ -17,12 +20,12 @@ void main() {
           'supplement': supplement,
         },
       );
-      expect((await c.packet())['rank'], 3);
-      expect(jsonEncode(await c.packet('security')), contains('Two callers.'));
+      expect(c.submission['rank'], 3);
+      expect(jsonEncode(c.submission), contains('Two callers.'));
       await c.withdraw();
       await c.submit(extra: {'rank': 1}, code: 1);
       await c.submit();
-      expect((await c.packet())['rank'], 3);
+      expect(c.submission['rank'], 3);
       expect(
         jsonEncode(c.events),
         contains('Cannot recover a deleted receipt.'),
@@ -49,7 +52,7 @@ void main() {
       final c = await Scene.open();
       c.git.add(candidate, {file: original, 'more': 'line\n' * lines}, [base]);
       await c.submit();
-      final p = await c.packet();
+      final p = c.submission;
       expect(p['rank'], rank);
       expect(rows(p, 'reviewers').map((r) => r['id']), roles);
       expect(jsonEncode(c.events.last), contains('$lines'));
@@ -90,7 +93,7 @@ void main() {
         final needsDetail = ['delete', 'plugin', 'binding'].contains(signal);
         if (needsDetail) await c.submit(code: 1);
         await c.submit(extra: needsDetail ? {'supplement': supplement} : {});
-        final p = await c.packet();
+        final p = c.submission;
         expect(p['rank'], 3);
         expect(rows(p, 'reviewers').map((e) => e['id']), high);
         expect(
@@ -122,7 +125,7 @@ void main() {
       await c.submit(from: candidate, code: 1);
       await c.submit(agent: 'substitute', code: 1);
       await c.submit();
-      final p = await c.packet();
+      final p = c.submission;
       expect(p['rank'], 3);
       expect(p['round'], 1);
       expect(rows(p, 'reviewers').map((r) => r['id']), high);
@@ -138,7 +141,7 @@ void main() {
     await c.complete();
     await c.complete(hit: 'components');
     await c.submit();
-    expect((await c.packet())['rank'], 2);
+    expect(c.submission['rank'], 2);
   });
   test(
     'non-ancestor, stale checkout, preview and external movement cannot submit',

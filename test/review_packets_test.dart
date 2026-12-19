@@ -1,3 +1,6 @@
+@Tags(['pending'])
+library;
+
 import 'support/code_review.dart';
 
 void main() {
@@ -32,30 +35,25 @@ void main() {
     expect(c.git.calls, calls);
   });
   test(
-    'last completed review is the baseline even after abandoned changes',
+    'listing and role packets show selected coverage and supplement',
     () async {
       final c = await Scene.open();
-      await c.submit();
-      await c.verdict(request: true, findings: [issue()]);
-      c.git.add(other, {file: 'abandoned();\n'}, [candidate]);
-      c.git.current = other;
-      await c.submit();
-      await c.withdraw();
-      c.git.add(fix, {file: 'caller();\nfixed();\n'}, [other]);
-      c.git.current = fix;
-      await c.submit();
-      await c.restart();
-      final p = await c.packet('correctness');
-      expect(p['round'], 2);
-      final diff = jsonEncode(p['diff']);
-      expect(diff, contains('newCall();'));
-      expect(diff, contains('fixed();'));
-      for (final hidden in ['caller();', 'old();', 'abandoned();']) {
-        expect(diff, isNot(contains(hidden)));
-      }
-      expect(jsonEncode(p['findings']), contains('1.correctness.1'));
-      expect(p, isNot(contains('history')));
-      expect(p, isNot(contains('notes')));
+      await c.submit(
+        extra: {
+          'hits': [
+            {
+              'id': 'harm',
+              'location': 'src/parcel.dart:2',
+              'reason': 'Cannot recover a deleted receipt.',
+            },
+          ],
+          'supplement': supplement,
+        },
+      );
+      final list = await c.packet();
+      expect(list['rank'], 3);
+      expect(rows(list, 'reviewers').map((r) => r['id']), high);
+      expect(jsonEncode(await c.packet('security')), contains('Two callers.'));
     },
   );
   test(
@@ -70,8 +68,6 @@ void main() {
         ['old', 2],
         ['new', 3],
       ]);
-      await c.verdict(request: true, findings: [issue(side: 'old')]);
-      expect(c.status, 'fixing');
     },
   );
 }

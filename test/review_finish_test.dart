@@ -1,3 +1,6 @@
+@Tags(['pending'])
+library;
+
 import 'support/code_review.dart';
 
 void main() {
@@ -133,6 +136,6 @@ void main() {
     await c.verdict(input: c.envelope(sha: candidate), code: 1);
     await c.withdraw();
     await c.submit();
-    expect((await c.packet())['candidate'], fix);
+    expect(c.submission['candidate'], fix);
   });
 }

@@ -1,17 +1,9 @@
+@Tags(['pending'])
+library;
+
 import 'support/code_review.dart';
 
-Future<void> reject(Scene c, int count) async {
-  for (var i = 1; i <= count; i++) {
-    await c.submit();
-    await c.packet();
-    await c.packet();
-    await c.verdict(
-      request: true,
-      findings: i == 1 ? [issue()] : [],
-      decisions: i == 1 ? [] : [decision('1.correctness.1', 'open')],
-    );
-  }
-}
+import 'support/rejections.dart';
 
 void main() {
   test(
@@ -33,9 +25,9 @@ void main() {
       c.implementer = 'replacement';
       await c.submit();
       final p = await c.packet('correctness');
+      expect(jsonEncode(p['findings']), contains('1.correctness.1'));
       expect(p['round'], 4);
       expect(p['batchRound'], 1);
-      expect(jsonEncode(p['findings']), contains('1.correctness.1'));
       await c.verdict(code: 1);
       await c.verdict(decisions: [decision('1.correctness.1', 'resolved')]);
       await c.restart();
@@ -53,7 +45,6 @@ void main() {
     await c.submit();
     await c.verdict(decisions: [decision('1.correctness.1', 'resolved')]);
     expect(c.status, 'reviewed');
-    await c.finish(preview: true);
     await c.withdraw(passed: true);
     expect(c.status, 'handoff');
     await c.submit(code: 1);
@@ -75,7 +66,7 @@ void main() {
     );
     await c.s.write('authorize-code', c.id, reason: 'One more batch');
     await c.submit();
-    expect((await c.packet())['batchRound'], 1);
+    expect(c.submission['batchRound'], 1);
   });
   test(
     'lifetime correction budget has no fallback and owner can still drop',

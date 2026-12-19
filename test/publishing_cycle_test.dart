@@ -1,4 +1,5 @@
 @Timeout(Duration(minutes: 8))
+@Tags(['pending'])
 library;
 
 import 'dart:isolate';

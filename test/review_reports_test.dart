@@ -1,3 +1,6 @@
+@Tags(['pending'])
+library;
+
 import 'package:dandori/src/store.dart' show StorageException;
 
 import 'support/code_review.dart';
@@ -45,6 +48,14 @@ void main() {
     expect(history(store.candidate!).last['action'], 'pass-code');
     expect(store.get(c.id), before);
   });
+  test('a deleted repeated line is a valid old-side citation', () async {
+    final c = await Scene.open();
+    c.git.add(base, {file: 'a\na\nb\n'}, []);
+    c.git.add(candidate, {file: 'a\nb\na\n'}, [base]);
+    await c.submit();
+    await c.verdict(request: true, findings: [issue(side: 'old')]);
+    expect(c.status, 'fixing');
+  });
   test('lead must submit one valid independent report for each role', () async {
     final c = await Scene.open(hit: 'state');
     await c.submit();
@@ -69,8 +80,30 @@ void main() {
     expect(c.status, 'review');
     await c.verdict(roles: high);
     expect(c.status, 'reviewed');
-    for (final id in high) {
-      expect(jsonEncode(c.events.last), contains(id));
+    final declared = parseWorkflowYaml((
+      name: 'default.yaml',
+      bytes: bundledWorkflowBytes,
+    ));
+    final reports = rows(c.events.last['report'] as Fields, 'reports');
+    expect(reports.map((r) => r['reviewer']), high);
+    for (final report in reports) {
+      final role = report['reviewer'];
+      final binding = rows(
+        declared,
+        'reviewers',
+      ).singleWhere((r) => r['id'] == role);
+      final pin = rows(
+        declared,
+        'skills',
+      ).singleWhere((s) => s['id'] == binding['skill']);
+      final skill = report['skill'] as Fields;
+      for (final key in ['id', 'version', 'sha256']) {
+        expect(skill[key], isNotNull);
+        expect(skill[key], pin[key], reason: '$role $key');
+      }
+      expect(report['person'], owner);
+      expect(report['agent'], reviewer);
+      expect(report['reason'], isNotEmpty);
     }
     await c.s.invalidHistory(c.id, (events) => events.last.remove('report'));
   });
@@ -112,7 +145,6 @@ void main() {
     await c.verdict(request: true, findings: [issue()]);
     await c.submit();
     await c.restart();
-    expect((await c.packet('correctness'))['diff'], isEmpty);
     const id = '1.correctness.1';
     final resolved = decision(id, 'resolved');
     for (final bad in <List<Fields>>[

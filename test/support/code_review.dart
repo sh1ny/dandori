@@ -105,6 +105,8 @@ class Scene {
   final String id;
   String implementer = 'builder';
   List<Fields> get events => history(s.item(id));
+  Fields get submission =>
+      events.lastWhere((e) => e['action'] == 'submit-code')['report'] as Fields;
   String get status => s.item(id).fields['status'] as String;
   static Future<Scene> open({
     String hit = '',

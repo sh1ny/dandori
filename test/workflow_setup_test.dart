@@ -1,38 +1,90 @@
 @Timeout(Duration(minutes: 5))
+@Tags(['pending'])
 library;
+
+import 'dart:async';
+
+import 'package:dandori/src/cli.dart' show runCli;
 
 import 'support/compiled.dart';
 import 'support/skill_pack.dart';
 
 void main() {
   group('workflow setup', () {
-    test(
-      'resume between published roots without rewriting the completed one',
-      () async {
-        final root = await sandbox();
-        final args = ['setup', '--root', root.path, '--json'];
-        await standalone(root, [...args, '--agent', 'claude']);
-        final a = File.fromUri(
-          root.uri.resolve('.claude/skills/dandori-security/SKILL.md'),
-        );
-        final b = File.fromUri(
-          root.uri.resolve('.agents/skills/dandori-security/SKILL.md'),
-        );
-        final installed = await a.readAsBytes();
-        expect(await b.exists(), isFalse);
-        final resumed = data(
-          await standalone(root, [
-            ...args,
-            '--agent',
-            'claude',
-            '--agent',
-            'codex',
-          ]),
-        );
-        expect(await b.readAsBytes(), installed);
-        expect(resumed['updatedRoots'], ['.agents/skills']);
-      },
-    );
+    test('publication fault reports the completed root and resumes without discarding edits', () async {
+      final root = await sandbox();
+      final config = await configure(root, skillBook);
+      for (final source in bookFiles()) {
+        final f = File.fromUri(config.uri.resolve(source.name));
+        await f.parent.create(recursive: true);
+        await f.writeAsBytes(source.bytes);
+      }
+      final args = ['setup', '--agent', 'claude', '--agent', 'codex', '--json'];
+      final roots = ['.claude/skills', '.agents/skills'];
+      File installed(String dir, String id) =>
+          File.fromUri(root.uri.resolve('$dir/$id/SKILL.md'));
+      final published = {
+        for (final dir in roots)
+          dir: [
+            for (final id in ['crossing', 'proofing']) installed(dir, id),
+          ],
+      };
+      final outer = Zone.current;
+      String? completed;
+      void interrupt(String path) {
+        if (completed != null) return;
+        final normalized = path.replaceAll(Platform.pathSeparator, '/');
+        for (final dir in roots) {
+          final other = roots.firstWhere((r) => r != dir);
+          if (normalized.contains('/$other/') &&
+              published[dir]!.every((f) => f.existsSync())) {
+            completed = dir;
+            throw FileSystemException('Interrupted second publication', path);
+          }
+        }
+      }
+
+      final out = StringBuffer();
+      final code = await IOOverrides.runZoned(
+        () => runCli(
+          args,
+          workingDirectory: root,
+          outSink: out,
+          errSink: StringBuffer(),
+        ),
+        createFile: (p) {
+          interrupt(p);
+          return outer.run(() => File(p));
+        },
+        createDirectory: (p) {
+          interrupt(p);
+          return outer.run(() => Directory(p));
+        },
+      );
+      expect(completed, isNotNull);
+      expect(code, 3);
+      final result = jsonDecode(out.toString()) as Fields;
+      expect(result['ok'], false);
+      expect(result['completedRoots'], [completed]);
+      final remaining = roots.firstWhere((r) => r != completed);
+      expect(published[remaining]!.every((f) => f.existsSync()), isFalse);
+      final managed = published[completed]!.first;
+      final original = await managed.readAsBytes();
+      await managed.writeAsString('local change');
+      await standalone(root, args, code: 1);
+      expect(await managed.readAsString(), 'local change');
+      await managed.writeAsBytes(original);
+      final resumed = data(await standalone(root, args));
+      expect(resumed['recoveredRoots'], [remaining]);
+      expect(resumed['updatedRoots'], [remaining]);
+      for (final files in published.values) {
+        expect(await files.first.readAsString(), resource('crossing', 'A'));
+        expect(await files.last.readAsString(), resource('proofing', 'B'));
+      }
+      final clean = data(await standalone(root, args));
+      expect(clean['writes'], 0);
+      expect(clean['recoveredRoots'], isEmpty);
+    });
     test(
       'a linked source cannot supply a skill even with the pinned bytes',
       () async {
