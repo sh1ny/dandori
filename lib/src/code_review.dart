@@ -147,6 +147,8 @@ class CodeReviewReplayState {
   Fields? pinnedPolicy;
   Fields? latestSubmission;
   int? latestSubmitPosition;
+  int? latestPassPosition;
+  String? latestPassCandidate;
   String? lastReviewedCandidate;
   final Map<String, List<Fields>> openBlockersByRole = <String, List<Fields>>{};
   int completedRounds = 0;
@@ -1839,6 +1841,32 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     for (final r in expectedReviewers) r['id'] as String: r,
   };
 
+  // Verify the current HEAD tree still matches the submitted candidate tree
+  // (ignoring excluded store paths); a new committed tree requires withdrawal.
+  try {
+    final currentHead = await comparison.head();
+    if (currentHead != expectedCandidate) {
+      final same = await _sameReviewedTree(
+        comparison,
+        expectedCandidate,
+        currentHead,
+      );
+      if (!same) {
+        return fail(
+          'code_review.tree_changed',
+          'Committed tree at HEAD "$currentHead" differs from submitted candidate "$expectedCandidate".',
+          'Withdraw and resubmit before recording a verdict.',
+        );
+      }
+    }
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.git_error',
+      error.message,
+      'Ensure the repository HEAD and candidate commits are readable.',
+    );
+  }
+
   // Reconstruct valid citations from cumulative diff (and round diff if different).
   final cumCmp = await compareCodeTrees(
     comparison: comparison,
@@ -2381,7 +2409,10 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
     }
   }
 
-  if (ctx.transition.verdictRole == VerdictRole.request) {
+  if (ctx.transition.verdictRole == VerdictRole.pass) {
+    st.latestPassPosition = ctx.position;
+    st.latestPassCandidate = candidate;
+  } else if (ctx.transition.verdictRole == VerdictRole.request) {
     final releaseStepId = st.pinnedPolicy?['release'];
     final releaseStatus = releaseStepId is String
         ? ctx.workflow.steps[releaseStepId]?.status
@@ -2606,12 +2637,393 @@ Diagnostic? replayCodeReviewAuthorize(ReplayCheckContext ctx) {
 /// the non-release step so subsequent rounds count against the batch limit.
 Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   final st = _stateFor(ctx.state);
+  st.latestPassPosition = null;
+  st.latestPassCandidate = null;
   final releaseStepId = st.pinnedPolicy?['release'];
   final releaseStatus = releaseStepId is String
       ? ctx.workflow.steps[releaseStepId]?.status
       : null;
   if (ctx.event['to'] != releaseStatus) {
     st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
+  }
+  return null;
+}
+
+Future<bool> _sameReviewedTree(
+  ComparisonSource comparison,
+  String commitA,
+  String commitB,
+) async {
+  if (commitA == commitB) return true;
+  final rawA = await comparison.tree(commitA);
+  final rawB = await comparison.tree(commitB);
+  final a = <String, TreeEntry>{
+    for (final e in rawA.entries)
+      if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
+  };
+  final b = <String, TreeEntry>{
+    for (final e in rawB.entries)
+      if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
+  };
+  if (a.length != b.length) return false;
+  for (final e in a.entries) {
+    final other = b[e.key];
+    if (other == null ||
+        other.mode != e.value.mode ||
+        other.object != e.value.object) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const Set<String> _finishDirectKeys = {
+  'pass',
+  'candidate',
+  'url',
+  'runId',
+  'attempt',
+  'checkout',
+  'tested',
+  'conclusion',
+};
+
+const Set<String> _finishPrMergeKeys = {..._finishDirectKeys, 'pr', 'head'};
+
+bool _isValidCiUrl(String raw) {
+  final uri = Uri.tryParse(raw);
+  if (uri == null) return false;
+  if (uri.scheme != 'https') return false;
+  if (uri.host.isEmpty) return false;
+  if (uri.userInfo.isNotEmpty) return false;
+  if (uri.path.isEmpty || uri.path == '/') return false;
+  return true;
+}
+
+/// Async prepare handler for closing a code-reviewed story with verified CI
+/// evidence (runs strictly outside the store lock).
+Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
+  TransitionAsyncPrepareContext ctx,
+) async {
+  TransitionPrepareResult fail(String rule, String reason, String repair) => (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: 'report',
+        rule: rule,
+        reason: reason,
+        repair: repair,
+      ),
+    ],
+  );
+
+  final comparison = ctx.comparison;
+  if (comparison == null) {
+    return fail(
+      'code_review.no_comparison',
+      'No Git comparison source is configured for "${ctx.transition.action}".',
+      'Provide a ComparisonSource when loading the workflow.',
+    );
+  }
+
+  final state = codeReviewStateOf(ctx.graph, ctx.id);
+  final latestPass = state?.latestPassPosition;
+  final latestCandidate = state?.latestPassCandidate;
+  if (state == null || latestPass == null || latestCandidate == null) {
+    return fail(
+      'code_review.no_pass',
+      'Item "${ctx.id}" has no active passing code review to finish.',
+      'Pass code review before finishing the story.',
+    );
+  }
+
+  final raw = ctx.rawInput;
+  if (raw == null || raw.trim().isEmpty) {
+    return fail(
+      'code_review.missing_input',
+      '"${ctx.transition.action}" requires CI evidence JSON via --text-file.',
+      'Provide verified CI evidence JSON.',
+    );
+  }
+
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(raw);
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.invalid_json',
+      'CI evidence JSON is invalid: ${error.message}',
+      'Fix the JSON syntax and retry.',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    return fail(
+      'code_review.invalid_json',
+      'CI evidence payload must be a JSON object.',
+      'Provide a JSON object with CI run details.',
+    );
+  }
+
+  final checkout = decoded['checkout'];
+  if (checkout != 'direct' && checkout != 'pr-merge') {
+    return fail(
+      'code_review.invalid_checkout',
+      'CI evidence "checkout" must be "direct" or "pr-merge".',
+      'Set checkout to "direct" or "pr-merge".',
+    );
+  }
+  final expectedKeys = checkout == 'pr-merge'
+      ? _finishPrMergeKeys
+      : _finishDirectKeys;
+  for (final k in decoded.keys) {
+    if (!expectedKeys.contains(k)) {
+      return fail(
+        'code_review.unknown_key',
+        'CI evidence contains unsupported key "$k" for checkout "$checkout".',
+        'Allowed keys are: ${expectedKeys.join(', ')}.',
+      );
+    }
+  }
+  for (final k in expectedKeys) {
+    if (!decoded.containsKey(k)) {
+      return fail(
+        'code_review.missing_key',
+        'CI evidence is missing required key "$k".',
+        'Include "$k" in the CI evidence payload.',
+      );
+    }
+  }
+
+  final passPos = decoded['pass'];
+  final candidate = decoded['candidate'];
+  final url = decoded['url'];
+  final runId = decoded['runId'];
+  final attempt = decoded['attempt'];
+  final tested = decoded['tested'];
+  final conclusion = decoded['conclusion'];
+
+  if (passPos != latestPass) {
+    return fail(
+      'code_review.stale_pass',
+      'CI evidence pass position "$passPos" does not match latest pass $latestPass.',
+      'Reference the latest passing review event ($latestPass).',
+    );
+  }
+  if (candidate != latestCandidate) {
+    return fail(
+      'code_review.candidate_mismatch',
+      'CI evidence candidate "$candidate" does not match reviewed candidate "$latestCandidate".',
+      'Prove CI against the reviewed candidate "$latestCandidate".',
+    );
+  }
+  if (conclusion != 'success') {
+    return fail(
+      'code_review.ci_not_success',
+      'CI evidence conclusion "$conclusion" must be "success".',
+      'Wait for CI to succeed before finishing.',
+    );
+  }
+  if (url is! String || !_isValidCiUrl(url)) {
+    return fail(
+      'code_review.invalid_url',
+      'CI evidence URL "$url" must be an https URL with host, non-root path, and no credentials.',
+      'Provide a valid https CI run URL.',
+    );
+  }
+  if (runId is! String || runId.trim().isEmpty) {
+    return fail(
+      'code_review.invalid_run_id',
+      'CI evidence "runId" must be a nonblank string.',
+      'Provide the CI run identifier.',
+    );
+  }
+  if (attempt is! int || attempt < 1) {
+    return fail(
+      'code_review.invalid_attempt',
+      'CI evidence "attempt" must be a positive integer.',
+      'Provide a positive integer attempt number.',
+    );
+  }
+  if (tested is! String || !_commitShaPattern.hasMatch(tested)) {
+    return fail(
+      'code_review.invalid_tested',
+      'CI evidence "tested" must be a full Git commit SHA.',
+      'Provide the exact tested commit SHA.',
+    );
+  }
+
+  int? prNumber;
+  String? prHead;
+  if (checkout == 'pr-merge') {
+    final rawPr = decoded['pr'];
+    final rawHead = decoded['head'];
+    if (rawPr is! int || rawPr < 1) {
+      return fail(
+        'code_review.invalid_pr',
+        'PR merge evidence requires a positive integer "pr".',
+        'Provide the pull request number.',
+      );
+    }
+    if (rawHead is! String || !_commitShaPattern.hasMatch(rawHead)) {
+      return fail(
+        'code_review.invalid_head',
+        'PR merge evidence requires a full Git commit SHA "head".',
+        'Provide the PR head commit SHA.',
+      );
+    }
+    prNumber = rawPr;
+    prHead = rawHead;
+  }
+
+  // Verify Git ancestry, PR merge parents, and tree equivalence outside lock.
+  try {
+    final headBefore = await comparison.head();
+    if (!await comparison.isAncestor(latestCandidate, headBefore) ||
+        !await _sameReviewedTree(comparison, latestCandidate, headBefore)) {
+      return fail(
+        'code_review.checkout_mismatch',
+        'Repository HEAD "$headBefore" does not match the reviewed tree of "$latestCandidate".',
+        'Check out a commit descending from "$latestCandidate" with the same reviewed tree.',
+      );
+    }
+
+    if (checkout == 'direct') {
+      if (!await comparison.isAncestor(latestCandidate, tested) ||
+          !await _sameReviewedTree(comparison, latestCandidate, tested)) {
+        return fail(
+          'code_review.tested_mismatch',
+          'Tested commit "$tested" does not descend from "$latestCandidate" with the same reviewed tree.',
+          'Run CI on "$latestCandidate" or a descendant with an identical reviewed tree.',
+        );
+      }
+    } else {
+      if (tested == prHead || tested == latestCandidate) {
+        return fail(
+          'code_review.merge_not_distinct',
+          'PR merge tested commit "$tested" must be distinct from head "$prHead" and candidate "$latestCandidate".',
+          'Record the actual merge commit SHA tested by CI.',
+        );
+      }
+      if (!await comparison.isAncestor(latestCandidate, prHead!) ||
+          !await _sameReviewedTree(comparison, latestCandidate, prHead)) {
+        return fail(
+          'code_review.head_mismatch',
+          'PR head "$prHead" does not descend from "$latestCandidate" with the same reviewed tree.',
+          'Ensure the PR head matches the reviewed tree.',
+        );
+      }
+      final mergeParents = await comparison.parents(tested);
+      if (mergeParents.length < 2 || mergeParents[1] != prHead) {
+        return fail(
+          'code_review.merge_parent_mismatch',
+          'PR merge commit "$tested" must be a merge commit whose second parent is "$prHead".',
+          'Record the actual PR merge commit with second parent "$prHead".',
+        );
+      }
+      if (!await _sameReviewedTree(comparison, latestCandidate, tested)) {
+        return fail(
+          'code_review.merge_tree_mismatch',
+          'PR merge commit "$tested" tree differs from the reviewed candidate "$latestCandidate".',
+          'Rebase or re-review if the target branch altered the merged tree.',
+        );
+      }
+    }
+
+    final headAfter = await comparison.head();
+    if (headAfter != headBefore) {
+      return fail(
+        'code_review.head_moved',
+        'Repository HEAD moved from "$headBefore" to "$headAfter" during finish verification.',
+        'Keep HEAD stable and retry finish.',
+      );
+    }
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.git_error',
+      error.message,
+      'Ensure all referenced commits exist in the local Git repository.',
+    );
+  }
+
+  final report = <String, Object?>{
+    'pass': latestPass,
+    'candidate': latestCandidate,
+    'url': url,
+    'runId': runId,
+    'attempt': attempt,
+    'checkout': checkout,
+    'tested': tested,
+    'conclusion': conclusion,
+    if (prNumber != null) 'pr': prNumber,
+    if (prHead != null) 'head': prHead,
+  };
+  return (
+    eventFields: <String, Object?>{'report': report},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{'ci': report},
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Offline replay invariant for closing a code-reviewed story (0 Git calls).
+Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
+  final report = ctx.event['report'];
+  if (report is! Map<String, Object?>) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.missing_report',
+      reason: 'finish event is missing its CI evidence report.',
+      repair: 'Restore the protected CI evidence report.',
+    );
+  }
+  final st = _stateFor(ctx.state);
+  final checkout = report['checkout'];
+  final passPos = report['pass'];
+  final candidate = report['candidate'];
+  final url = report['url'];
+  final runId = report['runId'];
+  final attempt = report['attempt'];
+  final tested = report['tested'];
+  final conclusion = report['conclusion'];
+  if ((checkout != 'direct' && checkout != 'pr-merge') ||
+      passPos != st.latestPassPosition ||
+      candidate != st.latestPassCandidate ||
+      conclusion != 'success' ||
+      url is! String ||
+      !_isValidCiUrl(url) ||
+      runId is! String ||
+      runId.trim().isEmpty ||
+      attempt is! int ||
+      attempt < 1 ||
+      tested is! String ||
+      !_commitShaPattern.hasMatch(tested)) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.invalid_report',
+      reason: 'finish CI evidence report is incomplete or inconsistent with latest pass.',
+      repair: 'Restore a valid CI evidence report.',
+    );
+  }
+  if (checkout == 'pr-merge') {
+    final pr = report['pr'];
+    final head = report['head'];
+    if (pr is! int ||
+        pr < 1 ||
+        head is! String ||
+        !_commitShaPattern.hasMatch(head)) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report',
+        rule: 'code_review.invalid_report',
+        reason: 'PR merge CI evidence report is missing valid pr or head.',
+        repair: 'Restore valid PR merge CI evidence.',
+      );
+    }
   }
   return null;
 }

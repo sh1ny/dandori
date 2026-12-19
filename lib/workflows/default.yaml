@@ -814,10 +814,11 @@ transitions:
   - id: story-v2-finish
     command: finish
     actor: assignee
-    requiredFields: [reason]
+    requiredFields: [reason, report]
     guards:
       - {id: no-blocked-ancestor, name: noBlockedAncestor}
       - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-finish, name: codeReviewFinish}
     edges:
       - {id: to-done, from: story-v2-reviewed, to: story-v2-done}
   - id: story-v2-drop
