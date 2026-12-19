@@ -35,29 +35,28 @@ void main() {
     final innerTemp = await Directory.fromUri(projectDir.uri.resolve('tmp/'))
         .create();
 
+    final resolvedOuter = await outer.resolveSymbolicLinks();
     final resolved = defaultPluginWorkingDirectory(
       projectRoot: projectDir.path,
       tempDir: innerTemp,
     );
     expect(isPathWithinDirectory(resolved, projectDir.path), isFalse);
-    expect(
-      await FileSystemEntity.identical(
-        resolved,
-        await outer.resolveSymbolicLinks(),
-      ),
-      isTrue,
-    );
+    expect(await FileSystemEntity.identical(resolved, resolvedOuter), isTrue);
 
     final host = _RecordingHost();
-    await loadWorkflow(
-      project: source(editorial),
-      plugins: grants,
+    final handlers = await resolveAndDescribePlugins(
+      requiredProviders: const ['editorial'],
+      grants: grants,
       host: host,
       projectRoot: projectDir.path,
+      tempDir: innerTemp,
     );
-    expect(host.workingDirectories, isNotEmpty);
+    final check = handlers.singleWhere((h) => h.name == 'editorial.dirty');
+    await check.invoke({'marker': 'FIXME'}, const {});
+    expect(host.workingDirectories, hasLength(2));
     for (final cwd in host.workingDirectories) {
       expect(isPathWithinDirectory(cwd, projectDir.path), isFalse);
+      expect(await FileSystemEntity.identical(cwd, resolvedOuter), isTrue);
     }
   });
 

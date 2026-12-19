@@ -164,9 +164,7 @@ String sanitizePluginMessage(String input) {
 /// Native OS [PluginHost] backed by `Process.start` with `runInShell: false`
 /// and `includeParentEnvironment: false`.
 class NativePluginHost implements PluginHost {
-  const NativePluginHost({this.projectRoot});
-
-  final String? projectRoot;
+  const NativePluginHost();
 
   @override
   Future<PluginProcess> start(
@@ -174,13 +172,10 @@ class NativePluginHost implements PluginHost {
     required String workingDirectory,
     required Map<String, String> environment,
   }) async {
-    final effectiveCwd = projectRoot == null
-        ? workingDirectory
-        : defaultPluginWorkingDirectory(projectRoot: projectRoot);
     final process = await Process.start(
       executable,
       const [],
-      workingDirectory: effectiveCwd,
+      workingDirectory: workingDirectory,
       environment: environment,
       includeParentEnvironment: false,
       runInShell: false,
@@ -239,6 +234,7 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
   required PluginHost host,
   Duration timeout = defaultPluginTimeout,
   String? projectRoot,
+  Directory? tempDir,
 }) async {
   if (requiredProviders.isEmpty) return const [];
 
@@ -280,6 +276,7 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
         request: const {'method': 'describe'},
         timeout: timeout,
         projectRoot: projectRoot,
+        tempDir: tempDir,
       );
     } on PluginCallException catch (error) {
       throw FormatException(
@@ -295,6 +292,7 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
         host: host,
         timeout: timeout,
         projectRoot: projectRoot,
+        tempDir: tempDir,
       ),
     );
   }
@@ -309,6 +307,7 @@ List<HandlerSpec> _parseProviderDescription({
   required PluginHost host,
   required Duration timeout,
   String? projectRoot,
+  Directory? tempDir,
 }) {
   const allowedKeys = {'id', 'checks', 'actions'};
   for (final key in described.keys) {
@@ -389,6 +388,7 @@ List<HandlerSpec> _parseProviderDescription({
             },
             timeout: timeout,
             projectRoot: projectRoot,
+            tempDir: tempDir,
           ),
         ),
       );
@@ -469,6 +469,7 @@ List<HandlerSpec> _parseProviderDescription({
             },
             timeout: timeout,
             projectRoot: projectRoot,
+            tempDir: tempDir,
           ),
         ),
       );
@@ -489,6 +490,7 @@ Future<Fields> callPlugin({
   required Fields request,
   Duration timeout = defaultPluginTimeout,
   String? projectRoot,
+  Directory? tempDir,
 }) async {
   // Enforce request size limit BEFORE launching any executable.
   final Uint8List requestBytes;
@@ -591,6 +593,7 @@ Future<Fields> callPlugin({
         executable,
         workingDirectory: defaultPluginWorkingDirectory(
           projectRoot: projectRoot,
+          tempDir: tempDir,
         ),
         environment: buildPluginEnvironment(),
       );

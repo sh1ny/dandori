@@ -123,7 +123,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
-        host: host ?? NativePluginHost(projectRoot: projectRoot),
+        host: host ?? const NativePluginHost(),
         projectRoot: projectRoot,
       ),
     );
