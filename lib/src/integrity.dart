@@ -672,6 +672,7 @@ ReplayResult replayRecordHistory(
         latestPassPosition: latestPassPosition,
         latestPassLocks: latestPassLocks,
         position: pos,
+        expectedOwner: planOwner,
       );
       if (approvalDiag != null) {
         diagnostics.add(approvalDiag);

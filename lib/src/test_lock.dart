@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
+import 'code_review.dart' show diffTextLines;
 import 'configuration.dart';
 import 'discovery.dart';
 import 'graph.dart';
@@ -59,6 +60,48 @@ class TestLockReplayState {
   int? manifestPosition;
   Fields? manifest;
   String? manifestDigest;
+  final List<({int position, Fields grant, String reason})> grants = [];
+  final Map<String, ({int position, Fields grant})> latestGrantByPath = {};
+
+  /// Returns the effective expectation for a manifest file entry, reflecting
+  /// the latest owner-approved replacement grant if one exists.
+  ({
+    String path,
+    String mode,
+    String blob,
+    String sha256,
+    int? pendingLine,
+    String? strippedSha256,
+    int? grantPosition,
+    String? grantDigest,
+  })
+  effectiveExpectationFor(Fields manifestEntry) {
+    final path = manifestEntry['path'] as String;
+    final latest = latestGrantByPath[path];
+    if (latest != null) {
+      final g = latest.grant;
+      return (
+        path: path,
+        mode: g['mode'] as String,
+        blob: g['newBlob'] as String,
+        sha256: g['newDigest'] as String,
+        pendingLine: g['pendingLine'] as int?,
+        strippedSha256: g['strippedSha256'] as String?,
+        grantPosition: latest.position,
+        grantDigest: g['grantDigest'] as String,
+      );
+    }
+    return (
+      path: path,
+      mode: manifestEntry['mode'] as String,
+      blob: manifestEntry['blob'] as String,
+      sha256: manifestEntry['sha256'] as String,
+      pendingLine: manifestEntry['pendingLine'] as int?,
+      strippedSha256: manifestEntry['strippedSha256'] as String?,
+      grantPosition: null,
+      grantDigest: null,
+    );
+  }
 }
 
 TestLockReplayState _stateFor(Map<String, Object?> state) =>
@@ -977,23 +1020,22 @@ const Set<String> _proofKeys = {
   'manifestDigest',
   'commit',
   'requirePendingRemoved',
+  'activeGrants',
   'files',
   'proofDigest',
 };
 
 const Set<String> _proofFileKeys = {'path', 'mode', 'blob', 'sha256', 'match'};
 
-/// Verifies every locked file in [manifest] against [commit] through
-/// [comparison], checking exact path, regular mode, and raw blob SHA-256
-/// digest (allowing the exact computed pending-line deletion, and requiring
-/// removal when [requirePendingRemoved] is true).
+/// Verifies every locked file in [lockState]'s manifest against [commit]
+/// through [comparison], checking exact path, regular mode, and raw blob
+/// SHA-256 digest against the latest effective expectation (original manifest
+/// or latest owner-approved replacement grant).
 Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
   required String id,
   required ComparisonSource comparison,
   required String commit,
-  required int manifestPosition,
-  required String manifestDigest,
-  required Fields manifest,
+  required TestLockReplayState lockState,
   required bool requirePendingRemoved,
   Map<String, ({List<int> bytes, String sha256})>? blobCache,
 }) async {
@@ -1026,15 +1068,24 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
   }
 
   final cache = blobCache ?? <String, ({List<int> bytes, String sha256})>{};
-  final rawFiles = (manifest['files'] as List).cast<Fields>();
+  final rawFiles = (lockState.manifest!['files'] as List).cast<Fields>();
   final proofFiles = <Fields>[];
+  final activeGrants = <Fields>[];
 
   for (final entry in rawFiles) {
-    final path = entry['path'] as String;
-    final expectedMode = entry['mode'] as String;
-    final expectedSha256 = entry['sha256'] as String;
-    final pendingLine = entry['pendingLine'] as int?;
-    final strippedSha256 = entry['strippedSha256'] as String?;
+    final exp = lockState.effectiveExpectationFor(entry);
+    final path = exp.path;
+    final expectedMode = exp.mode;
+    final expectedSha256 = exp.sha256;
+    final pendingLine = exp.pendingLine;
+    final strippedSha256 = exp.strippedSha256;
+    if (exp.grantPosition != null) {
+      activeGrants.add({
+        'path': path,
+        'position': exp.grantPosition,
+        'grantDigest': exp.grantDigest,
+      });
+    }
 
     final treeEntry = tree[path];
     if (treeEntry == null) {
@@ -1109,10 +1160,11 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
   }
 
   final proofBody = <String, Object?>{
-    'manifestPosition': manifestPosition,
-    'manifestDigest': manifestDigest,
+    'manifestPosition': lockState.manifestPosition,
+    'manifestDigest': lockState.manifestDigest,
     'commit': commit,
     'requirePendingRemoved': requirePendingRemoved,
+    if (activeGrants.isNotEmpty) 'activeGrants': activeGrants,
     'files': proofFiles,
   };
   final proofDigest = computeManifestDigest(proofBody);
@@ -1184,8 +1236,16 @@ Diagnostic? replayTestLockProof({
     return bad('Test-lock proof file count does not match sealed manifest.');
   }
 
+  final expectedActiveGrants = <Fields>[];
   for (var i = 0; i < manifestFiles.length; i++) {
-    final mf = manifestFiles[i];
+    final exp = state.effectiveExpectationFor(manifestFiles[i]);
+    if (exp.grantPosition != null) {
+      expectedActiveGrants.add({
+        'path': exp.path,
+        'position': exp.grantPosition,
+        'grantDigest': exp.grantDigest,
+      });
+    }
     final pf = rawProofFiles[i];
     if (pf is! Map<String, Object?>) {
       return bad('Test-lock proof files[$i] must be an object.');
@@ -1195,10 +1255,10 @@ Diagnostic? replayTestLockProof({
         return bad('Test-lock proof files[$i] contains unknown key "$key".');
       }
     }
-    final expectedPath = mf['path'] as String;
-    final expectedMode = mf['mode'] as String;
-    final expectedSha = mf['sha256'] as String;
-    final strippedSha = mf['strippedSha256'] as String?;
+    final expectedPath = exp.path;
+    final expectedMode = exp.mode;
+    final expectedSha = exp.sha256;
+    final strippedSha = exp.strippedSha256;
 
     if (pf['path'] != expectedPath) {
       return bad(
@@ -1244,6 +1304,21 @@ Diagnostic? replayTestLockProof({
     }
   }
 
+  final rawActiveGrants = rawProof['activeGrants'];
+  if (expectedActiveGrants.isEmpty) {
+    if (rawActiveGrants != null) {
+      return bad('Test-lock proof has unexpected activeGrants.');
+    }
+  } else {
+    if (rawActiveGrants is! List ||
+        jsonEncode(_canonicalize(rawActiveGrants)) !=
+            jsonEncode(_canonicalize(expectedActiveGrants))) {
+      return bad(
+        'Test-lock proof activeGrants do not match current grant chain.',
+      );
+    }
+  }
+
   final recordedDigest = rawProof['proofDigest'];
   if (recordedDigest is! String ||
       !_sha256HexPattern.hasMatch(recordedDigest)) {
@@ -1256,4 +1331,697 @@ Diagnostic? replayTestLockProof({
     return bad('Test-lock proof digest mismatch.');
   }
   return null;
+}
+
+const Set<String> _grantInputKeys = {
+  'path',
+  'oldDigest',
+  'commit',
+  'sourceCommit',
+};
+const Set<String> _grantReportKeys = {
+  'manifestPosition',
+  'manifestDigest',
+  'previousGrant',
+  'path',
+  'mode',
+  'oldBlob',
+  'oldDigest',
+  'commit',
+  'newBlob',
+  'newBytes',
+  'newDigest',
+  'pendingLine',
+  'strippedBytes',
+  'strippedSha256',
+  'grantDigest',
+};
+
+/// Snapshot check for `approve-test`: requires a sealed test-lock manifest.
+Diagnostic? checkTestLockGrantSnapshot(SnapshotCheckContext ctx) {
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  if (kindSpec.testLock == null) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'test_lock.unsupported',
+      reason:
+          'Format "${kindSpec.formatId ?? kindSpec.name}" does not declare a testLock policy.',
+      repair: 'Use a format with a testLock policy.',
+    );
+  }
+  final state = testLockStateOf(ctx.graph, ctx.id);
+  if (state?.manifest == null) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'test_lock.required',
+      reason:
+          '"${kindSpec.name}" "${ctx.id}" must lock tests before approving a test replacement.',
+      repair: 'Run the test-lock transition first.',
+    );
+  }
+  return null;
+}
+
+List<String> _splitLinesForDiff(String text) {
+  if (text.isEmpty) return const [];
+  final trimmed = text.endsWith('\n')
+      ? text.substring(0, text.length - 1)
+      : text;
+  return trimmed.split('\n');
+}
+
+/// Async approval-prepare hook for `approve-test`: validates `{path, oldDigest,
+/// commit}` outside the store lock, reads original and replacement blobs from
+/// Git, checks UTF-8 text, mode, limits, and marker rules, builds the exact
+/// owner diff prompt and typed approval subject, and seals the grant report.
+Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
+  TransitionAsyncPrepareContext ctx,
+) async {
+  ApprovalPrepareResult fail(
+    String rule,
+    String reason, {
+    String? field,
+    String? repair,
+  }) => (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    approvalSubject: null,
+    promptSection: null,
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: field,
+        rule: rule,
+        reason: reason,
+        repair:
+            repair ??
+            'Fix the replacement grant input and re-run "${ctx.transition.action}".',
+      ),
+    ],
+  );
+
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  final policy = kindSpec.testLock;
+  final lockState = testLockStateOf(ctx.graph, ctx.id);
+  if (policy == null ||
+      lockState?.manifest == null ||
+      lockState?.manifestPosition == null ||
+      lockState?.manifestDigest == null) {
+    return fail(
+      'test_lock.required',
+      '"${kindSpec.name}" "${ctx.id}" has no sealed test-lock manifest.',
+    );
+  }
+
+  final rawText = ctx.rawInput;
+  if (rawText == null) {
+    return fail(
+      'test_lock.grant_input_missing',
+      'Transition "${ctx.transition.action}" requires JSON input via --text-file.',
+      field: 'report',
+    );
+  }
+
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(rawText);
+  } on FormatException catch (e) {
+    return fail(
+      'test_lock.grant_input_json',
+      'Replacement grant JSON is invalid: ${e.message}',
+      field: 'report',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    return fail(
+      'test_lock.grant_input_shape',
+      'Replacement grant JSON must be an object.',
+      field: 'report',
+    );
+  }
+  for (final key in decoded.keys) {
+    if (!_grantInputKeys.contains(key)) {
+      return fail(
+        'test_lock.grant_unknown_field',
+        'Unknown field "$key" in replacement grant input.',
+        field: key,
+      );
+    }
+  }
+
+  final path = decoded['path'];
+  if (path is! String || path.trim().isEmpty) {
+    return fail(
+      'test_lock.grant_path_invalid',
+      'Field "path" must be a nonblank locked file path.',
+      field: 'path',
+    );
+  }
+  final manifestFiles = (lockState!.manifest!['files'] as List).cast<Fields>();
+  Fields? manifestEntry;
+  for (final f in manifestFiles) {
+    if (f['path'] == path) {
+      manifestEntry = f;
+      break;
+    }
+  }
+  if (manifestEntry == null) {
+    return fail(
+      'test_lock.grant_unlisted_path',
+      'Path "$path" is not listed in the locked test manifest for "${ctx.id}".',
+      field: 'path',
+    );
+  }
+
+  final oldDigest = decoded['oldDigest'];
+  if (oldDigest is! String || !_sha256HexPattern.hasMatch(oldDigest)) {
+    return fail(
+      'test_lock.grant_old_digest',
+      'Field "oldDigest" must be a 64-character lowercase SHA-256 hex digest.',
+      field: 'oldDigest',
+    );
+  }
+  final currentExp = lockState.effectiveExpectationFor(manifestEntry);
+  if (oldDigest != currentExp.sha256) {
+    return fail(
+      'test_lock.grant_stale_old_digest',
+      'Field "oldDigest" ("$oldDigest") does not match current expected digest "${currentExp.sha256}" for "$path".',
+      field: 'oldDigest',
+    );
+  }
+
+  final commit = decoded['commit'];
+  if (commit is! String || !_commitShaPattern.hasMatch(commit)) {
+    return fail(
+      'test_lock.grant_commit_invalid',
+      'Field "commit" must be a full lowercase hexadecimal commit SHA.',
+      field: 'commit',
+    );
+  }
+  final sourceCommit = decoded['sourceCommit'];
+  if (sourceCommit != null &&
+      (sourceCommit is! String || !_commitShaPattern.hasMatch(sourceCommit))) {
+    return fail(
+      'test_lock.grant_source_commit_invalid',
+      'Field "sourceCommit" must be a full lowercase hexadecimal commit SHA.',
+      field: 'sourceCommit',
+    );
+  }
+
+  final comparison = ctx.comparison;
+  if (comparison == null) {
+    return fail(
+      'test_lock.comparison_unavailable',
+      'Git comparison source is unavailable for "${ctx.transition.action}".',
+    );
+  }
+
+  // Read replacement blob from the named commit.
+  final Map<String, TreeEntry> tree;
+  try {
+    tree = await comparison.tree(commit);
+  } catch (e) {
+    return fail(
+      'test_lock.grant_commit_unreadable',
+      'Unable to read Git commit "$commit": $e',
+      field: 'commit',
+    );
+  }
+  final treeEntry = tree[path];
+  if (treeEntry == null) {
+    return fail(
+      'test_lock.grant_missing_file',
+      'Replacement path "$path" does not exist in commit "$commit".',
+      field: 'path',
+    );
+  }
+  if (treeEntry.mode != currentExp.mode) {
+    return fail(
+      'test_lock.grant_mode_mismatch',
+      'Replacement "$path" in commit "$commit" has mode "${treeEntry.mode}", expected "${currentExp.mode}".',
+      field: 'path',
+    );
+  }
+
+  final List<int> newBytes;
+  try {
+    newBytes = await comparison.blob(treeEntry.object);
+  } catch (e) {
+    return fail(
+      'test_lock.grant_blob_unreadable',
+      'Unable to read replacement blob "${treeEntry.object}" for "$path": $e',
+      field: 'commit',
+    );
+  }
+  if (newBytes.length > policy.maxFileBytes) {
+    return fail(
+      'test_lock.file_too_large',
+      'Replacement "$path" is ${newBytes.length} bytes, exceeding ${_formatByteLimit(policy.maxFileBytes)}.',
+      field: 'path',
+    );
+  }
+
+  final String newText;
+  try {
+    newText = utf8.decode(newBytes, allowMalformed: false);
+  } on FormatException {
+    return fail(
+      'test_lock.grant_non_text',
+      'Replacement "$path" in commit "$commit" must be valid UTF-8 text.',
+      field: 'path',
+    );
+  }
+
+  final newDigest = _sha256Bytes(newBytes);
+  if (newDigest == oldDigest) {
+    return fail(
+      'test_lock.grant_unchanged',
+      'Replacement "$path" in commit "$commit" is identical to the current expected digest "$oldDigest".',
+      field: 'commit',
+    );
+  }
+
+  // Check pending marker rules on the replacement:
+  // If the original locked file declared pendingLine, the replacement may
+  // either omit the marker or retain a single standalone marker at the same
+  // line (computing its new stripped deletion digest). Otherwise, no marker is
+  // allowed.
+  final origPendingLine = manifestEntry['pendingLine'] as int?;
+  int? newPendingLine;
+  int? newStrippedBytes;
+  String? newStrippedSha256;
+  final noMarkerCheck = analyzePendingMarker(
+    path: path,
+    bytes: newBytes,
+    marker: policy.marker,
+    pendingLine: null,
+  );
+  if (noMarkerCheck.error != null) {
+    if (origPendingLine == null) {
+      return fail(
+        'test_lock.grant_marker_forbidden',
+        'Replacement "$path" may not introduce pending marker "${policy.marker}".',
+        field: 'path',
+      );
+    }
+    final retainedCheck = analyzePendingMarker(
+      path: path,
+      bytes: newBytes,
+      marker: policy.marker,
+      pendingLine: origPendingLine,
+    );
+    if (retainedCheck.error != null) {
+      return fail(
+        'test_lock.grant_marker_invalid',
+        retainedCheck.error!,
+        field: 'path',
+      );
+    }
+    newPendingLine = origPendingLine;
+    newStrippedBytes = retainedCheck.strippedBytes;
+    newStrippedSha256 = retainedCheck.strippedSha256;
+  }
+
+  // Read original bytes by stored blob ID (or supplied sourceCommit verified
+  // against oldDigest) so the owner sees the exact before/after diff.
+  List<int>? oldBytes;
+  try {
+    oldBytes = await comparison.blob(currentExp.blob);
+  } catch (_) {
+    if (sourceCommit is String) {
+      try {
+        final srcTree = await comparison.tree(sourceCommit);
+        final srcEntry = srcTree[path];
+        if (srcEntry != null) {
+          oldBytes = await comparison.blob(srcEntry.object);
+        }
+      } catch (_) {}
+    }
+  }
+  if (oldBytes == null || _sha256Bytes(oldBytes) != oldDigest) {
+    return fail(
+      'test_lock.grant_original_unavailable',
+      'Unable to load original blob "${currentExp.blob}" matching digest "$oldDigest" for "$path".',
+      repair:
+          'Restore Git object "${currentExp.blob}" or supply "sourceCommit" containing the original blob.',
+    );
+  }
+
+  final String oldText;
+  try {
+    oldText = utf8.decode(oldBytes, allowMalformed: false);
+  } on FormatException {
+    return fail(
+      'test_lock.grant_original_non_text',
+      'Original "$path" is not valid UTF-8 text and cannot be diffed for approval.',
+    );
+  }
+
+  final diffLines = diffTextLines(
+    _splitLinesForDiff(oldText),
+    _splitLinesForDiff(newText),
+  );
+  final reasonOption = _reasonOptionValue(
+    ctx.graph.workflow,
+    ctx.transition,
+    ctx.cliOptions,
+  );
+  final reasonText = reasonOption ?? '';
+
+  final promptBuf = StringBuffer()
+    ..writeln('Test replacement for $path')
+    ..writeln('Reason: $reasonText')
+    ..writeln('Commit: $commit')
+    ..writeln('Old digest: $oldDigest')
+    ..writeln('New digest: $newDigest');
+  if (newStrippedSha256 != null) {
+    promptBuf.writeln(
+      'Pending marker retained at line $newPendingLine (removal digest: $newStrippedSha256)',
+    );
+  }
+  if (diffLines == null) {
+    promptBuf.writeln('Diff: (opaque; edit distance exceeds limit)');
+  } else {
+    promptBuf.writeln('Diff:');
+    for (final d in diffLines) {
+      final prefix = d.side == 'old' ? '-' : '+';
+      promptBuf.writeln('  $prefix${d.line}: ${d.text}');
+    }
+  }
+
+  final stored = ctx.graph.byId[ctx.id]!;
+  final effectiveOwner = ctx.graph.effectiveOwnerOf(ctx.id);
+  final previousGrantPos = currentExp.grantPosition;
+
+  final subject = <String, Object?>{
+    'workflow': ctx.graph.workflow.id ?? 'default',
+    'transition': ctx.transition.id ?? ctx.transition.action,
+    'purpose': ctx.transition.approvalPurpose ?? 'test-replacement',
+    'id': ctx.id,
+    'owner': effectiveOwner,
+    'revision': stored.revision,
+    'manifestPosition': lockState.manifestPosition,
+    'manifestDigest': lockState.manifestDigest,
+    if (previousGrantPos != null) 'previousGrant': previousGrantPos,
+    'path': path,
+    'mode': currentExp.mode,
+    'oldDigest': oldDigest,
+    'commit': commit,
+    'newBlob': treeEntry.object,
+    'newDigest': newDigest,
+    'reason': reasonText,
+  };
+
+  final grantBody = <String, Object?>{
+    'manifestPosition': lockState.manifestPosition,
+    'manifestDigest': lockState.manifestDigest,
+    if (previousGrantPos != null) 'previousGrant': previousGrantPos,
+    'path': path,
+    'mode': currentExp.mode,
+    'oldBlob': currentExp.blob,
+    'oldDigest': oldDigest,
+    'commit': commit,
+    'newBlob': treeEntry.object,
+    'newBytes': newBytes.length,
+    'newDigest': newDigest,
+    if (newPendingLine != null) 'pendingLine': newPendingLine,
+    if (newStrippedBytes != null) 'strippedBytes': newStrippedBytes,
+    if (newStrippedSha256 != null) 'strippedSha256': newStrippedSha256,
+  };
+  final grantDigest = computeManifestDigest(grantBody);
+  final sealedGrant = <String, Object?>{
+    ...grantBody,
+    'grantDigest': grantDigest,
+  };
+
+  final reportField = _structuredReportFieldName(
+    ctx.graph.workflow,
+    ctx.transition,
+  );
+  if (reportField == null) {
+    return fail(
+      'test_lock.missing_report_field',
+      'Transition "${ctx.transition.action}" must declare a structuredJson evidence field.',
+    );
+  }
+
+  return (
+    eventFields: <String, Object?>{reportField: sealedGrant},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{'grantDigest': grantDigest},
+    approvalSubject: subject,
+    promptSection: promptBuf.toString(),
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+String? _reasonOptionValue(
+  Workflow workflow,
+  TransitionSpec transition,
+  Map<String, String> cliOptions,
+) {
+  for (final fieldName in transition.requiredFields) {
+    final spec = workflow.evidenceFields[fieldName];
+    if (spec != null &&
+        spec.kind == EvidenceKind.nonblankText &&
+        spec.cliOption != null) {
+      final v = cliOptions[spec.cliOption!];
+      if (v != null) return v;
+    }
+  }
+  return cliOptions['reason'];
+}
+
+/// Offline replay check for `approve-test`: verifies the grant chain, manifest
+/// binding, marker fields, sealed `grantDigest`, and exact approval subject
+/// without Git or an approval provider.
+Diagnostic? replayTestLockGrant(ReplayCheckContext ctx) {
+  Diagnostic bad(String reason) => Diagnostic(
+    location: ctx.id,
+    field: ctx.fieldLabel,
+    rule: 'test_lock.grant_replay',
+    reason: reason,
+    repair: 'Restore the unmodified test-replacement grant event.',
+  );
+
+  if (ctx.kindSpec.testLock == null) {
+    return bad(
+      'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
+    );
+  }
+  final state = _stateFor(ctx.state);
+  final manifest = state.manifest;
+  if (manifest == null ||
+      state.manifestPosition == null ||
+      state.manifestDigest == null) {
+    return bad(
+      '"${ctx.action}" requires a sealed test-lock manifest before event ${ctx.position}.',
+    );
+  }
+
+  final reportField = _structuredReportFieldName(ctx.workflow, ctx.transition);
+  if (reportField == null) {
+    return bad(
+      'Transition "${ctx.action}" does not declare a structuredJson report field.',
+    );
+  }
+  final raw = ctx.event[reportField];
+  if (raw is! Map<String, Object?>) {
+    return bad('Test-replacement event is missing structured "$reportField".');
+  }
+  for (final key in raw.keys) {
+    if (!_grantReportKeys.contains(key)) {
+      return bad('Grant report contains unknown key "$key".');
+    }
+  }
+
+  if (raw['manifestPosition'] != state.manifestPosition ||
+      raw['manifestDigest'] != state.manifestDigest) {
+    return bad('Grant report does not match sealed manifest identity.');
+  }
+
+  final path = raw['path'];
+  if (path is! String) return bad('Grant report is missing "path".');
+  final manifestFiles = (manifest['files'] as List).cast<Fields>();
+  Fields? manifestEntry;
+  for (final f in manifestFiles) {
+    if (f['path'] == path) {
+      manifestEntry = f;
+      break;
+    }
+  }
+  if (manifestEntry == null) {
+    return bad('Grant path "$path" is not listed in sealed manifest.');
+  }
+
+  final currentExp = state.effectiveExpectationFor(manifestEntry);
+  if (raw['previousGrant'] != currentExp.grantPosition) {
+    return bad(
+      'Grant for "$path" has previousGrant ${raw['previousGrant']}, expected ${currentExp.grantPosition}.',
+    );
+  }
+  if (raw['mode'] != currentExp.mode) {
+    return bad('Grant for "$path" has mismatched mode.');
+  }
+  if (raw['oldBlob'] != currentExp.blob ||
+      raw['oldDigest'] != currentExp.sha256) {
+    return bad(
+      'Grant for "$path" oldDigest does not chain from current expected digest "${currentExp.sha256}".',
+    );
+  }
+  final commit = raw['commit'];
+  final newBlob = raw['newBlob'];
+  final newBytes = raw['newBytes'];
+  final newDigest = raw['newDigest'];
+  if (commit is! String || !_commitShaPattern.hasMatch(commit)) {
+    return bad('Grant for "$path" has invalid commit.');
+  }
+  if (newBlob is! String || !_blobIdPattern.hasMatch(newBlob)) {
+    return bad('Grant for "$path" has invalid newBlob.');
+  }
+  final maxFileBytes = (manifest['policy'] as Fields)['maxFileBytes'] as int;
+  if (newBytes is! int || newBytes < 0 || newBytes > maxFileBytes) {
+    return bad('Grant for "$path" has invalid newBytes.');
+  }
+  if (newDigest is! String ||
+      !_sha256HexPattern.hasMatch(newDigest) ||
+      newDigest == currentExp.sha256) {
+    return bad('Grant for "$path" has invalid or unchanged newDigest.');
+  }
+
+  final origPendingLine = manifestEntry['pendingLine'] as int?;
+  if (raw.containsKey('pendingLine')) {
+    final pLine = raw['pendingLine'];
+    final sBytes = raw['strippedBytes'];
+    final sSha = raw['strippedSha256'];
+    if (origPendingLine == null || pLine != origPendingLine) {
+      return bad(
+        'Grant for "$path" may only retain the original pendingLine ($origPendingLine).',
+      );
+    }
+    if (sBytes is! int || sBytes < 0 || sBytes >= newBytes) {
+      return bad('Grant for "$path" has invalid strippedBytes.');
+    }
+    if (sSha is! String ||
+        !_sha256HexPattern.hasMatch(sSha) ||
+        sSha == newDigest) {
+      return bad('Grant for "$path" has invalid strippedSha256.');
+    }
+  } else if (raw.containsKey('strippedBytes') ||
+      raw.containsKey('strippedSha256')) {
+    return bad('Grant for "$path" has stripped fields without pendingLine.');
+  }
+
+  final recordedDigest = raw['grantDigest'];
+  if (recordedDigest is! String ||
+      !_sha256HexPattern.hasMatch(recordedDigest)) {
+    return bad('Grant for "$path" is missing valid grantDigest.');
+  }
+  final bodyWithoutDigest = Map<String, Object?>.from(raw)
+    ..remove('grantDigest');
+  if (recordedDigest != computeManifestDigest(bodyWithoutDigest)) {
+    return bad('Grant for "$path" grantDigest mismatch.');
+  }
+
+  // Verify approval subject binds this exact grant.
+  final approval = ctx.event['approval'];
+  if (approval is! Map<String, Object?> ||
+      approval['subject'] is! Map<String, Object?>) {
+    return bad('Grant event is missing its approval receipt subject.');
+  }
+  final subject = approval['subject'] as Map<String, Object?>;
+  final eventReason = ctx.event['reason'];
+  if (subject['manifestPosition'] != state.manifestPosition ||
+      subject['manifestDigest'] != state.manifestDigest ||
+      subject['previousGrant'] != currentExp.grantPosition ||
+      subject['path'] != path ||
+      subject['mode'] != currentExp.mode ||
+      subject['oldDigest'] != currentExp.sha256 ||
+      subject['commit'] != commit ||
+      subject['newBlob'] != newBlob ||
+      subject['newDigest'] != newDigest ||
+      subject['reason'] != eventReason) {
+    return bad(
+      'Grant approval subject does not match the recorded replacement for "$path".',
+    );
+  }
+
+  final reasonStr = eventReason is String ? eventReason : '';
+  state.grants.add((position: ctx.position, grant: raw, reason: reasonStr));
+  state.latestGrantByPath[path] = (position: ctx.position, grant: raw);
+  return null;
+}
+
+/// Builds reviewer context for every owner-approved test replacement grant on
+/// [id], including exact citable diff lines even when the corrected file is
+/// outside the round diff. Refuses with a restore-object hint if any
+/// referenced blob is unavailable.
+Future<({List<Fields> grants, Diagnostic? error})> buildCorrectionContext({
+  required GraphSnapshot graph,
+  required String id,
+  required ComparisonSource comparison,
+}) async {
+  final lockState = testLockStateOf(graph, id);
+  if (lockState == null || lockState.grants.isEmpty) {
+    return (grants: const <Fields>[], error: null);
+  }
+
+  final result = <Fields>[];
+  final blobCache = <String, List<int>>{};
+  for (final g in lockState.grants) {
+    final path = g.grant['path'] as String;
+    final oldBlob = g.grant['oldBlob'] as String;
+    final newBlob = g.grant['newBlob'] as String;
+
+    Future<List<int>?> loadBlob(String oid) async {
+      if (blobCache.containsKey(oid)) return blobCache[oid];
+      try {
+        final b = await comparison.blob(oid);
+        blobCache[oid] = b;
+        return b;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final oldBytes = await loadBlob(oldBlob);
+    final newBytes = await loadBlob(newBlob);
+    if (oldBytes == null || newBytes == null) {
+      final missing = oldBytes == null ? oldBlob : newBlob;
+      return (
+        grants: const <Fields>[],
+        error: Diagnostic(
+          location: id,
+          field: 'testLock',
+          rule: 'test_lock.correction_blob_unavailable',
+          reason:
+              'Unable to reconstruct correction diff for "$path" (grant ${g.position}): Git object "$missing" is unavailable.',
+          repair:
+              'Restore Git object "$missing" (for example via git fetch) so reviewers can inspect the approved test correction.',
+        ),
+      );
+    }
+
+    final oldText = utf8.decode(oldBytes, allowMalformed: false);
+    final newText = utf8.decode(newBytes, allowMalformed: false);
+    final diffLines = diffTextLines(
+      _splitLinesForDiff(oldText),
+      _splitLinesForDiff(newText),
+    );
+    result.add(<String, Object?>{
+      'position': g.position,
+      'path': path,
+      'reason': g.reason,
+      'commit': g.grant['commit'],
+      'oldDigest': g.grant['oldDigest'],
+      'newDigest': g.grant['newDigest'],
+      if (diffLines != null)
+        'diff': [
+          for (final d in diffLines)
+            {'side': d.side, 'line': d.line, 'text': d.text},
+        ],
+    });
+  }
+  return (grants: result, error: null);
 }

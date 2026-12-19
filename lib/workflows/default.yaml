@@ -884,6 +884,21 @@ transitions:
       - {id: test-lock-manifest, name: testLockManifest}
     edges:
       - {id: lock-open, from: story-v3-open, to: story-v3-open, loop: test-locks}
+  - id: story-v3-approve-test
+    command: approve-test
+    actor: owner
+    suggest: false
+    approvalPurpose: test-replacement
+    requiredFields: [reason, report, assurance]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: test-lock-grant, name: testLockGrant}
+    edges:
+      - {id: grant-open, from: story-v3-open, to: story-v3-open, loop: test-grants}
+      - {id: grant-fixing, from: story-v3-fixing, to: story-v3-fixing, loop: test-grants}
   - id: story-v3-submit-code
     command: submit-code
     actor: assignee
@@ -1091,3 +1106,4 @@ loops:
   - {id: work-blocks, limit: 100}
   - {id: code-returns, limit: 100}
   - {id: test-locks, limit: 1}
+  - {id: test-grants, limit: 100}

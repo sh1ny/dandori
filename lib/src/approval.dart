@@ -133,6 +133,7 @@ Diagnostic? validateApprovalReplay({
   required int? latestPassPosition,
   required Map<String, String>? latestPassLocks,
   required int position,
+  String? expectedOwner,
 }) {
   final fieldLabel = 'history[$position]';
   final channel = event['channel'];
@@ -263,6 +264,47 @@ Diagnostic? validateApprovalReplay({
       repair: 'Restore the approval receipt subject.',
     );
   }
+
+  final ownerValue = expectedOwner ?? item.fields['owner'];
+  if (transition.approvalPurpose != null) {
+    if (subject['workflow'] != (workflow.id ?? 'default') ||
+        subject['transition'] != (transition.id ?? transition.action) ||
+        subject['purpose'] != transition.approvalPurpose ||
+        subject['id'] != id) {
+      return Diagnostic(
+        location: id,
+        field: '$fieldLabel.approval.subject',
+        rule: 'history.approval_subject',
+        reason: 'Approval receipt subject identity does not match "$id".',
+        repair: 'Restore the matching approval receipt.',
+      );
+    }
+    final subjOwner = subject['owner'];
+    if (subjOwner is! String ||
+        subjOwner.trim().isEmpty ||
+        (ownerValue != null && subjOwner != ownerValue) ||
+        subjOwner != event['person']) {
+      return Diagnostic(
+        location: id,
+        field: '$fieldLabel.approval.subject.owner',
+        rule: 'history.approval_subject',
+        reason: 'Approval receipt subject owner does not match "$id".',
+        repair: 'Restore the matching approval receipt.',
+      );
+    }
+    final rev = subject['revision'];
+    if (rev is! String || !digestHexPattern.hasMatch(rev)) {
+      return Diagnostic(
+        location: id,
+        field: '$fieldLabel.approval.subject.revision',
+        rule: 'history.approval_subject',
+        reason: 'Approval receipt subject revision must be a 64-hex digest.',
+        repair: 'Restore the matching approval receipt.',
+      );
+    }
+    return null;
+  }
+
   for (final key in subject.keys) {
     if (!_subjectKeys.contains(key)) {
       return Diagnostic(

@@ -137,6 +137,20 @@ class TransitionAsyncPrepareContext {
 typedef TransitionAsyncPrepareFn = Future<TransitionPrepareResult> Function(
   TransitionAsyncPrepareContext ctx,
 );
+
+typedef ApprovalPrepareResult = ({
+  Map<String, Object?> eventFields,
+  Map<String, String> sectionEdits,
+  Map<String, Object?> extraResultData,
+  Fields? approvalSubject,
+  String? promptSection,
+  List<Diagnostic> diagnostics,
+});
+
+typedef TransitionApprovalPrepareFn = Future<ApprovalPrepareResult> Function(
+  TransitionAsyncPrepareContext ctx,
+);
+
 typedef PromptAugmentFn = PromptAugmentResult Function(
   PromptAugmentContext ctx,
 );
@@ -227,6 +241,7 @@ class RegisteredCheck {
     this.snapshot,
     this.prepare,
     this.prepareAsync,
+    this.prepareApprovalAsync,
     this.augmentPrompt,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
@@ -237,6 +252,7 @@ class RegisteredCheck {
   final SnapshotCheckFn? snapshot;
   final TransitionPrepareFn? prepare;
   final TransitionAsyncPrepareFn? prepareAsync;
+  final TransitionApprovalPrepareFn? prepareApprovalAsync;
   final PromptAugmentFn? augmentPrompt;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
@@ -421,7 +437,9 @@ class CheckRegistry {
             requiresTerminal = true;
           }
         }
-        if (requiresTerminal && structuredFieldCount > 0) {
+        if (requiresTerminal &&
+            structuredFieldCount > 0 &&
+            transition.approvalPurpose == null) {
           throw FormatException(
             'Workflow kind "${kind.name}" transition "${transition.action}" '
             'cannot combine interactive terminal confirmation with structured input.',
@@ -839,6 +857,12 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       snapshot: checkTestLockManifestSnapshot,
       replay: replayTestLockManifest,
       prepareAsync: prepareTestLockManifestAsync,
+    ),
+    'testLockGrant': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockGrantSnapshot,
+      replay: replayTestLockGrant,
+      prepareApprovalAsync: prepareTestLockGrantAsync,
     ),
     'ancestorTestLocked': RegisteredCheck(
       nonNegatable: true,

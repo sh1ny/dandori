@@ -160,6 +160,7 @@ const Set<String> _transitionKeys = {
   'suggest',
   'successNote',
   'approvals',
+  'approvalPurpose',
   'triggers',
 };
 
@@ -2946,6 +2947,22 @@ class _WorkflowCompiler {
         for (final g in guards) g.name,
       ]);
 
+      final approvalPurpose = _optString(tmap, 'approvalPurpose');
+      if (approvalPurpose != null) {
+        if (!validWorkflowIdPattern.hasMatch(approvalPurpose)) {
+          _fail(
+            tmap['approvalPurpose']!,
+            'Transition "$tid" approvalPurpose "$approvalPurpose" is not a valid ID.',
+          );
+        }
+        if (approvals.isEmpty) {
+          _fail(
+            tmap['approvalPurpose']!,
+            'Transition "$tid" declares approvalPurpose "$approvalPurpose" without approvals.',
+          );
+        }
+      }
+
       final spec = TransitionSpec(
         id: tid,
         action: command,
@@ -2971,6 +2988,7 @@ class _WorkflowCompiler {
           for (final t in parsedTriggers) t.spec,
         ]),
         approvals: List<ApprovalChannelSpec>.unmodifiable(approvals),
+        approvalPurpose: approvalPurpose,
       );
 
       parsedTransitions.add(

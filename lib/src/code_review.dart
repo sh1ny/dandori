@@ -1242,9 +1242,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       id: ctx.id,
       comparison: comparison,
       commit: candidate,
-      manifestPosition: lockState!.manifestPosition!,
-      manifestDigest: lockState.manifestDigest!,
-      manifest: lockState.manifest!,
+      lockState: lockState!,
       requirePendingRemoved: false,
     );
     if (verified.diagnostics.isNotEmpty) {
@@ -1687,6 +1685,16 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     if (submission.containsKey('supplement'))
       'supplement': submission['supplement'],
   };
+  final corrections = await buildCorrectionContext(
+    graph: graph,
+    id: ctx.id,
+    comparison: comparison,
+  );
+  if (corrections.error != null) {
+    return (data: null, plain: null, diagnostics: [corrections.error!]);
+  }
+  final lockManifest = testLockStateOf(graph, ctx.id)?.manifest;
+
   final payload = <String, Object?>{
     'id': ctx.id,
     'revision': stored.revision,
@@ -1724,14 +1732,14 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     if (submission.containsKey('supplement'))
       'supplement': submission['supplement'],
     if (submission.containsKey('signals')) 'signals': submission['signals'],
-    if (testLockStateOf(graph, ctx.id)?.manifest != null)
+    if (lockManifest != null)
       'testLock': <String, Object?>{
-        'manifest': testLockStateOf(graph, ctx.id)!.manifest,
+        'manifest': lockManifest,
         if (submission.containsKey('testLock')) 'proof': submission['testLock'],
+        if (corrections.grants.isNotEmpty) 'grants': corrections.grants,
       },
   };
 
-  final lockManifest = testLockStateOf(graph, ctx.id)?.manifest;
   final plain = StringBuffer()
     ..writeln('Code review packet for ${ctx.id} ($role)')
     ..writeln('Revision: ${stored.revision}')
@@ -1749,6 +1757,16 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
       plain.writeln(
         'Locked tests (${lockedFiles.length}): ${lockedFiles.map((f) => f['path']).join(', ')}',
       );
+    }
+    if (corrections.grants.isNotEmpty) {
+      plain.writeln(
+        'Approved test corrections (${corrections.grants.length}):',
+      );
+      for (final g in corrections.grants) {
+        plain.writeln(
+          '- ${g['path']} (event ${g['position']}): ${g['reason']}',
+        );
+      }
     }
   }
   return (
@@ -2336,9 +2354,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       id: ctx.id,
       comparison: comparison,
       commit: expectedCandidate,
-      manifestPosition: lockState!.manifestPosition!,
-      manifestDigest: lockState.manifestDigest!,
-      manifest: lockState.manifest!,
+      lockState: lockState!,
       requirePendingRemoved: true,
     );
     if (verified.diagnostics.isNotEmpty) {
@@ -3081,9 +3097,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
       id: ctx.id,
       comparison: comparison,
       commit: latestCandidate,
-      manifestPosition: lockState!.manifestPosition!,
-      manifestDigest: lockState.manifestDigest!,
-      manifest: lockState.manifest!,
+      lockState: lockState!,
       requirePendingRemoved: true,
       blobCache: blobCache,
     );
@@ -3101,9 +3115,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
         id: ctx.id,
         comparison: comparison,
         commit: tested,
-        manifestPosition: lockState.manifestPosition!,
-        manifestDigest: lockState.manifestDigest!,
-        manifest: lockState.manifest!,
+        lockState: lockState,
         requirePendingRemoved: true,
         blobCache: blobCache,
       );

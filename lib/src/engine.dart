@@ -2798,12 +2798,16 @@ class DandoriEngine {
         currentStatus,
         replay.statusBeforeLatestBlock,
       );
-      final hasAsyncPrepare = transition.checks.any(
-        (name) => registry.lookup(name).prepareAsync != null,
+      final hasAsyncPrepare = transition.checks.any((name) {
+        final reg = registry.lookup(name);
+        return reg.prepareAsync != null || reg.prepareApprovalAsync != null;
+      });
+      final hasApprovalPrepare = transition.checks.any(
+        (name) => registry.lookup(name).prepareApprovalAsync != null,
       );
 
       Fields? approvalSubject;
-      if (approvalBinding != null) {
+      if (approvalBinding != null && !hasApprovalPrepare) {
         try {
           approvalSubject = buildApprovalSubject(
             graph: graph,
@@ -2834,7 +2838,7 @@ class DandoriEngine {
           needsInteractivePrompt ||
           approvalBinding != null) {
         String? promptText;
-        if (needsInteractivePrompt && !args.dryRun) {
+        if (needsInteractivePrompt && !args.dryRun && !hasApprovalPrepare) {
           final promptBuffer = StringBuffer()
             ..writeln('Confirm $action of "${stored.item.title}" ($id)')
             ..writeln('Revision: ${stored.revision}')
@@ -3002,6 +3006,9 @@ class DandoriEngine {
     final eventFields = Map<String, Object?>.from(staged.eventFields);
     final sectionEdits = Map<String, String>.from(staged.sectionEdits);
     final extraResultData = Map<String, Object?>.from(staged.extraResultData);
+    final promptSections = List<String>.from(staged.promptSections);
+    var approvalSubject = staged.approvalSubject;
+    var promptText = staged.promptText;
     final inputEvidence = _collectCliInputEvidence(transition, args.options);
 
     if (staged.hasAsyncPrepare) {
@@ -3013,26 +3020,51 @@ class DandoriEngine {
       };
       for (final checkName in transition.checks) {
         final registered = registry.lookup(checkName);
-        if (registered.prepareAsync == null) continue;
-        final prepared = await registered.prepareAsync!(
-          TransitionAsyncPrepareContext(
-            graph: staged.graph,
-            id: id,
-            transition: transition,
-            actor: actor,
-            cliOptions: args.options,
-            rawInput: staged.rawInput,
-            comparison: comparison,
-          ),
+        if (registered.prepareAsync == null &&
+            registered.prepareApprovalAsync == null) {
+          continue;
+        }
+        final asyncCtx = TransitionAsyncPrepareContext(
+          graph: staged.graph,
+          id: id,
+          transition: transition,
+          actor: actor,
+          cliOptions: args.options,
+          rawInput: staged.rawInput,
+          comparison: comparison,
         );
-        if (prepared.diagnostics.isNotEmpty) {
+        final Map<String, Object?> prepEventFields;
+        final Map<String, String> prepSectionEdits;
+        final Map<String, Object?> prepExtraData;
+        final List<Diagnostic> prepDiagnostics;
+        if (registered.prepareApprovalAsync != null) {
+          final prepared = await registered.prepareApprovalAsync!(asyncCtx);
+          prepEventFields = prepared.eventFields;
+          prepSectionEdits = prepared.sectionEdits;
+          prepExtraData = prepared.extraResultData;
+          prepDiagnostics = prepared.diagnostics;
+          if (prepared.approvalSubject != null) {
+            approvalSubject = prepared.approvalSubject;
+          }
+          if (prepared.promptSection != null &&
+              prepared.promptSection!.isNotEmpty) {
+            promptSections.add(prepared.promptSection!);
+          }
+        } else {
+          final prepared = await registered.prepareAsync!(asyncCtx);
+          prepEventFields = prepared.eventFields;
+          prepSectionEdits = prepared.sectionEdits;
+          prepExtraData = prepared.extraResultData;
+          prepDiagnostics = prepared.diagnostics;
+        }
+        if (prepDiagnostics.isNotEmpty) {
           return _errorResult(
             code: 1,
             json: args.json,
-            diagnostics: prepared.diagnostics,
+            diagnostics: prepDiagnostics,
           );
         }
-        for (final entry in prepared.eventFields.entries) {
+        for (final entry in prepEventFields.entries) {
           final key = entry.key;
           if (_engineEventBaseKeys.contains(key) ||
               !allowedStructuredFields.contains(key) ||
@@ -3054,7 +3086,7 @@ class DandoriEngine {
           }
           eventFields[key] = entry.value;
         }
-        for (final entry in prepared.sectionEdits.entries) {
+        for (final entry in prepSectionEdits.entries) {
           final sectionName = entry.key;
           if (!transition.writesSections.contains(sectionName) ||
               kindSpec.lockedSections.contains(sectionName) ||
@@ -3078,7 +3110,7 @@ class DandoriEngine {
         }
         final mergeError = _mergeExtraResultData(
           target: extraResultData,
-          incoming: prepared.extraResultData,
+          incoming: prepExtraData,
           id: id,
           checkName: checkName,
           action: transition.action,
@@ -3090,6 +3122,24 @@ class DandoriEngine {
             diagnostics: [mergeError],
           );
         }
+      }
+      if (staged.needsInteractivePrompt && !args.dryRun && promptText == null) {
+        final promptBuffer = StringBuffer()
+          ..writeln('Confirm $action of "${stored.item.title}" ($id)')
+          ..writeln('Revision: ${stored.revision}');
+        if (replay.latestPassReview != null) {
+          promptBuffer.writeln('Review: ${replay.latestPassReview}');
+        }
+        for (final section in promptSections) {
+          promptBuffer.write(section);
+          if (!section.endsWith('\n')) {
+            promptBuffer.writeln();
+          }
+        }
+        promptBuffer.write(
+          'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
+        );
+        promptText = promptBuffer.toString();
       }
     }
 
@@ -3195,6 +3245,22 @@ class DandoriEngine {
     }
 
     if (args.dryRun) {
+      final previewBinding = staged.approvalBinding;
+      Fields? previewReceipt;
+      if (previewBinding != null && approvalSubject != null) {
+        previewReceipt =
+            previewBinding.provider == workflow.terminalApprovalProvider
+            ? <String, Object?>{
+                'provider': previewBinding.provider,
+                'subject': approvalSubject,
+              }
+            : <String, Object?>{
+                'provider': previewBinding.provider,
+                'subject': approvalSubject,
+                'reference': staged.approvalRef ?? 'preview',
+                'decisionId': 'preview',
+              };
+      }
       final candidate = _buildTransitionCandidate(
         graph: staged.graph,
         id: id,
@@ -3205,6 +3271,8 @@ class DandoriEngine {
         extraEventFields: eventFields,
         sectionEdits: sectionEdits,
         overrideTargetStatus: selectedTargetStatus,
+        overrideChannel: previewReceipt != null ? previewBinding!.id : null,
+        approvalReceipt: previewReceipt,
       );
       final validation = _validateCandidateInGraph(
         candidate: candidate.item,
@@ -3227,7 +3295,7 @@ class DandoriEngine {
         note: transition.successNote,
         extraData: extraResultData,
         extraPlain: staged.needsInteractivePrompt
-            ? staged.promptSections.join('\n')
+            ? promptSections.join('\n')
             : null,
       );
     }
@@ -3259,7 +3327,7 @@ class DandoriEngine {
         rawReply = await handler.invoke({
           'channel': approvalBinding.id,
           'reference': staged.approvalRef!,
-          'subject': staged.approvalSubject!,
+          'subject': approvalSubject!,
         }, const {});
       } on PluginCallException catch (error) {
         return _errorResult(
@@ -3296,10 +3364,10 @@ class DandoriEngine {
       try {
         decisionId = validateApprovalProviderReply(
           reply: rawReply,
-          expectedSubject: staged.approvalSubject!,
+          expectedSubject: approvalSubject!,
           expectedChannel: approvalBinding.id,
           expectedRef: staged.approvalRef!,
-          expectedOwner: staged.graph.byId[id]!.item.fields['owner'] as String,
+          expectedOwner: staged.graph.effectiveOwnerOf(id),
         );
       } on FormatException catch (error) {
         return _errorResult(
@@ -3318,12 +3386,12 @@ class DandoriEngine {
       }
       approvalReceipt = <String, Object?>{
         'provider': approvalBinding.provider,
-        'subject': staged.approvalSubject!,
+        'subject': approvalSubject!,
         'reference': staged.approvalRef!,
         'decisionId': decisionId,
       };
     } else if (staged.needsInteractivePrompt) {
-      final answer = await terminal.confirm(staged.promptText!);
+      final answer = await terminal.confirm(promptText!);
       if (answer == null) {
         return _errorResult(
           code: 1,
@@ -3360,7 +3428,7 @@ class DandoriEngine {
           approvalBinding.provider == workflow.terminalApprovalProvider) {
         approvalReceipt = <String, Object?>{
           'provider': workflow.terminalApprovalProvider,
-          'subject': staged.approvalSubject!,
+          'subject': approvalSubject!,
         };
       }
     }

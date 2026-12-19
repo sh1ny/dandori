@@ -405,6 +405,7 @@ class TransitionSpec {
     this.guards = const [],
     this.triggers = const [],
     this.approvals = const [],
+    this.approvalPurpose,
   });
 
   final String? id;
@@ -429,6 +430,7 @@ class TransitionSpec {
   final List<GuardSpec> guards;
   final List<TriggerSpec> triggers;
   final List<ApprovalChannelSpec> approvals;
+  final String? approvalPurpose;
 
   ApprovalChannelSpec? approvalById(String id) {
     for (final a in approvals) {
