@@ -338,6 +338,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
   required String base,
   required String candidate,
   List<RaiseRuleSpec>? raiseRules,
+  Map<String, int>? levelRanks,
   bool verifyHead = true,
 }) async {
   Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
@@ -496,11 +497,23 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
     // Evaluate workflow raiseRules.
     final signals = <Fields>[];
     final triggeredIds = <String>{};
-    var maxRuleRank = workflow.levels.isEmpty ? 1 : workflow.levels.first.rank;
+    final effectiveLevelRanks = <String, int>{
+      if (levelRanks != null)
+        ...levelRanks
+      else
+        for (final l in workflow.levels) l.id: l.rank,
+    };
+    final minRank = effectiveLevelRanks.values.isEmpty
+        ? 1
+        : effectiveLevelRanks.values.reduce((a, b) => a < b ? a : b);
+    var maxRuleRank = minRank;
     final highestLevel = workflow.levels.isEmpty ? null : workflow.levels.last;
+    final highestRank = effectiveLevelRanks.values.isEmpty
+        ? maxRuleRank
+        : effectiveLevelRanks.values.reduce((a, b) => a > b ? a : b);
 
     int rankOfLevel(String levelId) =>
-        workflow.levelById(levelId)?.rank ?? maxRuleRank;
+        effectiveLevelRanks[levelId] ?? maxRuleRank;
 
     for (final rule in raiseRules ?? workflow.raiseRules) {
       final ruleRank = rankOfLevel(rule.level);
@@ -579,8 +592,8 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
     }
 
     for (final opaque in opaqueChanges) {
-      if (highestLevel != null && highestLevel.rank > maxRuleRank) {
-        maxRuleRank = highestLevel.rank;
+      if (highestRank > maxRuleRank) {
+        maxRuleRank = highestRank;
       }
       signals.add({
         'kind': opaque.kind,
@@ -981,11 +994,16 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   }
 
   // Run read-only Git comparison outside the store lock using pinned raiseRules
-  // on resubmission so later workflow patches cannot change in-flight thresholds.
+  // and level ranks on resubmission so later workflow patches cannot change
+  // in-flight thresholds.
   final activeRaiseRules =
       (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
       ? _raiseRulesFromPolicy(prev.pinnedPolicy!)
       : workflow.raiseRules;
+  final activeLevelRanks =
+      (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
+      ? _levelRanksFromPolicy(prev.pinnedPolicy!)
+      : null;
   final cmp = await compareCodeTrees(
     comparison: comparison,
     workflow: workflow,
@@ -993,6 +1011,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     base: base,
     candidate: candidate,
     raiseRules: activeRaiseRules,
+    levelRanks: activeLevelRanks,
   );
   if (cmp.error != null) {
     return (
@@ -1081,6 +1100,9 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
           'choices': reviewStep.choices,
           'roundLimit': reviewStep.roundLimit,
           'release': reviewStep.release,
+          'levels': <String, int>{
+            for (final l in workflow.levels) l.id: l.rank,
+          },
           'reviewers': [
             for (final r in attachedForStep)
               <String, Object?>{
@@ -1887,6 +1909,9 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   final validCitations = <(String, String, int)>{
     for (final d in cumCmp.result!.diffLines) (d.path, d.side, d.line),
   };
+  final validMetadataPaths = <String>{
+    for (final e in cumCmp.result!.eofChanges) e.path,
+  };
   if (roundBase != base) {
     final roundCmp = await compareCodeTrees(
       comparison: comparison,
@@ -1906,6 +1931,9 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     }
     for (final d in roundCmp.result!.diffLines) {
       validCitations.add((d.path, d.side, d.line));
+    }
+    for (final e in roundCmp.result!.eofChanges) {
+      validMetadataPaths.add(e.path);
     }
   }
 
@@ -2132,14 +2160,22 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       final unitKind = unit['kind'];
       if (unitPath is! String ||
           unitPath.trim().isEmpty ||
-          unitKind != 'content') {
+          (unitKind != 'content' && unitKind != 'metadata')) {
         return fail(
           'code_review.invalid_citation',
-          'Finding ${i + 1} for "$role" citation unit must specify nonblank path and kind "content".',
+          'Finding ${i + 1} for "$role" citation unit must specify nonblank path and kind "content" or "metadata".',
           'Provide valid unit path and kind.',
         );
       }
-      if (!validCitations.contains((unitPath, side, line))) {
+      if (unitKind == 'metadata') {
+        if (!validMetadataPaths.contains(unitPath)) {
+          return fail(
+            'code_review.invalid_citation',
+            'Finding ${i + 1} for "$role" cites metadata unit "$unitPath", which has no metadata change in the diff.',
+            'Cite a path that has a metadata (EOF newline) change.',
+          );
+        }
+      } else if (!validCitations.contains((unitPath, side, line))) {
         return fail(
           'code_review.invalid_citation',
           'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
@@ -2454,11 +2490,20 @@ List<RaiseRuleSpec> _raiseRulesFromPolicy(Fields policy) {
   return rules;
 }
 
+Map<String, int>? _levelRanksFromPolicy(Fields policy) {
+  final raw = policy['levels'];
+  if (raw is! Map<String, Object?>) return null;
+  final result = <String, int>{};
+  for (final e in raw.entries) {
+    if (e.value is int) result[e.key] = e.value as int;
+  }
+  return result.isEmpty ? null : result;
+}
+
 /// Gate check for release routing when a review round reaches `roundLimit`.
-Diagnostic? checkCodeReviewReleaseGate(
-  SnapshotCheckContext ctx, {
-  required String targetStepId,
-}) {
+/// Compares the gated edge's destination step against the pinned release step.
+Diagnostic? checkCodeReviewReleaseGate(SnapshotCheckContext ctx) {
+  final targetStepId = ctx.edgeDestinationStepId;
   final state = codeReviewStateOf(ctx.graph, ctx.id);
   final policy = state?.pinnedPolicy;
   final kindSpec = ctx.graph.kindOf(ctx.id);
@@ -2467,7 +2512,8 @@ Diagnostic? checkCodeReviewReleaseGate(
   final limit = (policy?['roundLimit'] as int?) ?? step?.roundLimit;
   final configuredRelease = (policy?['release'] as String?) ?? step?.release;
   final batchRound = state?.batchRound ?? 1;
-  if (limit != null &&
+  if (targetStepId != null &&
+      limit != null &&
       configuredRelease != null &&
       batchRound >= limit &&
       configuredRelease == targetStepId) {

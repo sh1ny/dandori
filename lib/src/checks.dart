@@ -54,6 +54,7 @@ class SnapshotCheckContext {
     required this.action,
     this.actor,
     this.terminal,
+    this.edgeDestinationStepId,
   });
 
   final GraphSnapshot graph;
@@ -61,6 +62,7 @@ class SnapshotCheckContext {
   final String action;
   final ActorPair? actor;
   final Terminal? terminal;
+  final String? edgeDestinationStepId;
 }
 
 class TransitionPrepareContext {
@@ -830,14 +832,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       replay: replayCodeReviewFinish,
       prepareAsync: prepareCodeReviewFinishAsync,
     ),
-    'codeReviewReleaseHandoff': RegisteredCheck(
-      snapshot: (ctx) =>
-          checkCodeReviewReleaseGate(ctx, targetStepId: 'story-v2-handoff'),
-    ),
-    'codeReviewReleaseDecision': RegisteredCheck(
-      snapshot: (ctx) =>
-          checkCodeReviewReleaseGate(ctx, targetStepId: 'owner-decision'),
-    ),
+    'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(

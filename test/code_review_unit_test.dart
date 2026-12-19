@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:dandori/src/git_comparison.dart' show resolveGitExecutable;
+
 import 'support/code_review.dart';
 
 void main() {
@@ -194,4 +198,103 @@ void main() {
     expect(c.submission['rank'], 2);
     expect(rows(c.submission, 'reviewers').map((r) => r['id']), medium);
   });
+
+  test('generic release gate routes to a custom-named release step', () async {
+    final customReleasePatch = layer(
+      '  - {op: append, path: steps, value: {id: custom-handoff, formatRef: story-v2, status: custom-handoff}}\n'
+      '  - {op: set, path: "steps[id=story-review].roundLimit", value: 1}\n'
+      '  - {op: set, path: "steps[id=story-review].release", value: custom-handoff}\n'
+      '  - {op: append, path: "transitions[id=story-v2-request-code].edges", value: {id: to-custom, from: story-review, to: custom-handoff, gates: [code-review-release]}}\n'
+      '  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-fixing]"}\n'
+      '  - {op: append, path: "transitions[id=story-v2-request-code].edges", value: {id: to-fixing, from: story-review, to: story-v2-fixing, loop: code-returns}}\n'
+      '  - {op: append, path: "transitions[id=story-v2-drop].edges", value: {id: from-custom, from: custom-handoff, to: story-v2-dropped}}',
+    );
+    final c = await Scene.open(patches: [customReleasePatch]);
+    await c.submit();
+    await c.verdict(request: true, findings: [issue()]);
+    expect(c.status, 'custom-handoff');
+  });
+
+  test('loader refuses review step missing roundLimit or release', () async {
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer('  - {op: remove, path: "steps[id=story-review].roundLimit"}'),
+        ],
+      ),
+      throwsA(isA<FormatException>()),
+    );
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer('  - {op: remove, path: "steps[id=story-review].release"}'),
+        ],
+      ),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
+  test('resolveGitExecutable skips relative, project-local, and git.cmd-only PATH entries', () async {
+    final temp = await Directory.systemTemp.createTemp('dandori-git-path-');
+    try {
+      final project = Directory('${temp.path}${Platform.pathSeparator}repo')
+        ..createSync();
+      final inProjectBin = Directory(
+        '${project.path}${Platform.pathSeparator}bin',
+      )..createSync();
+      final cmdOnlyDir = Directory(
+        '${temp.path}${Platform.pathSeparator}cmd-only',
+      )..createSync();
+      final validBin = Directory(
+        '${temp.path}${Platform.pathSeparator}valid-bin',
+      )..createSync();
+
+      final gitName = Platform.isWindows ? 'git.exe' : 'git';
+      final sep = Platform.isWindows ? ';' : ':';
+      File('${inProjectBin.path}${Platform.pathSeparator}$gitName')
+          .writeAsStringSync('fake');
+      File('${cmdOnlyDir.path}${Platform.pathSeparator}git.cmd')
+          .writeAsStringSync('fake');
+      final expectedGit = File(
+        '${validBin.path}${Platform.pathSeparator}$gitName',
+      )..writeAsStringSync('fake');
+
+      final injectedPath = [
+        'relative-bin',
+        inProjectBin.path,
+        cmdOnlyDir.path,
+        validBin.path,
+      ].join(sep);
+
+      final resolved = resolveGitExecutable(
+        project.path,
+        pathEnv: injectedPath,
+        currentDir: temp.path,
+      );
+      expect(resolved.toLowerCase(), expectedGit.absolute.path.toLowerCase());
+    } finally {
+      await temp.delete(recursive: true);
+    }
+  });
+
+  test(
+    'EOF-only change is citable as a metadata unit in request-code',
+    () async {
+      final c = await Scene.open();
+      c.git.add(base, {file: 'alpha\nbeta\n'}, []);
+      c.git.add(candidate, {file: 'alpha\nbeta'}, [base]);
+      await c.submit();
+      final metaFinding = finding(
+        severity: 'major',
+        kind: 'behavior',
+        at: {
+          'unit': {'path': file, 'kind': 'metadata'},
+          'line': 1,
+          'side': 'old',
+        },
+      );
+      await c.verdict(request: true, findings: [metaFinding]);
+      expect(c.status, 'fixing');
+    },
+  );
 }

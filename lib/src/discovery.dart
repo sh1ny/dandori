@@ -814,9 +814,10 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   );
   if (hasLiveChild) return null;
 
-  final targetTransition =
-      _nextSuggestedTransitionFrom(kindSpec, status) ??
-      _completionTransitionOf(kindSpec);
+  final targetTransition = (status == kindSpec.blockedStatus)
+      ? _completionTransitionOf(kindSpec)
+      : (_nextSuggestedTransitionFrom(kindSpec, status) ??
+            _completionTransitionOf(kindSpec));
   if (targetTransition == null) return null;
 
   final stored = graph.byId[id]!;

@@ -5,16 +5,16 @@ import 'configuration.dart';
 
 final RegExp _gitObjectIdPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
 
-String _normalizeDirPath(String path) {
+String _normalizeDirPath(String path, {required bool isWindows}) {
   var p = Directory(path).absolute.path.replaceAll('\\', '/');
   while (p.length > 1 && p.endsWith('/')) {
     p = p.substring(0, p.length - 1);
   }
-  return Platform.isWindows ? p.toLowerCase() : p;
+  return isWindows ? p.toLowerCase() : p;
 }
 
-bool _isAbsolutePath(String path) {
-  if (Platform.isWindows) {
+bool _isAbsolutePath(String path, {required bool isWindows}) {
+  if (isWindows) {
     if (path.length >= 3 &&
         ((path.codeUnitAt(0) >= 0x41 && path.codeUnitAt(0) <= 0x5A) ||
             (path.codeUnitAt(0) >= 0x61 && path.codeUnitAt(0) <= 0x7A)) &&
@@ -30,22 +30,32 @@ bool _isAbsolutePath(String path) {
 /// Resolves `git` to an absolute executable path from `PATH`, skipping empty
 /// or relative entries, the current working directory, and any directory equal
 /// to or inside [projectRoot] so a repository-local `git.exe` can never run.
-String _resolveGitExecutable(String projectRoot) {
-  final pathVar = Platform.environment['PATH'] ?? Platform.environment['Path'];
+String resolveGitExecutable(
+  String projectRoot, {
+  String? pathEnv,
+  String? currentDir,
+  bool? isWindows,
+}) {
+  final win = isWindows ?? Platform.isWindows;
+  final pathVar =
+      pathEnv ?? Platform.environment['PATH'] ?? Platform.environment['Path'];
   if (pathVar == null || pathVar.trim().isEmpty) {
     throw const FormatException(
       'Cannot locate git executable: PATH is not set.',
     );
   }
-  final sep = Platform.isWindows ? ';' : ':';
-  final cwdNorm = _normalizeDirPath(Directory.current.path);
-  final rootNorm = _normalizeDirPath(projectRoot);
-  final candidates = Platform.isWindows ? const ['git.exe'] : const ['git'];
+  final sep = win ? ';' : ':';
+  final cwdNorm = _normalizeDirPath(
+    currentDir ?? Directory.current.path,
+    isWindows: win,
+  );
+  final rootNorm = _normalizeDirPath(projectRoot, isWindows: win);
+  final candidates = win ? const ['git.exe'] : const ['git'];
 
   for (final rawEntry in pathVar.split(sep)) {
     final entry = rawEntry.trim().replaceAll('"', '');
-    if (entry.isEmpty || !_isAbsolutePath(entry)) continue;
-    final norm = _normalizeDirPath(entry);
+    if (entry.isEmpty || !_isAbsolutePath(entry, isWindows: win)) continue;
+    final norm = _normalizeDirPath(entry, isWindows: win);
     if (norm == cwdNorm || norm == rootNorm || norm.startsWith('$rootNorm/')) {
       continue;
     }
@@ -89,7 +99,7 @@ class LocalGitComparisonSource implements ComparisonSource {
     }
   }
 
-  String _executable() => _gitExecutable ??= _resolveGitExecutable(root);
+  String _executable() => _gitExecutable ??= resolveGitExecutable(root);
 
   Future<ProcessResult> _runGitBytes(List<String> args) => Process.run(
     _executable(),
