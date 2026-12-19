@@ -2,7 +2,7 @@
 
 [Docs](index.md)
 
-Use `dandori [host options] COMMAND [arguments]`. Replace capitalized arguments with values. Brackets mean optional. The examples below use the [default workflow](default-workflow.md). It supplies `create`, `import`, review packet names and all transitions. A [custom workflow](custom-workflows.md) can change or omit them. Read `dandori --help` in the project for its names and roles.
+Use `dandori [host options] COMMAND [arguments]`. Replace uppercase placeholders with values. Brackets mean optional. The examples below use the [default workflow](default-workflow.md). It supplies `create`, `import`, review packet names and all transitions. A [custom workflow](custom-workflows.md) can change or omit them. Read `dandori --help` in the project for its names and roles.
 
 ## Host options
 
@@ -22,7 +22,7 @@ Use `dandori [host options] COMMAND [arguments]`. Replace capitalized arguments 
 - `--text-file FILE` reads UTF-8. Use `-` for stdin. Supply a Markdown body for creation, section content for replacement or a JSON object where a report is required. Do not include generated front matter.
 - `--reason TEXT` records a nonblank explanation or evidence on commands that ask for one. `--review REF` identifies a passing plan review.
 
-For every transition below, use `dandori COMMAND ID --person NAME --revision REV` plus the listed options. Include `--agent` when applicable. Read commands need neither identity nor revision unless explicitly shown.
+For every transition below, use `dandori COMMAND ID --person NAME --revision REV` plus the listed options. Include `--agent` when applicable. Read commands need neither identity nor revision unless shown.
 
 ## Results and errors
 
@@ -38,7 +38,7 @@ Use a full ID or a unique prefix of 8 to 32 lowercase hexadecimal digits, option
 
 ### list
 
-`list [--kind KIND] [--status STATUS] [--plan ID] [--match WORDS]` returns tree order. Combine filters to narrow the results. Quote multiple words: all must occur as whole words in the title or summary, ignoring case. Inspect `data.items` and diagnostics; invalid records don't hide the rest.
+`list [--kind KIND] [--status STATUS] [--plan ID] [--match WORDS]` returns tree order. Combine filters to narrow the results. Quote multiple words. All must occur as whole words in the title or summary, ignoring case. Inspect `data.items` and diagnostics; invalid records don't hide the rest.
 
 ### show
 
@@ -117,7 +117,7 @@ The assignee starts an open, ready task. No extra arguments.
 
 ### block
 
-The assignee pauses a task, epic or story with `--reason TEXT`. A current story can pause while open or fixing.
+The assignee pauses a task, epic or story with `--reason TEXT`. A format 2 story can pause while open or fixing.
 
 ### resume
 

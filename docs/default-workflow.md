@@ -8,7 +8,7 @@ A plan records what should change. Its owner decides whether to proceed after re
 
 1. The author creates a `draft`. The [sample plan](examples/label.md) shows the required headings in order. Write the reason in Why, the change in What and the limits in Risk. Describe the sequence in Plan and the decisions in Design. Give observable Acceptance criteria. List Open questions or write `None.`. Keep discussion in Notes.
 2. The author [submits](commands.md#submit) the draft. During `review`, an independent reviewer reads the [review packet](commands.md#review). The author can withdraw it. A request for changes also returns it to `draft`.
-3. A pass records locks on the reviewed text and moves the plan to `passed`. It does **not** allow tasks yet. If the text needs to change, [revise](commands.md#revise) clears the locks and starts another draft.
+3. A pass records locks on the reviewed text and moves the plan to `passed`. It does not allow tasks yet. If the text needs to change, [revise](commands.md#revise) clears the locks and starts another draft.
 4. The owner checks the exact revision and any advice, then [accepts](commands.md#accept) at a terminal. Local acceptance records an attestation, not proof of identity. An agent must not confirm it. The plan is now `accepted`. Only Notes can change; children can now be created.
 
 A reviewer describes what can go wrong, how likely it is and where it happens. Major or critical findings about behavior, security, an unmet criterion or a contradiction can block a pass. Other findings become advice in Notes. Later rounds focus on the diff and prior blockers. A new finding on unchanged text must be critical to block. Blocking open questions also prevent a pass. See [report fields](commands.md#plan-reports).
@@ -41,7 +41,7 @@ Close parents separately, from the bottom up. Finish requires closed children an
 
 ## Story code review
 
-After the tasks close, the assignee [submits committed code](recipes.md#submit-a-story-for-code-review). Dandori compares the candidate with a fixed base. Task complexity and risk set a minimum review level. The diff can raise it, never lower it. For instance, changes to security-sensitive paths can require more reviewers.
+After the tasks close, the assignee [submits committed code](recipes.md#submit-a-story-for-code-review). Dandori compares the candidate with a fixed base. Task complexity and risk set a minimum review level. The diff can raise it, never lower it. For instance, a path segment named `auth`, `security` or `permissions` raises the level to high.
 
 | Level | Required reviews |
 | --- | --- |

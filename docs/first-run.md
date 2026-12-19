@@ -2,7 +2,7 @@
 
 [Docs](index.md)
 
-Try a small change: replace an ambiguous button label. You only need the [CLI](install.md) and [label.md](examples/label.md). Save the file as plain UTF-8 in a new, empty directory outside any project. Open a terminal there.
+This exercise replaces an ambiguous button label. You only need the [CLI](install.md) and [label.md](examples/label.md). Save the file as plain UTF-8 in a new, empty directory outside any project. Open a terminal there.
 
 ## Create a plan
 
@@ -18,7 +18,7 @@ dandori create --root . --kind plan --person alex --summary "Clarify the export 
 dandori list --match export
 ```
 
-Look for the button label in the title. In the next two commands, replace `ID` with the full `p-` identifier from the result.
+Look for the title `Name the export format on the button`. In the next two commands, replace `ID` with the full `p-` identifier from the result.
 
 ```sh
 dandori show ID
@@ -26,7 +26,7 @@ dandori show "ID#decisions"
 dandori check
 ```
 
-The first command shows the plan. The second isolates the decision about the label. The last checks the stored records and their links. A successful check doesn't mean the plan has passed review. Stop here: nothing needs approval for this exercise.
+The first command shows the plan. The second isolates the decision about the label. The last checks the stored records and their links. A successful check doesn't mean the plan has passed review. Stop here. Nothing in this exercise needs approval.
 
 To repeat the exercise automatically, run [walkthrough.py](examples/walkthrough.py) with Python 3.10 or later from the source checkout: `python docs/examples/walkthrough.py`. It finds `dandori` on `PATH` or takes the executable path as its first argument. It uses disposable projects and also tries a stale edit, skill setup and both [workflow examples](custom-workflows.md).
 

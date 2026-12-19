@@ -2,7 +2,7 @@
 
 [Docs](index.md)
 
-Use a patch when you like the [default workflow](default-workflow.md) except for one rule. Replace it when your work has different kinds of records or steps. Try changes in a disposable project first. The same rules also have to explain existing records and their history.
+Use a patch when you like the [default workflow](default-workflow.md) except for one rule. Replace it when your work has different kinds of records or steps. Try changes in a disposable project first. The new workflow must still validate existing records and their history.
 
 ## Try a patch
 

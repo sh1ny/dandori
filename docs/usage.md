@@ -6,7 +6,7 @@ Open a terminal in your project. Dandori looks for the nearest `.dandori` direct
 
 ## Pick up work
 
-1. Run [list](commands.md#list) and find the plan by title. Use `dandori list --plan PLAN` to see its children. Replace capitalized arguments here with real values.
+1. Run [list](commands.md#list) and find the plan by title. Use `dandori list --plan PLAN` to see its children. Replace uppercase placeholders with real values.
 2. Ask [next](commands.md#next) for work: `dandori next --plan PLAN --person NAME --json`. Read the recommendation before acting. Asking does not reserve anything.
 3. Run [show](commands.md#show) on the task. Read its work, acceptance criteria, design detail and referenced plan blocks. To read a particular decision, use `dandori show "PLAN#decisions"` if that key exists.
 4. Check the assignee and take the current revision from `dandori show TASK --json`. Use the same person throughout. If an agent acts for that person, identify it with `--agent` on the writes.

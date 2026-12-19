@@ -2,7 +2,7 @@
 
 [Docs](index.md)
 
-These recipes assume the [default workflow](default-workflow.md). Replace uppercase arguments with real IDs, names, files and revisions. Use [show](commands.md#show) with `--json` to read `data.revision` immediately before a write. Include [agent identity](commands.md#options-shared-by-write-commands) when applicable.
+These recipes assume the [default workflow](default-workflow.md). Replace uppercase placeholders with real IDs, names, files and revisions. Use [show](commands.md#show) with `--json` to read `data.revision` immediately before a write. Include [agent identity](commands.md#options-shared-by-write-commands) when applicable.
 
 ## Revise a returned plan
 
@@ -11,7 +11,7 @@ Start with a reviewer request. The plan is back in `draft`. If it is still in `r
 1. Read the finding and its cited lines. Save the corrected section body without the heading in `what.md`.
 2. Run `dandori replace PLAN --person NAME --revision REV --section What --text-file what.md`.
 3. Check the result with `dandori show PLAN --json`. Use its new revision in `dandori submit PLAN --person NAME --revision NEWREV`.
-4. Ask the independent reviewer to open [the new packet](commands.md#review) and address the earlier findings. A rejected report often points to the wrong round or revision.
+4. Ask the independent reviewer to open [the new packet](commands.md#review) and address the earlier findings. If a report is rejected, check that it names the current round and revision.
 
 ## Recover from a stale revision
 

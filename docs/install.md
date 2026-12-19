@@ -11,7 +11,7 @@ git clone https://github.com/sh1ny/dandori.git
 cd dandori
 ```
 
-Choose a tag or commit before building. To reproduce a particular version, run `git switch --detach REV` with its tag or commit in place of `REV`. Otherwise stay on the default branch. Read the build tasks before running them: mise can execute project code.
+Choose a tag or commit before building. To reproduce a particular version, run `git switch --detach REV` with its tag or commit in place of `REV`. Otherwise stay on the default branch. Read the build tasks before running them, because mise runs project code.
 
 ```sh
 mise install
