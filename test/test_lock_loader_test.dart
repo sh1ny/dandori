@@ -39,8 +39,7 @@ void main() {
       loadWorkflow(
         patches: [
           layer(
-            '  - {op: remove, path: "transitions[id=story-v3-lock-tests]"}\n'
-            '  - {op: remove, path: "loops[id=test-locks]"}',
+            '  - {op: remove, path: "transitions[id=story-v3-lock-tests]"}',
           ),
         ],
       ),
