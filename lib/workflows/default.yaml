@@ -119,7 +119,7 @@ kinds:
     prefix: p
     root: true
     children: [epic, story, task]
-    createFormat: 2
+    createFormat: 3
     formats:
       - id: plan-v1
         format: 1
@@ -258,7 +258,7 @@ kinds:
     root: false
     directory: stories
     children: [task]
-    createFormat: 1
+    createFormat: 2
     formats:
       - id: story-v1
         format: 1
@@ -307,7 +307,7 @@ kinds:
     root: false
     directory: tasks
     children: []
-    createFormat: 1
+    createFormat: 2
     formats:
       - id: task-v1
         format: 1

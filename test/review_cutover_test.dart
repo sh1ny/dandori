@@ -1,5 +1,4 @@
 @Timeout(Duration(minutes: 5))
-@Tags(['pending'])
 library;
 
 import 'support/code_review.dart';

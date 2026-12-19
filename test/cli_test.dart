@@ -1,3 +1,4 @@
+import 'support/legacy_formats.dart';
 import 'support/native.dart';
 import 'support/review_round.dart' show reviewPlan, report;
 
@@ -5,7 +6,7 @@ void main() {
   test(
     'one proposal reaches completion through the public command interface',
     () async {
-      final s = Session();
+      final s = await legacyProject();
       final id = await s.create(reviewPlan(status: 'draft'));
       expect(s.item(id).fields['format'], 2);
       await s.write('submit', id, agent: author);
@@ -58,8 +59,10 @@ $(never-run) $HOME''';
       ).replaceAll('\n', '\r\n');
       final file = File.fromUri(root.uri.resolve('draft café.txt'));
       await file.writeAsBytes(utf8.encode(text));
+      final legacy = await legacyPatchArgs(root);
       for (final path in [file.path, '-']) {
         final result = await cli(cwd, [
+          ...legacy,
           'create',
           '--root',
           inner.path,

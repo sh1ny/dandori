@@ -1,10 +1,11 @@
+import 'support/legacy_formats.dart';
 import 'support/session.dart';
 
 void main() {
   test(
     'write full parent, dependency and design IDs at mixed depths',
     () async {
-      final s = Session([plan(), work(first)]);
+      final s = await legacyProject([plan(), work(first)]);
       final epic = await s.create(work(epicId), parent: '12345678');
       final story = await s.create(work(storyId), parent: epic);
       final task = await s.create(
@@ -37,9 +38,9 @@ void main() {
   );
 
   test('refuse early work, closed parents and invalid links', () async {
-    await Session([plan(status: 'passed')])
+    await (await legacyProject([plan(status: 'passed')]))
         .create(work(first), parent: planId, code: 1);
-    final s = Session([
+    final s = await legacyProject([
       plan(),
       work(first, status: 'dropped'),
       work(storyId, status: 'dropped'),

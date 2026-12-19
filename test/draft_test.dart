@@ -1,10 +1,11 @@
+import 'support/legacy_formats.dart';
 import 'support/review_round.dart';
 
 void main() {
   test(
     'creation generates distinct IDs and records the injected UTC time',
     () async {
-      final s = Session();
+      final s = await legacyProject();
       final fixture = reviewPlan(status: 'draft');
       final id = await s.create(fixture);
       expect(id, matches(RegExp(r'^p-[0-9a-f]{32}$')));

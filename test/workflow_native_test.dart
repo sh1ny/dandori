@@ -2,6 +2,7 @@
 library;
 
 import 'support/compiled.dart';
+import 'support/legacy_formats.dart';
 import 'support/publishing.dart';
 import 'support/review_round.dart' show reviewPlan;
 
@@ -10,6 +11,7 @@ void main() {
     final root = await sandbox();
     final text = body(reviewPlan(status: 'draft'));
     final args = [
+      ...await legacyPatchArgs(root),
       'create',
       '--root',
       root.path,
