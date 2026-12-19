@@ -51,17 +51,17 @@ evidenceFields:
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
 skills:
   - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
-  - {id: dandori-breakdown, version: "1.0.0", directory: skills/dandori-breakdown, sha256: 13b5ca8b0217000ad40eaac58da590b5e5899ed07b932da3f9fd3230c333d709}
-  - {id: dandori-closure, version: "1.0.0", directory: skills/dandori-closure, sha256: ae9af668dd6eb97edfdd00ad9508af8d72868a7df14ebffef804f70d1d585017}
-  - {id: dandori-code-review, version: "1.0.0", directory: skills/dandori-code-review, sha256: 55d1a677a86fd8e310e16d7b049654562e833dd9a98da39b2805bc571ff8b59a}
-  - {id: dandori-code-submit, version: "1.0.0", directory: skills/dandori-code-submit, sha256: ea40b6be2646e3d201c3f3622b04e1eb286fe642fb1dbca60b3595d6020bd815}
-  - {id: dandori-correctness, version: "1.0.0", directory: skills/dandori-correctness, sha256: 2e8ef9df4504d585b7e6390deffb3704d1f2ff0f01b024080a84edced663da1d}
+  - {id: dandori-breakdown, version: "1.1.0", directory: skills/dandori-breakdown, sha256: c091c9f825347c173d2e0fc0491fbe89389ed00e84340587281d530de7bee6f6}
+  - {id: dandori-closure, version: "1.1.0", directory: skills/dandori-closure, sha256: 73e6c2272874b6276fee03ff28abfe51e5260852167c23437ad3757d7c78c4cc}
+  - {id: dandori-code-review, version: "1.1.0", directory: skills/dandori-code-review, sha256: 6f5c4357f44318aca95bbbdfa3116a9245b1b7a9607f0c2bd9b69e3a3ac8906a}
+  - {id: dandori-code-submit, version: "1.1.0", directory: skills/dandori-code-submit, sha256: 65723f588de715d45d91d66bd0e3410afb7d2226f5504fb65977ec7ea1e15406}
+  - {id: dandori-correctness, version: "1.1.0", directory: skills/dandori-correctness, sha256: 3c3f211292257a674c25c3bd0a2a9d2585a433ac5851db5f6cad5aad7b5a7311}
   - {id: dandori-performance, version: "1.0.0", directory: skills/dandori-performance, sha256: cb6bffddfb1e0f2a2ec956f7c9de8a8dce1491409c64fd224dc59b814d8ed2e9}
-  - {id: dandori-plan, version: "1.0.0", directory: skills/dandori-plan, sha256: b4269af228eef77951ba2d03990f7712487ddcc103a302d205f34d591e4fc34f}
-  - {id: dandori-plan-review, version: "1.0.0", directory: skills/dandori-plan-review, sha256: 2680e068d87fda0199918184af330d4cc6d9af2acd08fff67f45392795ba05c2}
+  - {id: dandori-plan, version: "1.1.0", directory: skills/dandori-plan, sha256: 096f7258945e6915f51379c9655bac34aba279bd0e5d1b9e888fcde1485ca119}
+  - {id: dandori-plan-review, version: "1.1.0", directory: skills/dandori-plan-review, sha256: 053b971570d2180dc765cbfe99d738c0e478c3c9c38a12416cf6db5abca703fe}
   - {id: dandori-security, version: "1.0.0", directory: skills/dandori-security, sha256: 9ce874487606cf82a778dcc217cf36fb47aeddcda107ec8f9204161145530500}
   - {id: dandori-simplicity, version: "1.0.0", directory: skills/dandori-simplicity, sha256: f298d3c835aa72d9aa9e816e3da8549fc4ab5e02fc685aa64af8016ab57110f3}
-  - {id: dandori-task-work, version: "1.0.0", directory: skills/dandori-task-work, sha256: 664f7c1dab2e6dc9a1e6aefd5b2298da4be7fa25c74c5281dc78d3c463de2742}
+  - {id: dandori-task-work, version: "1.1.0", directory: skills/dandori-task-work, sha256: 6de70adbf1188a361b96d14d65533f8c055e5e13d7bf6f919ef9bb8456a76726}
 levels:
   - {id: low, rank: 1}
   - {id: medium, rank: 2}
