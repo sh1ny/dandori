@@ -3488,11 +3488,18 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
   final replay = ctx.graph.replays[ctx.id]!;
   final proposalState = proposalPolicyStateOf(ctx.graph, ctx.id);
   final pinnedPolicy = proposalState?.pinnedPolicy;
+  final proposalLevel = proposalState?.maxLevel;
+  final proposalRank = proposalState?.maxRank;
   final level = _levelIdForRank(ctx.graph.workflow, rank, state.pinnedPolicy);
   final submissionDigest = _canonicalJsonDigest(submission);
   final generatedChildren = releasedChildIdsOf(stored.item);
   final rawLocks = stored.item.fields['locks'];
   final locks = rawLocks is Map<String, Object?> ? rawLocks : null;
+  final changedLines = submission['changedLines'];
+  final rawChangedLines = submission['rawChangedLines'];
+  final signals = (submission['signals'] as List?)
+      ?.whereType<Fields>()
+      .toList();
 
   final report = <String, Object?>{
     'submit': submitPos,
@@ -3501,6 +3508,11 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     'submissionDigest': submissionDigest,
     'rank': rank,
     if (level != null) 'level': level,
+    if (proposalLevel != null) 'proposalLevel': proposalLevel,
+    if (proposalRank != null && proposalRank > 0) 'proposalRank': proposalRank,
+    if (changedLines is int) 'changedLines': changedLines,
+    if (rawChangedLines is int) 'rawChangedLines': rawChangedLines,
+    if (signals != null && signals.isNotEmpty) 'signals': signals,
     if (replay.latestPassPosition != null)
       'proposalPass': replay.latestPassPosition,
     if (locks != null) 'locks': locks,
@@ -3524,6 +3536,28 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     ..writeln('Candidate: $candidate')
     ..writeln('Submission: #$submitPos ($submissionDigest)')
     ..writeln('Risk rank: $rank${level != null ? ' ($level)' : ''}');
+  if (proposalLevel != null) {
+    prompt.writeln(
+      'Proposal pass level: $proposalLevel${proposalRank != null && proposalRank > 0 ? ' (rank $proposalRank)' : ''}',
+    );
+  }
+  if (changedLines is int || rawChangedLines is int) {
+    prompt.writeln(
+      'Changed lines: ${changedLines ?? rawChangedLines} counted (${rawChangedLines ?? changedLines} raw)',
+    );
+  }
+  if (signals != null && signals.isNotEmpty) {
+    prompt.writeln('Raise signals:');
+    for (final s in signals) {
+      final rule = s['rule'] ?? s['kind'];
+      final sLevel = s['level'];
+      final sLines = s['lines'];
+      final sPath = s['path'];
+      prompt.writeln(
+        '  - $rule${sLevel != null ? ' ($sLevel)' : ''}${sLines != null ? ': $sLines lines' : ''}${sPath != null ? ': $sPath' : ''}',
+      );
+    }
+  }
   if (pinnedPolicy != null) {
     prompt.writeln(
       'Pinned acceptance minimum: ${pinnedPolicy['acceptanceMinimum']} (rank ${pinnedPolicy['acceptanceMinimumRank']})',
@@ -3624,6 +3658,38 @@ Diagnostic? replayCodeReviewAcceptance(ReplayCheckContext ctx) {
       reason: 'code acceptance proposalPass does not match latest pass.',
       repair: 'Restore the bound proposal pass position.',
     );
+  }
+  final expectedLevel = _levelIdForRank(
+    ctx.workflow,
+    submission['rank'] as int,
+    st.pinnedPolicy,
+  );
+  if (expectedLevel != null && report['level'] != expectedLevel) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report.level',
+      rule: 'code_review.acceptance_mismatch',
+      reason: 'code acceptance level does not match pending submission rank.',
+      repair: 'Restore the bound level.',
+    );
+  }
+  if (ctx.latestPassLocks != null) {
+    final recordedLocks = report['locks'];
+    final matchesLocks =
+        recordedLocks is Map<String, Object?> &&
+        recordedLocks.length == ctx.latestPassLocks!.length &&
+        ctx.latestPassLocks!.entries.every(
+          (e) => recordedLocks[e.key] == e.value,
+        );
+    if (!matchesLocks) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report.locks',
+        rule: 'code_review.acceptance_mismatch',
+        reason: 'code acceptance locks do not match latest pass locks.',
+        repair: 'Restore the bound proposal locks.',
+      );
+    }
   }
   final expectedChildren = releasedChildIdsOf(ctx.item);
   if (expectedChildren != null) {

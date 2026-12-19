@@ -380,7 +380,6 @@ kinds:
           maxFiles: 128
           maxFileBytes: 2097152
           maxTotalBytes: 16777216
-          excludeLockedFromSize: true
         readSteps:
           - {id: story-v3-code-review-packet, step: codeReviewPacket, steps: [story-v3-review]}
         editRules:
