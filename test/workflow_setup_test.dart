@@ -94,7 +94,7 @@ void main() {
           await file.parent.create(recursive: true);
           await file.writeAsBytes(f.bytes);
         }
-        final dir = Directory.fromUri(config.uri.resolve('crossing/'));
+        final dir = Directory.fromUri(config.uri.resolve('crossing'));
         final outside = await dir.rename(
           root.uri.resolve('elsewhere').toFilePath(),
         );
