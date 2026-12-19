@@ -5,7 +5,9 @@ import 'code_review.dart';
 import 'configuration.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'release.dart';
 import 'review.dart';
+import 'test_lock.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -55,6 +57,7 @@ class SnapshotCheckContext {
     this.actor,
     this.terminal,
     this.edgeDestinationStepId,
+    this.inputEvidence = const {},
   });
 
   final GraphSnapshot graph;
@@ -63,6 +66,7 @@ class SnapshotCheckContext {
   final ActorPair? actor;
   final Terminal? terminal;
   final String? edgeDestinationStepId;
+  final Map<String, Object?> inputEvidence;
 }
 
 class TransitionPrepareContext {
@@ -136,6 +140,20 @@ class TransitionAsyncPrepareContext {
 typedef TransitionAsyncPrepareFn = Future<TransitionPrepareResult> Function(
   TransitionAsyncPrepareContext ctx,
 );
+
+typedef ApprovalPrepareResult = ({
+  Map<String, Object?> eventFields,
+  Map<String, String> sectionEdits,
+  Map<String, Object?> extraResultData,
+  Fields? approvalSubject,
+  String? promptSection,
+  List<Diagnostic> diagnostics,
+});
+
+typedef TransitionApprovalPrepareFn = Future<ApprovalPrepareResult> Function(
+  TransitionAsyncPrepareContext ctx,
+);
+
 typedef PromptAugmentFn = PromptAugmentResult Function(
   PromptAugmentContext ctx,
 );
@@ -226,6 +244,7 @@ class RegisteredCheck {
     this.snapshot,
     this.prepare,
     this.prepareAsync,
+    this.prepareApprovalAsync,
     this.augmentPrompt,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
@@ -236,6 +255,7 @@ class RegisteredCheck {
   final SnapshotCheckFn? snapshot;
   final TransitionPrepareFn? prepare;
   final TransitionAsyncPrepareFn? prepareAsync;
+  final TransitionApprovalPrepareFn? prepareApprovalAsync;
   final PromptAugmentFn? augmentPrompt;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
@@ -373,8 +393,8 @@ class CheckRegistry {
     }
     final allTransitions = <String>{};
     for (final kind in workflow.allKindSpecs) {
-      final seenVerdictRoles = <VerdictRole>{};
-      for (final transition in kind.transitions.values) {
+      final seenVerdictRoles = <(String, VerdictRole)>{};
+      for (final transition in kind.effectiveTransitions) {
         if (reservedCommands.contains(transition.action)) {
           throw FormatException(
             'Workflow kind "${kind.name}" transition "${transition.action}" '
@@ -388,11 +408,17 @@ class CheckRegistry {
           );
         }
         allTransitions.add(transition.action);
-        if (transition.verdictRole != null &&
-            !seenVerdictRoles.add(transition.verdictRole!)) {
-          throw FormatException(
-            'Workflow kind "${kind.name}" declares duplicate verdictRole "${transition.verdictRole!.name}".',
-          );
+        if (transition.verdictRole != null) {
+          final fromStatuses = transition.from.isEmpty
+              ? const <String>['']
+              : transition.from;
+          for (final from in fromStatuses) {
+            if (!seenVerdictRoles.add((from, transition.verdictRole!))) {
+              throw FormatException(
+                'Workflow kind "${kind.name}" declares duplicate verdictRole "${transition.verdictRole!.name}" from status "$from".',
+              );
+            }
+          }
         }
         var structuredFieldCount = 0;
         for (final fieldName in transition.requiredFields) {
@@ -420,7 +446,9 @@ class CheckRegistry {
             requiresTerminal = true;
           }
         }
-        if (requiresTerminal && structuredFieldCount > 0) {
+        if (requiresTerminal &&
+            structuredFieldCount > 0 &&
+            transition.approvalPurpose == null) {
           throw FormatException(
             'Workflow kind "${kind.name}" transition "${transition.action}" '
             'cannot combine interactive terminal confirmation with structured input.',
@@ -696,6 +724,27 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       snapshot: (ctx) {
         final kindSpec = ctx.graph.kindOf(ctx.id);
         if (kindSpec.allowedChildren.isEmpty) return null;
+        final stored = ctx.graph.byId[ctx.id];
+        if (stored != null) {
+          final releasedIds = releasedChildIdsOf(stored.item);
+          if (releasedIds != null) {
+            final missing = [
+              for (final cid in releasedIds)
+                if (!ctx.graph.byId.containsKey(cid)) cid,
+            ];
+            if (missing.isNotEmpty) {
+              return Diagnostic(
+                location: ctx.id,
+                field: 'status',
+                rule: 'graph.missing_released_child',
+                reason:
+                    '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
+                repair:
+                    'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
+              );
+            }
+          }
+        }
         final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
         if (children.isEmpty) {
           final doneLabel = kindSpec.doneStatus == null
@@ -804,6 +853,25 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       nonNegatable: true,
       augmentPrompt: augmentAcceptWithReviewAdvice,
     ),
+    'proposalPolicy': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayProposalPolicy,
+      prepare: prepareProposalPolicy,
+    ),
+    'belowAcceptanceMinimum': RegisteredCheck(
+      snapshot: checkBelowAcceptanceMinimum,
+    ),
+    'proposalAcceptancePolicy': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayProposalAcceptancePolicy,
+      augmentPrompt: augmentAcceptWithProposalPolicy,
+    ),
+    'needsCodeAcceptance': RegisteredCheck(snapshot: checkNeedsCodeAcceptance),
+    'codeReviewAcceptance': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewAcceptance,
+      prepareApprovalAsync: prepareCodeReviewAcceptanceAsync,
+    ),
     'codeReviewSubmit': RegisteredCheck(
       nonNegatable: true,
       replay: replayCodeReviewSubmit,
@@ -833,6 +901,28 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       prepareAsync: prepareCodeReviewFinishAsync,
     ),
     'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
+    'testLockManifest': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockManifestSnapshot,
+      replay: replayTestLockManifest,
+      prepareAsync: prepareTestLockManifestAsync,
+    ),
+    'testLockGrant': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockGrantSnapshot,
+      replay: replayTestLockGrant,
+      prepareApprovalAsync: prepareTestLockGrantAsync,
+    ),
+    'ancestorTestLocked': RegisteredCheck(
+      nonNegatable: true,
+      stateInvariant: true,
+      snapshot: checkAncestorTestLocked,
+    ),
+    'testLocked': RegisteredCheck(
+      nonNegatable: true,
+      stateInvariant: true,
+      snapshot: checkTestLocked,
+    ),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(

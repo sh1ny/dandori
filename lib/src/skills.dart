@@ -219,6 +219,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     triageTriggers: workflow.triageTriggers,
     designProfiles: workflow.designProfiles,
     ratingScales: workflow.ratingScales,
+    policySources: workflow.policySources,
     fromYaml: workflow.fromYaml,
   );
   return (

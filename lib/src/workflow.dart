@@ -11,6 +11,7 @@ enum SectionShape {
   prose,
   designBlocks,
   bulletList,
+  ratedBulletList,
   openQuestions,
   labeledFields,
   triageChecklist,
@@ -19,6 +20,7 @@ enum SectionShape {
 
 enum ActorRole {
   author,
+  creator,
   reviewer,
   owner,
   assignee,
@@ -346,6 +348,8 @@ class SectionSpec {
     this.id,
     this.role,
     this.requiredLabels = const [],
+    this.ratingScale,
+    this.defaultText,
   });
 
   final String? id;
@@ -353,6 +357,8 @@ class SectionSpec {
   final SectionShape shape;
   final String? role;
   final List<String> requiredLabels;
+  final String? ratingScale;
+  final String? defaultText;
 }
 
 class EditRule {
@@ -404,6 +410,7 @@ class TransitionSpec {
     this.guards = const [],
     this.triggers = const [],
     this.approvals = const [],
+    this.approvalPurpose,
   });
 
   final String? id;
@@ -428,6 +435,7 @@ class TransitionSpec {
   final List<GuardSpec> guards;
   final List<TriggerSpec> triggers;
   final List<ApprovalChannelSpec> approvals;
+  final String? approvalPurpose;
 
   ApprovalChannelSpec? approvalById(String id) {
     for (final a in approvals) {
@@ -454,6 +462,24 @@ class TransitionSpec {
     for (final e in edges)
       if (e.fromStatus == status) e,
   ];
+}
+
+class TestLockSpec {
+  const TestLockSpec({
+    required this.directory,
+    required this.marker,
+    required this.maxFiles,
+    required this.maxFileBytes,
+    required this.maxTotalBytes,
+    this.excludeLockedFromSize = false,
+  });
+
+  final String directory;
+  final String marker;
+  final int maxFiles;
+  final int maxFileBytes;
+  final int maxTotalBytes;
+  final bool excludeLockedFromSize;
 }
 
 class KindSpec {
@@ -489,11 +515,18 @@ class KindSpec {
     this.importRequiredFields = const {},
     required this.editRules,
     required this.transitions,
+    this.allTransitions = const [],
     this.readStepStatuses = const {},
     this.versions = const {},
     this.createFormat,
     this.designProfile,
     this.ratingField,
+    this.testLock,
+    this.acceptanceMinimum,
+    this.minWork,
+    this.maxWork,
+    this.generatedChildKind,
+    this.generatedChildFormat,
   });
 
   final String name;
@@ -527,13 +560,35 @@ class KindSpec {
   final Set<String> importRequiredFields;
   final List<EditRule> editRules;
   final Map<String, TransitionSpec> transitions;
+  final List<TransitionSpec> allTransitions;
   final Map<String, Set<String>> readStepStatuses;
   final Map<int, KindSpec> versions;
   final int? createFormat;
   final String? designProfile;
   final String? ratingField;
+  final TestLockSpec? testLock;
+  final String? acceptanceMinimum;
+  final int? minWork;
+  final int? maxWork;
+  final String? generatedChildKind;
+  final int? generatedChildFormat;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
+
+  Iterable<TransitionSpec> get effectiveTransitions =>
+      allTransitions.isNotEmpty ? allTransitions : transitions.values;
+
+  List<TransitionSpec> transitionsForAction(String action) => [
+    for (final t in effectiveTransitions)
+      if (t.action == action) t,
+  ];
+
+  TransitionSpec? transitionFor(String action, String fromStatus) {
+    for (final t in effectiveTransitions) {
+      if (t.action == action && t.from.contains(fromStatus)) return t;
+    }
+    return null;
+  }
 
   Set<String> get allStatuses => {...liveStatuses, ...closedStatuses};
 
@@ -593,6 +648,13 @@ class KindSpec {
     return null;
   }
 
+  SectionSpec? get ratedWorkSection {
+    for (final s in sections) {
+      if (s.shape == SectionShape.ratedBulletList) return s;
+    }
+    return null;
+  }
+
   bool isLive(String status) => liveStatuses.contains(status);
 
   bool isClosed(String status) => closedStatuses.contains(status);
@@ -640,6 +702,7 @@ class Workflow {
     this.triageTriggers = const [],
     this.designProfiles = const [],
     this.ratingScales = const [],
+    this.policySources = const [],
     this.fromYaml = false,
   });
 
@@ -674,6 +737,7 @@ class Workflow {
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
   final List<RatingScaleSpec> ratingScales;
+  final List<({String name, String sha256})> policySources;
   final bool fromYaml;
 
   ReviewerSpec? reviewerById(String id) {
@@ -778,7 +842,27 @@ class Workflow {
     for (final spec in allKindSpecs) ...spec.allStatuses,
   };
 
-  KindSpec get rootKind => kinds.values.firstWhere((spec) => spec.isRoot);
+  List<KindSpec> get rootKinds => [
+    for (final spec in kinds.values)
+      if (spec.isRoot) spec,
+  ];
+
+  KindSpec? rootKindForPrefix(String prefix) {
+    final spec = kindForPrefix(prefix);
+    return (spec != null && spec.isRoot) ? spec : null;
+  }
+
+  KindSpec get rootKind {
+    final roots = rootKinds;
+    if (roots.length != 1) {
+      throw StateError(
+        roots.isEmpty
+            ? 'Workflow declares no root kinds.'
+            : 'Workflow declares multiple root kinds (${roots.map((k) => k.name).join(', ')}); resolve roots by prefix or kind instead of rootKind.',
+      );
+    }
+    return roots.single;
+  }
 
   Set<String> expectedLockKeys(KindSpec kindSpec) => {
     ...kindSpec.lockedSections,
@@ -788,7 +872,8 @@ class Workflow {
   /// Returns all distinct transition action names defined across all kinds and
   /// format versions.
   Set<String> get transitionActions => {
-    for (final spec in allKindSpecs) ...spec.transitions.keys,
+    for (final spec in allKindSpecs)
+      for (final t in spec.effectiveTransitions) t.action,
   };
 }
 
@@ -825,5 +910,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,
       ratingScales: workflow.ratingScales,
+      policySources: workflow.policySources,
       fromYaml: workflow.fromYaml,
     );

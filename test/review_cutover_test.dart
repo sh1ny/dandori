@@ -5,8 +5,8 @@ import 'support/code_review.dart';
 import 'support/compiled.dart';
 
 void main() {
-  test('unpatched default completes a new story beside old formats', () async {
-    final c = await Scene.open(defaults: true);
+  test('story format 2 still completes beside old formats', () async {
+    final c = await Scene.open();
     expect(c.s.item(c.id).fields['format'], 2);
     expect(c.s.store.rows.last.item.fields['format'], 2);
     await c.submit();

@@ -231,6 +231,8 @@ class MarkdownCodec implements DocumentCodec {
     final raw = _renderRawSections(kindSpec, item.sections);
     final identityValues = [
       for (final key in workflow.identityLockFields) '${item.fields[key]}',
+      if (kindSpec.allowsAssignee && item.fields.containsKey('assignee'))
+        'assignee=${item.fields['assignee']}',
     ].join('\n');
 
     final result = <String, String>{
@@ -1143,7 +1145,7 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
 
   for (final spec in kindSpec.sections) {
     final body = item.sections[spec.name]!;
-    validateSectionBody(spec, body, codec);
+    validateSectionBody(spec, body, codec, kindSpec: kindSpec);
   }
 
   if (kindSpec.designProfile != null) {
@@ -1198,7 +1200,12 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
   }
 }
 
-void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
+void validateSectionBody(
+  SectionSpec spec,
+  String body,
+  DocumentCodec codec, {
+  KindSpec? kindSpec,
+}) {
   if (body.trim().isEmpty) {
     throw FormatException('Section "${spec.name}" must be nonblank.');
   }
@@ -1215,6 +1222,16 @@ void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
     case SectionShape.bulletList:
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateBulletList(body, spec.name);
+    case SectionShape.ratedBulletList:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
+      parseRatedBulletList(
+        body,
+        codec.workflow,
+        spec.ratingScale!,
+        sectionName: spec.name,
+        minWork: kindSpec?.minWork,
+        maxWork: kindSpec?.maxWork,
+      );
     case SectionShape.openQuestions:
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       validateOpenQuestions(body);
@@ -1383,8 +1400,29 @@ bool _isValidDesignReferenceSyntax(String ref, Workflow workflow) {
   final targetId = ref.substring(0, hash);
   final key = ref.substring(hash + 1);
   final idMatch = fullIdPattern.firstMatch(targetId);
-  if (idMatch == null || idMatch.group(1) != workflow.rootKind.prefix) {
+  if (idMatch == null ||
+      workflow.rootKindForPrefix(idMatch.group(1)!) == null) {
     return false;
   }
   return designKeyPattern.hasMatch(key);
+}
+
+final RegExp _sectionMessagePattern = RegExp(r'^Section "([^"]+)"');
+
+/// Extracts the failing section name from a validation [FormatException]
+/// message when it targets a declared section on [kindSpec].
+String? extractSectionErrorField(String message, KindSpec? kindSpec) {
+  if (kindSpec == null) return null;
+  final match = _sectionMessagePattern.firstMatch(message);
+  if (match != null) {
+    final name = match.group(1)!;
+    if (kindSpec.sectionByName(name) != null) return name;
+  }
+  final designSec = kindSpec.designSection;
+  if (designSec != null &&
+      (message.startsWith('${designSec.name} ') ||
+          message.startsWith('${designSec.name}#'))) {
+    return designSec.name;
+  }
+  return null;
 }

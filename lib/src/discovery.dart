@@ -4,7 +4,9 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'review.dart';
 import 'skills.dart' show setupInstallHint;
+import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -402,6 +404,13 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
 
   final guidance = computeNextGuidanceDetails(graph, id);
   final triage = evaluateItemTriage(item, graph.codec);
+  final policyState = proposalPolicyStateOf(graph, id);
+  final effectiveRisk =
+      (triage != null &&
+          policyState != null &&
+          policyState.maxRank > triage.effectiveLevel.rank)
+      ? policyState.maxLevel!
+      : triage?.effectiveLevel.id;
   final skill = buildStepSkillPayload(graph, id);
 
   return {
@@ -411,7 +420,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     if (graph.workflow.skills.isNotEmpty) 'skill': skill,
     if (triage != null) ...{
       'tier': triage.tier,
-      'risk': triage.effectiveLevel.id,
+      'risk': effectiveRisk,
       'triage': [
         for (final row in triage.entries)
           {
@@ -445,9 +454,17 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     return (text: 'Item is $status; no further action.', command: null);
   }
 
+  final loopCounts = countCommittedLoopCrossings(
+    stored.item,
+    graph.workflow,
+    kindSpec,
+  );
   final candidates = [
-    for (final t in kindSpec.transitions.values)
-      if (t.from.contains(status) && t.suggest) t,
+    for (final t in kindSpec.effectiveTransitions)
+      if (t.from.contains(status) &&
+          t.suggest &&
+          !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
+        t,
   ];
   if (candidates.isEmpty) {
     return (
@@ -582,7 +599,10 @@ String _formatTransitionGuidance({
       needsTerminal
           ? 'Assignee $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
           : '$command (assignee: $person acting directly, or add [--agent AGENT] when acting for $person)',
-    ActorRole.author || ActorRole.reviewer || ActorRole.authorOrOwner =>
+    ActorRole.author ||
+    ActorRole.creator ||
+    ActorRole.reviewer ||
+    ActorRole.authorOrOwner =>
       needsTerminal
           ? '${actorRoleLabel(role)} $person must confirm at a terminal: $command (optional [--agent AGENT])'
           : '$command (optional [--agent AGENT])',
@@ -591,6 +611,7 @@ String _formatTransitionGuidance({
 
 String actorRoleLabel(ActorRole role) => switch (role) {
   ActorRole.author => 'author',
+  ActorRole.creator => 'author',
   ActorRole.reviewer => 'reviewer',
   ActorRole.owner => 'owner',
   ActorRole.assignee => 'assignee',
@@ -603,6 +624,7 @@ bool actorRoleAllowsAgent(ActorRole role) => switch (role) {
   ActorRole.owner => false,
   ActorRole.directPerson => false,
   ActorRole.author => true,
+  ActorRole.creator => true,
   ActorRole.reviewer => true,
   ActorRole.assignee => true,
   ActorRole.authorOrOwner => true,
@@ -613,6 +635,8 @@ String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
       ActorRole.owner => graph.effectiveOwnerOf(id),
       ActorRole.assignee => graph.effectiveAssigneeOf(id),
       ActorRole.author => '<author>',
+      ActorRole.creator =>
+        graph.replays[id]?.createAuthor?.person ?? '<author>',
       ActorRole.reviewer => '<reviewer>',
       ActorRole.directPerson => '<person>',
       ActorRole.authorOrOwner => graph.effectiveOwnerOf(id),
@@ -808,19 +832,41 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   }
 
   final children = graph.childrenByParent[id] ?? const <String>[];
-  if (children.isEmpty) return null;
   final hasLiveChild = children.any(
     (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
   );
-  if (hasLiveChild) return null;
+  final lockTransition = (kindSpec.testLock != null && !isTestLocked(graph, id))
+      ? findTestLockTransition(kindSpec)
+      : null;
+  final awaitingLock =
+      lockTransition != null &&
+      (lockTransition.from.contains(status) ||
+          status == kindSpec.blockedStatus);
 
-  final targetTransition = (status == kindSpec.blockedStatus)
+  if (!awaitingLock) {
+    if (children.isEmpty) return null;
+    if (hasLiveChild) return null;
+  }
+
+  final stored = graph.byId[id]!;
+  final loopCounts = countCommittedLoopCrossings(
+    stored.item,
+    graph.workflow,
+    kindSpec,
+  );
+  final targetTransition = awaitingLock
+      ? lockTransition
+      : (status == kindSpec.blockedStatus)
       ? _completionTransitionOf(kindSpec)
-      : (_nextSuggestedTransitionFrom(kindSpec, status) ??
+      : (_nextSuggestedTransitionFrom(
+              graph.workflow,
+              kindSpec,
+              status,
+              loopCounts,
+            ) ??
             _completionTransitionOf(kindSpec));
   if (targetTransition == null) return null;
 
-  final stored = graph.byId[id]!;
   final responsible = suggestedPersonForRole(graph, id, targetTransition.actor);
   final command = formatTransitionCommand(
     graph: graph,
@@ -981,7 +1027,10 @@ String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
     'direct person only ($person; --agent is forbidden)',
   ActorRole.assignee =>
     'assignee ($person acting directly, or with optional [--agent AGENT])',
-  ActorRole.author || ActorRole.reviewer || ActorRole.authorOrOwner =>
+  ActorRole.author ||
+  ActorRole.creator ||
+  ActorRole.reviewer ||
+  ActorRole.authorOrOwner =>
     '${actorRoleLabel(role)} ($person; optional [--agent AGENT])',
 };
 
@@ -1046,9 +1095,34 @@ String renderNoReadyPlain(
   return buffer.toString();
 }
 
-TransitionSpec? _nextSuggestedTransitionFrom(KindSpec kindSpec, String status) {
-  for (final transition in kindSpec.transitions.values) {
-    if (transition.suggest && transition.from.contains(status)) {
+bool _isTransitionLoopExhausted(
+  Workflow workflow,
+  TransitionSpec transition,
+  String status,
+  Map<String, int> loopCounts,
+) {
+  final edges = transition.edgesFromStatus(status);
+  if (edges.isEmpty) return false;
+  for (final edge in edges) {
+    final loopId = edge.loop;
+    if (loopId == null) return false;
+    final spec = workflow.loops[loopId];
+    if (spec == null) return false;
+    if ((loopCounts[loopId] ?? 0) < spec.limit) return false;
+  }
+  return true;
+}
+
+TransitionSpec? _nextSuggestedTransitionFrom(
+  Workflow workflow,
+  KindSpec kindSpec,
+  String status,
+  Map<String, int> loopCounts,
+) {
+  for (final transition in kindSpec.effectiveTransitions) {
+    if (transition.suggest &&
+        transition.from.contains(status) &&
+        !_isTransitionLoopExhausted(workflow, transition, status, loopCounts)) {
       return transition;
     }
   }
@@ -1058,7 +1132,7 @@ TransitionSpec? _nextSuggestedTransitionFrom(KindSpec kindSpec, String status) {
 TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
   final done = kindSpec.doneStatus;
   if (done == null) return null;
-  for (final transition in kindSpec.transitions.values) {
+  for (final transition in kindSpec.effectiveTransitions) {
     if (transition.targetStatuses.contains(done)) return transition;
   }
   return null;
@@ -1073,6 +1147,7 @@ String _explainNoReadyTask(
   var hasActive = false;
   var hasBlocked = false;
   var hasWaitingOnDeps = false;
+  String? waitingOnGuardReason;
   var hasAnyExecutable = false;
 
   for (final id in graph.orderedIds) {
@@ -1098,7 +1173,26 @@ String _explainNoReadyTask(
     } else if (graph.hasBlockedAncestor(id)) {
       hasBlocked = true;
     } else {
-      hasWaitingOnDeps = true;
+      final act = kindSpec.activationTransition!;
+      Diagnostic? guardFailure;
+      for (final checkName in act.checks) {
+        final reg = graph.registry.lookup(checkName);
+        if (reg.snapshot != null) {
+          final diag = reg.snapshot!(
+            SnapshotCheckContext(graph: graph, id: id, action: act.action),
+          );
+          if (diag != null) {
+            guardFailure = diag;
+            break;
+          }
+        }
+      }
+      if (guardFailure != null &&
+          guardFailure.rule != 'graph.dependency_incomplete') {
+        waitingOnGuardReason ??= guardFailure.reason;
+      } else {
+        hasWaitingOnDeps = true;
+      }
     }
   }
 
@@ -1110,6 +1204,9 @@ String _explainNoReadyTask(
   }
   if (hasBlocked) {
     return 'Remaining live work is blocked.';
+  }
+  if (waitingOnGuardReason != null) {
+    return waitingOnGuardReason;
   }
   if (hasWaitingOnDeps) {
     return 'Remaining open work is waiting on unfinished dependencies.';

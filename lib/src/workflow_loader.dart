@@ -11,6 +11,7 @@ import 'configuration.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
 import 'skills.dart';
+import 'test_lock.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'yaml_subset.dart';
@@ -111,11 +112,26 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
+  'testLock',
+  'acceptanceMinimum',
+  'minWork',
+  'maxWork',
+  'generatedChildKind',
+  'generatedChildFormat',
   'fields',
   'sections',
   'import',
   'editRules',
   'readSteps',
+};
+
+const Set<String> _testLockKeys = {
+  'directory',
+  'marker',
+  'maxFiles',
+  'maxFileBytes',
+  'maxTotalBytes',
+  'excludeLockedFromSize',
 };
 
 const Set<String> _stepKeys = {
@@ -150,6 +166,7 @@ const Set<String> _transitionKeys = {
   'suggest',
   'successNote',
   'approvals',
+  'approvalPurpose',
   'triggers',
 };
 
@@ -193,6 +210,8 @@ const Set<String> _sectionKeys = {
   'shape',
   'role',
   'requiredLabels',
+  'ratingScale',
+  'defaultText',
 };
 const Set<String> _evidenceFieldKeys = {
   'id',
@@ -277,11 +296,12 @@ compileWorkflowNodeAsync(
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
   Map<String, List<int>> resources = const {},
+  List<({String name, String sha256})> policySources = const [],
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
-  final compiler = _WorkflowCompiler(root);
+  final compiler = _WorkflowCompiler(root, policySources: policySources);
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
@@ -502,6 +522,12 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
+    required this.testLock,
+    required this.acceptanceMinimum,
+    required this.minWork,
+    required this.maxWork,
+    required this.generatedChildKind,
+    required this.generatedChildFormat,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -526,6 +552,12 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
+  final TestLockSpec? testLock;
+  final String? acceptanceMinimum;
+  final int? minWork;
+  final int? maxWork;
+  final String? generatedChildKind;
+  final int? generatedChildFormat;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -623,9 +655,10 @@ class _CompiledIntermediate {
 }
 
 class _WorkflowCompiler {
-  _WorkflowCompiler(this.root);
+  _WorkflowCompiler(this.root, {this.policySources = const []});
 
   final YamlMapNode root;
+  final List<({String name, String sha256})> policySources;
 
   Never _fail(YamlNode node, String message) {
     throw FormatException('${node.location}: $message');
@@ -815,6 +848,7 @@ class _WorkflowCompiler {
     final raw = _reqString(map, key);
     return switch (raw) {
       'author' => ActorRole.author,
+      'creator' => ActorRole.creator,
       'reviewer' => ActorRole.reviewer,
       'owner' => ActorRole.owner,
       'assignee' => ActorRole.assignee,
@@ -831,6 +865,7 @@ class _WorkflowCompiler {
       'prose' => SectionShape.prose,
       'designBlocks' => SectionShape.designBlocks,
       'bulletList' => SectionShape.bulletList,
+      'ratedBulletList' => SectionShape.ratedBulletList,
       'openQuestions' => SectionShape.openQuestions,
       'labeledFields' => SectionShape.labeledFields,
       'triageChecklist' => SectionShape.triageChecklist,
@@ -1659,12 +1694,47 @@ class _WorkflowCompiler {
                     unique: true,
                   ),
                 );
+          final ratingScale = _optString(smap, 'ratingScale');
+          if (shape == SectionShape.ratedBulletList) {
+            if (ratingScale == null) {
+              _fail(
+                smap,
+                'Section "$sid" with shape "ratedBulletList" requires a ratingScale.',
+              );
+            }
+            if (!ratingScalesById.containsKey(ratingScale)) {
+              _fail(
+                smap['ratingScale']!,
+                'Section "$sid" references unknown ratingScale "$ratingScale".',
+              );
+            }
+            if (sections.any((s) => s.shape == SectionShape.ratedBulletList)) {
+              _fail(
+                smap,
+                'Format "$fid" cannot declare more than one ratedBulletList section.',
+              );
+            }
+          } else if (ratingScale != null) {
+            _fail(
+              smap['ratingScale']!,
+              'Section "$sid" ratingScale is only supported for shape "ratedBulletList".',
+            );
+          }
+          final defaultText = _optString(smap, 'defaultText');
+          if (defaultText != null && defaultText.trim().isEmpty) {
+            _fail(
+              smap['defaultText']!,
+              'Section "$sid" defaultText must not be blank.',
+            );
+          }
           final spec = SectionSpec(
             sname,
             shape,
             id: sid,
             role: role,
             requiredLabels: requiredLabels,
+            ratingScale: ratingScale,
+            defaultText: defaultText,
           );
           sections.add(spec);
           sectionById[sid] = spec;
@@ -1869,6 +1939,112 @@ class _WorkflowCompiler {
           }
         }
 
+        TestLockSpec? testLock;
+        final testLockNode = fmap['testLock'];
+        if (testLockNode != null) {
+          final tmap = _asMap(testLockNode, 'format "$fid" testLock');
+          _checkClosedKeys(tmap, _testLockKeys, 'format "$fid" testLock');
+          final directory = _reqString(tmap, 'directory');
+          final dirErr = validateTestLockDirectory(directory);
+          if (dirErr != null) {
+            _fail(tmap['directory'] ?? tmap, 'Format "$fid" testLock $dirErr');
+          }
+          final marker = _reqString(tmap, 'marker');
+          final markerErr = validateTestLockMarker(marker);
+          if (markerErr != null) {
+            _fail(tmap['marker'] ?? tmap, 'Format "$fid" testLock $markerErr');
+          }
+          final maxFiles = _optInt(tmap, 'maxFiles') ?? 128;
+          if (maxFiles < 1) {
+            _fail(
+              tmap['maxFiles'] ?? tmap,
+              'Format "$fid" testLock maxFiles must be >= 1.',
+            );
+          }
+          final maxFileBytes = _optInt(tmap, 'maxFileBytes') ?? 2097152;
+          if (maxFileBytes < 1) {
+            _fail(
+              tmap['maxFileBytes'] ?? tmap,
+              'Format "$fid" testLock maxFileBytes must be >= 1.',
+            );
+          }
+          final maxTotalBytes = _optInt(tmap, 'maxTotalBytes') ?? 16777216;
+          if (maxTotalBytes < maxFileBytes) {
+            _fail(
+              tmap['maxTotalBytes'] ?? tmap,
+              'Format "$fid" testLock maxTotalBytes must be >= maxFileBytes.',
+            );
+          }
+          final excludeLockedFromSize = _optBool(
+            tmap,
+            'excludeLockedFromSize',
+            false,
+          );
+          testLock = TestLockSpec(
+            directory: directory,
+            marker: marker,
+            maxFiles: maxFiles,
+            maxFileBytes: maxFileBytes,
+            maxTotalBytes: maxTotalBytes,
+            excludeLockedFromSize: excludeLockedFromSize,
+          );
+        }
+
+        final acceptanceMinimum = _optString(fmap, 'acceptanceMinimum');
+        if (acceptanceMinimum != null &&
+            !levelsById.containsKey(acceptanceMinimum)) {
+          _fail(
+            fmap['acceptanceMinimum']!,
+            'Format "$fid" acceptanceMinimum "$acceptanceMinimum" is not a declared level.',
+          );
+        }
+        final minWork = _optInt(fmap, 'minWork');
+        final maxWork = _optInt(fmap, 'maxWork');
+        if (minWork != null && minWork < 1) {
+          _fail(fmap['minWork']!, 'Format "$fid" minWork must be >= 1.');
+        }
+        if (maxWork != null && maxWork < 1) {
+          _fail(fmap['maxWork']!, 'Format "$fid" maxWork must be >= 1.');
+        }
+        if (minWork != null && maxWork != null && minWork > maxWork) {
+          _fail(
+            fmap['minWork']!,
+            'Format "$fid" minWork ($minWork) cannot exceed maxWork ($maxWork).',
+          );
+        }
+        final hasRatedWork = sections.any(
+          (s) => s.shape == SectionShape.ratedBulletList,
+        );
+        if ((minWork != null || maxWork != null) && !hasRatedWork) {
+          _fail(
+            fmap['minWork'] ?? fmap['maxWork']!,
+            'Format "$fid" declares minWork/maxWork without a ratedBulletList section.',
+          );
+        }
+
+        final generatedChildKind = _optString(fmap, 'generatedChildKind');
+        final generatedChildFormat = _optInt(fmap, 'generatedChildFormat');
+        if ((generatedChildKind == null) != (generatedChildFormat == null)) {
+          _fail(
+            fmap['generatedChildKind'] ?? fmap['generatedChildFormat']!,
+            'Format "$fid" must declare both generatedChildKind and generatedChildFormat together.',
+          );
+        }
+        if (generatedChildKind != null) {
+          if (!children.contains(generatedChildKind)) {
+            _fail(
+              fmap['generatedChildKind']!,
+              'Format "$fid" generatedChildKind "$generatedChildKind" is not in kind "$id" children.',
+            );
+          }
+          if (!hasRatedWork) {
+            _fail(
+              fmap['generatedChildKind']!,
+              'Format "$fid" declares generatedChildKind without a ratedBulletList section.',
+            );
+          }
+        }
+
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -1886,6 +2062,12 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
+          testLock: testLock,
+          acceptanceMinimum: acceptanceMinimum,
+          minWork: minWork,
+          maxWork: maxWork,
+          generatedChildKind: generatedChildKind,
+          generatedChildFormat: generatedChildFormat,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -1918,10 +2100,10 @@ class _WorkflowCompiler {
       kindsById[id] = pk;
     }
 
-    if (rootCount != 1) {
+    if (rootCount < 1) {
       _fail(
         kindsNode,
-        'Workflow must declare exactly one root kind (found $rootCount).',
+        'Workflow must declare at least one root kind (found 0).',
       );
     }
 
@@ -1939,6 +2121,46 @@ class _WorkflowCompiler {
             pk.node['children']!,
             'Kind "${pk.id}" cannot declare root kind "$childId" as a child.',
           );
+        }
+      }
+      for (final pf in pk.formats) {
+        if (pf.generatedChildKind != null && pf.generatedChildFormat != null) {
+          final targetKind = kindsById[pf.generatedChildKind!];
+          _ParsedFormat? targetFormat;
+          if (targetKind != null) {
+            for (final f in targetKind.formats) {
+              if (f.formatNumber == pf.generatedChildFormat) {
+                targetFormat = f;
+                break;
+              }
+            }
+          }
+          if (targetFormat == null) {
+            _fail(
+              pf.node['generatedChildFormat']!,
+              'Format "${pf.id}" generatedChildFormat ${pf.generatedChildFormat} is not declared on kind "${pf.generatedChildKind}".',
+            );
+          }
+          final childDescName = targetFormat.descriptionSectionId == null
+              ? null
+              : targetFormat
+                    .sectionById[targetFormat.descriptionSectionId!]
+                    ?.name;
+          final rootHasCriteria = pf.sections.any((s) => s.role == 'criteria');
+          for (final sec in targetFormat.sections) {
+            final isKnownSource =
+                sec.shape == SectionShape.triageChecklist ||
+                sec.shape == SectionShape.designDetail ||
+                sec.name == childDescName ||
+                (sec.role == 'criteria' && rootHasCriteria) ||
+                sec.defaultText != null;
+            if (!isKnownSource) {
+              _fail(
+                pf.node['generatedChildFormat']!,
+                'Format "${pf.id}" generated child "${targetFormat.id}" section "${sec.name}" has no generation source or defaultText.',
+              );
+            }
+          }
         }
       }
     }
@@ -2887,6 +3109,22 @@ class _WorkflowCompiler {
         for (final g in guards) g.name,
       ]);
 
+      final approvalPurpose = _optString(tmap, 'approvalPurpose');
+      if (approvalPurpose != null) {
+        if (!validWorkflowIdPattern.hasMatch(approvalPurpose)) {
+          _fail(
+            tmap['approvalPurpose']!,
+            'Transition "$tid" approvalPurpose "$approvalPurpose" is not a valid ID.',
+          );
+        }
+        if (approvals.isEmpty) {
+          _fail(
+            tmap['approvalPurpose']!,
+            'Transition "$tid" declares approvalPurpose "$approvalPurpose" without approvals.',
+          );
+        }
+      }
+
       final spec = TransitionSpec(
         id: tid,
         action: command,
@@ -2912,6 +3150,7 @@ class _WorkflowCompiler {
           for (final t in parsedTriggers) t.spec,
         ]),
         approvals: List<ApprovalChannelSpec>.unmodifiable(approvals),
+        approvalPurpose: approvalPurpose,
       );
 
       parsedTransitions.add(
@@ -3031,6 +3270,47 @@ class _WorkflowCompiler {
         }
       }
 
+      // Validate testLock <-> testLockManifest transition pairing on this format.
+      final lockTransitions = [
+        for (final pt in formatTransitions)
+          if (pt.spec.checks.contains(testLockManifestCheckName)) pt,
+      ];
+      if (pf.testLock != null) {
+        if (lockTransitions.isEmpty) {
+          _fail(
+            pf.node['testLock'] ?? pf.node,
+            'Format "${pf.id}" declares testLock without a transition carrying "$testLockManifestCheckName".',
+          );
+        }
+        if (lockTransitions.length > 1) {
+          _fail(
+            lockTransitions[1].node,
+            'Format "${pf.id}" declares more than one transition carrying "$testLockManifestCheckName".',
+          );
+        }
+      } else if (lockTransitions.isNotEmpty) {
+        _fail(
+          lockTransitions.first.node,
+          'Transition "${lockTransitions.first.id}" carries "$testLockManifestCheckName" on format "${pf.id}" which does not declare testLock.',
+        );
+      }
+      for (final pt in formatTransitions) {
+        if (pt.spec.checks.contains(testLockGrantCheckName)) {
+          if (pf.testLock == null) {
+            _fail(
+              pt.node,
+              'Transition "${pt.id}" carries "$testLockGrantCheckName" on format "${pf.id}" which does not declare testLock.',
+            );
+          }
+          if (pt.spec.approvalPurpose == null) {
+            _fail(
+              pt.node,
+              'Transition "${pt.id}" carries "$testLockGrantCheckName" without declaring approvalPurpose.',
+            );
+          }
+        }
+      }
+
       // 2. Acyclicity after removing all loop-marked edges (including self-edges).
       final unmarkedAdj = <String, List<({String to, YamlMapNode node})>>{};
       for (final edge in allDirected) {
@@ -3058,21 +3338,24 @@ class _WorkflowCompiler {
 
     // Build immutable KindSpecs per format and assemble Workflow.
     final transitionsByFormat = <String, Map<String, TransitionSpec>>{};
+    final allTransitionsByFormat = <String, List<TransitionSpec>>{};
     for (final pt in parsedTransitions) {
       final fmtMap = transitionsByFormat.putIfAbsent(pt.formatRef, () => {});
-      // If two transitions in the same format share a command (different source
-      // steps), merge their edges/metadata cleanly? Wait: in dandori each
-      // command per format has one transition or distinct sources. Let's check:
-      // if two transitions in the same format share a command name, reject or
-      // merge? If they have the same command name and different from-steps,
-      // reject unless same actor/fields or store per (format, command) cleanly.
-      if (fmtMap.containsKey(pt.command)) {
-        _fail(
-          pt.node,
-          'Format "${pt.formatRef}" declares duplicate transition command "${pt.command}".',
-        );
+      final fmtList = allTransitionsByFormat.putIfAbsent(
+        pt.formatRef,
+        () => <TransitionSpec>[],
+      );
+      for (final existing in fmtList) {
+        if (existing.action != pt.command) continue;
+        if (existing.from.any(pt.spec.from.contains)) {
+          _fail(
+            pt.node,
+            'Format "${pt.formatRef}" declares overlapping transitions for command "${pt.command}".',
+          );
+        }
       }
-      fmtMap[pt.command] = pt.spec;
+      fmtList.add(pt.spec);
+      fmtMap.putIfAbsent(pt.command, () => pt.spec);
     }
 
     final kindsMap = <String, KindSpec>{};
@@ -3207,10 +3490,19 @@ class _WorkflowCompiler {
           importRequiredFields: importReqFields,
           editRules: editRules,
           transitions: fTransitions,
+          allTransitions: List<TransitionSpec>.unmodifiable(
+            allTransitionsByFormat[pf.id] ?? const <TransitionSpec>[],
+          ),
           readStepStatuses: readStepStatuses,
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
+          testLock: pf.testLock,
+          acceptanceMinimum: pf.acceptanceMinimum,
+          minWork: pf.minWork,
+          maxWork: pf.maxWork,
+          generatedChildKind: pf.generatedChildKind,
+          generatedChildFormat: pf.generatedChildFormat,
         );
       }
 
@@ -3252,11 +3544,18 @@ class _WorkflowCompiler {
         importRequiredFields: primary.importRequiredFields,
         editRules: primary.editRules,
         transitions: primary.transitions,
+        allTransitions: primary.allTransitions,
         readStepStatuses: primary.readStepStatuses,
         versions: unmodifiableVersions,
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
+        testLock: primary.testLock,
+        acceptanceMinimum: primary.acceptanceMinimum,
+        minWork: primary.minWork,
+        maxWork: primary.maxWork,
+        generatedChildKind: primary.generatedChildKind,
+        generatedChildFormat: primary.generatedChildFormat,
       );
     }
 
@@ -3298,6 +3597,9 @@ class _WorkflowCompiler {
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
       reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
       raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
+      policySources: List<({String name, String sha256})>.unmodifiable(
+        policySources,
+      ),
       fromYaml: true,
     );
 
@@ -3436,7 +3738,7 @@ class _WorkflowCompiler {
     }
     // 4. Validate transition approval providers against registered approval handlers.
     for (final kind in workflow.allKindSpecs) {
-      for (final transition in kind.transitions.values) {
+      for (final transition in kind.effectiveTransitions) {
         for (final binding in transition.approvals) {
           if (binding.provider == workflow.terminalApprovalProvider) continue;
           final handler = registry.handler(binding.provider);

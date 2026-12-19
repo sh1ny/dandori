@@ -352,7 +352,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     bool needsFirstInitGitignore = false,
   }) {
     final workflow = codec.workflow;
-    final rootKind = workflow.rootKind;
+    final rootKinds = workflow.rootKinds;
     const rootFileName = 'plan.md';
     final kindByDirName = <String, KindSpec>{
       for (final kind in workflow.kinds.values)
@@ -472,13 +472,19 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       }
 
       final folderMatch = fullIdPattern.firstMatch(planFolderName);
-      if (folderMatch == null || folderMatch.group(1) != rootKind.prefix) {
+      final folderKind = folderMatch == null
+          ? null
+          : workflow.rootKindForPrefix(folderMatch.group(1)!);
+      if (folderKind == null) {
+        final expectedFormats = rootKinds
+            .map((k) => '"${k.prefix}-<32 lowercase hex>"')
+            .join(' or ');
         diagnostics.add(
           Diagnostic(
             location: planFolderName,
             rule: 'store.casing',
             reason:
-                'Plan folder "$planFolderName" does not match "${rootKind.prefix}-<32 lowercase hex>".',
+                'Plan folder "$planFolderName" does not match $expectedFormats.',
             repair: 'Rename the folder to the exact lowercase root ID.',
           ),
         );
@@ -528,16 +534,18 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
             );
             continue;
           }
-          _readRecordFile(
-            filePath: child.path,
-            expectedPlanId: planFolderName,
-            expectedKind: rootKind,
-            expectedId: planFolderName,
-            codec: codec,
-            rows: rows,
-            pathsById: pathsById,
-            diagnostics: diagnostics,
-          );
+          if (folderKind != null) {
+            _readRecordFile(
+              filePath: child.path,
+              expectedPlanId: planFolderName,
+              expectedKind: folderKind,
+              expectedId: planFolderName,
+              codec: codec,
+              rows: rows,
+              pathsById: pathsById,
+              diagnostics: diagnostics,
+            );
+          }
           continue;
         }
 

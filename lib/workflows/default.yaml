@@ -46,20 +46,22 @@ evidenceFields:
   - {id: locks, kind: locksMap}
   - {id: section, kind: editSectionTarget}
   - {id: sections, kind: orderedSectionList}
+  - {id: policy, kind: structuredJson}
+  - {id: acceptance, kind: structuredJson}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
 skills:
   - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
-  - {id: dandori-breakdown, version: "1.0.0", directory: skills/dandori-breakdown, sha256: 13b5ca8b0217000ad40eaac58da590b5e5899ed07b932da3f9fd3230c333d709}
-  - {id: dandori-closure, version: "1.0.0", directory: skills/dandori-closure, sha256: ae9af668dd6eb97edfdd00ad9508af8d72868a7df14ebffef804f70d1d585017}
-  - {id: dandori-code-review, version: "1.0.0", directory: skills/dandori-code-review, sha256: 55d1a677a86fd8e310e16d7b049654562e833dd9a98da39b2805bc571ff8b59a}
-  - {id: dandori-code-submit, version: "1.0.0", directory: skills/dandori-code-submit, sha256: ea40b6be2646e3d201c3f3622b04e1eb286fe642fb1dbca60b3595d6020bd815}
-  - {id: dandori-correctness, version: "1.0.0", directory: skills/dandori-correctness, sha256: 2e8ef9df4504d585b7e6390deffb3704d1f2ff0f01b024080a84edced663da1d}
+  - {id: dandori-breakdown, version: "1.1.0", directory: skills/dandori-breakdown, sha256: c091c9f825347c173d2e0fc0491fbe89389ed00e84340587281d530de7bee6f6}
+  - {id: dandori-closure, version: "1.1.0", directory: skills/dandori-closure, sha256: 73e6c2272874b6276fee03ff28abfe51e5260852167c23437ad3757d7c78c4cc}
+  - {id: dandori-code-review, version: "1.1.0", directory: skills/dandori-code-review, sha256: 6f5c4357f44318aca95bbbdfa3116a9245b1b7a9607f0c2bd9b69e3a3ac8906a}
+  - {id: dandori-code-submit, version: "1.1.0", directory: skills/dandori-code-submit, sha256: 65723f588de715d45d91d66bd0e3410afb7d2226f5504fb65977ec7ea1e15406}
+  - {id: dandori-correctness, version: "1.1.0", directory: skills/dandori-correctness, sha256: 3c3f211292257a674c25c3bd0a2a9d2585a433ac5851db5f6cad5aad7b5a7311}
   - {id: dandori-performance, version: "1.0.0", directory: skills/dandori-performance, sha256: cb6bffddfb1e0f2a2ec956f7c9de8a8dce1491409c64fd224dc59b814d8ed2e9}
-  - {id: dandori-plan, version: "1.0.0", directory: skills/dandori-plan, sha256: b4269af228eef77951ba2d03990f7712487ddcc103a302d205f34d591e4fc34f}
-  - {id: dandori-plan-review, version: "1.0.0", directory: skills/dandori-plan-review, sha256: 2680e068d87fda0199918184af330d4cc6d9af2acd08fff67f45392795ba05c2}
+  - {id: dandori-plan, version: "1.1.0", directory: skills/dandori-plan, sha256: 096f7258945e6915f51379c9655bac34aba279bd0e5d1b9e888fcde1485ca119}
+  - {id: dandori-plan-review, version: "1.1.0", directory: skills/dandori-plan-review, sha256: 053b971570d2180dc765cbfe99d738c0e478c3c9c38a12416cf6db5abca703fe}
   - {id: dandori-security, version: "1.0.0", directory: skills/dandori-security, sha256: 9ce874487606cf82a778dcc217cf36fb47aeddcda107ec8f9204161145530500}
   - {id: dandori-simplicity, version: "1.0.0", directory: skills/dandori-simplicity, sha256: f298d3c835aa72d9aa9e816e3da8549fc4ab5e02fc685aa64af8016ab57110f3}
-  - {id: dandori-task-work, version: "1.0.0", directory: skills/dandori-task-work, sha256: 664f7c1dab2e6dc9a1e6aefd5b2298da4be7fa25c74c5281dc78d3c463de2742}
+  - {id: dandori-task-work, version: "1.1.0", directory: skills/dandori-task-work, sha256: 6de70adbf1188a361b96d14d65533f8c055e5e13d7bf6f919ef9bb8456a76726}
 levels:
   - {id: low, rank: 1}
   - {id: medium, rank: 2}
@@ -91,22 +93,32 @@ reviewers:
     skill: dandori-correctness
     attachments:
       - {id: main, step: story-review, when: always}
+      - {id: story-v3, step: story-v3-review, when: always}
+      - {id: change-v1, step: change-v1-code-review, when: always}
   - id: simplicity
     skill: dandori-simplicity
     attachments:
       - {id: main, step: story-review, when: minimum, rank: 2}
+      - {id: story-v3, step: story-v3-review, when: minimum, rank: 2}
+      - {id: change-v1, step: change-v1-code-review, when: minimum, rank: 2}
   - id: adversarial
     skill: dandori-adversarial
     attachments:
       - {id: main, step: story-review, when: minimum, rank: 2}
+      - {id: story-v3, step: story-v3-review, when: minimum, rank: 2}
+      - {id: change-v1, step: change-v1-code-review, when: minimum, rank: 2}
   - id: security
     skill: dandori-security
     attachments:
       - {id: main, step: story-review, when: minimum, rank: 3}
+      - {id: story-v3, step: story-v3-review, when: minimum, rank: 3}
+      - {id: change-v1, step: change-v1-code-review, when: minimum, rank: 3}
   - id: performance
     skill: dandori-performance
     attachments:
       - {id: main, step: story-review, when: minimum, rank: 3}
+      - {id: story-v3, step: story-v3-review, when: minimum, rank: 3}
+      - {id: change-v1, step: change-v1-code-review, when: minimum, rank: 3}
 raiseRules:
   - {id: size-medium, kind: changedLines, threshold: 100, level: medium}
   - {id: size-high, kind: changedLines, threshold: 400, level: high}
@@ -226,6 +238,59 @@ kinds:
           - {id: acceptance, name: Acceptance, shape: bulletList}
           - {id: open-questions, name: Open questions, shape: openQuestions}
           - {id: notes, name: Notes, shape: prose}
+  - id: change
+    prefix: c
+    root: true
+    children: [task]
+    createFormat: 1
+    formats:
+      - id: change-v1
+        format: 1
+        initial: change-v1-draft
+        canHaveChildrenIn: [change-v1-open, change-v1-blocked]
+        hasOwner: true
+        allowsAssignee: true
+        designProfile: standard
+        acceptanceMinimum: medium
+        minWork: 1
+        maxWork: 3
+        generatedChildKind: task
+        generatedChildFormat: 3
+        descriptionSection: scenario
+        testLock:
+          directory: test
+          marker: "@Tags(['pending'])"
+          maxFiles: 128
+          maxFileBytes: 2097152
+          maxTotalBytes: 16777216
+          excludeLockedFromSize: true
+        lockedSections: [scenario, risk, work, design, acceptance, open-questions]
+        readSteps:
+          - {id: change-v1-review-packet, step: reviewPacket, steps: [change-v1-review]}
+          - {id: change-v1-code-review-packet, step: codeReviewPacket, steps: [change-v1-code-review]}
+        editRules:
+          - id: change-v1-draft-edit
+            steps: [change-v1-draft]
+            actor: author
+            allowAnySection: true
+            allowDesignBlock: true
+            allowSummary: true
+          - id: change-v1-notes-edit
+            steps: [change-v1-open, change-v1-blocked, change-v1-code-review, change-v1-fixing, change-v1-reviewed, change-v1-handoff, change-v1-decision]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: scenario, name: Scenario, shape: prose}
+          - id: risk
+            name: Risk
+            shape: labeledFields
+            role: riskBar
+            requiredLabels: [Users, Threats, Scale, Good enough]
+          - {id: work, name: Work, shape: ratedBulletList, ratingScale: complexity}
+          - {id: design, name: Design, shape: designBlocks}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: open-questions, name: Open questions, shape: openQuestions}
+          - {id: notes, name: Notes, shape: prose}
   - id: epic
     prefix: e
     root: false
@@ -258,7 +323,7 @@ kinds:
     root: false
     directory: stories
     children: [task]
-    createFormat: 2
+    createFormat: 3
     formats:
       - id: story-v1
         format: 1
@@ -296,6 +361,34 @@ kinds:
             sections: [scenario, acceptance]
           - id: story-v2-notes-edit
             steps: [story-v2-open, story-v2-blocked, story-review, story-v2-fixing, story-v2-reviewed, story-v2-handoff, owner-decision]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: scenario, name: Scenario, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: notes, name: Notes, shape: prose}
+      - id: story-v3
+        format: 3
+        initial: story-v3-open
+        canHaveChildrenIn: [story-v3-open, story-v3-blocked]
+        allowsAssignee: true
+        allowsDesignRefs: true
+        descriptionSection: scenario
+        testLock:
+          directory: test
+          marker: "@Tags(['pending'])"
+          maxFiles: 128
+          maxFileBytes: 2097152
+          maxTotalBytes: 16777216
+        readSteps:
+          - {id: story-v3-code-review-packet, step: codeReviewPacket, steps: [story-v3-review]}
+        editRules:
+          - id: story-v3-open-edit
+            steps: [story-v3-open]
+            actor: authorOrOwner
+            sections: [scenario, acceptance]
+          - id: story-v3-notes-edit
+            steps: [story-v3-open, story-v3-blocked, story-v3-review, story-v3-fixing, story-v3-reviewed, story-v3-handoff, story-v3-decision]
             actor: assignee
             sections: [notes]
         sections:
@@ -355,8 +448,31 @@ kinds:
           - {id: triage, name: Triage, shape: triageChecklist}
           - {id: design-detail, name: Design detail, shape: designDetail}
           - {id: work, name: Work, shape: prose}
-          - {id: acceptance, name: Acceptance, shape: bulletList}
-          - {id: notes, name: Notes, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: notes, name: Notes, shape: prose, defaultText: "None."}
+      - id: task-v3
+        format: 3
+        initial: task-v3-open
+        allowsAssignee: true
+        allowsDepends: true
+        allowsDependencyTarget: true
+        allowsDesignRefs: true
+        descriptionSection: work
+        designProfile: standard
+        ratingField: complexity
+        fields:
+          - {id: complexity, type: string, required: true, ratingScale: complexity}
+        editRules:
+          - id: task-v3-notes-edit
+            steps: [task-v3-open, task-v3-active, task-v3-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: triage, name: Triage, shape: triageChecklist}
+          - {id: design-detail, name: Design detail, shape: designDetail}
+          - {id: work, name: Work, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: notes, name: Notes, shape: prose, defaultText: "None."}
 steps:
   - {id: plan-v1-draft, formatRef: plan-v1, status: draft, skill: dandori-plan}
   - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review}
@@ -376,6 +492,19 @@ steps:
   - {id: plan-v3-accepted, formatRef: plan-v3, status: accepted, skill: dandori-breakdown}
   - {id: plan-v3-done, formatRef: plan-v3, status: done, terminal: true, role: done}
   - {id: plan-v3-dropped, formatRef: plan-v3, status: dropped, terminal: true, role: dropped}
+  - {id: change-v1-draft, formatRef: change-v1, status: draft, skill: dandori-plan}
+  - {id: change-v1-review, formatRef: change-v1, status: review, skill: dandori-plan-review}
+  - {id: change-v1-passed, formatRef: change-v1, status: passed}
+  - {id: change-v1-open, formatRef: change-v1, status: open, skill: dandori-code-submit}
+  - {id: change-v1-blocked, formatRef: change-v1, status: blocked, role: blocked}
+  - {id: change-v1-awaiting-code-acceptance, formatRef: change-v1, status: awaiting-code-acceptance}
+  - {id: change-v1-code-review, formatRef: change-v1, status: code-review, skill: dandori-code-review, selection: default, roundLimit: 3, release: change-v1-handoff}
+  - {id: change-v1-fixing, formatRef: change-v1, status: fixing, skill: dandori-code-submit}
+  - {id: change-v1-reviewed, formatRef: change-v1, status: reviewed, skill: dandori-closure}
+  - {id: change-v1-handoff, formatRef: change-v1, status: handoff}
+  - {id: change-v1-decision, formatRef: change-v1, status: decision}
+  - {id: change-v1-done, formatRef: change-v1, status: done, terminal: true, role: done}
+  - {id: change-v1-dropped, formatRef: change-v1, status: dropped, terminal: true, role: dropped}
   - {id: epic-open, formatRef: epic-v1, status: open, skill: dandori-breakdown}
   - {id: epic-blocked, formatRef: epic-v1, status: blocked, role: blocked}
   - {id: epic-done, formatRef: epic-v1, status: done, terminal: true, role: done}
@@ -393,6 +522,15 @@ steps:
   - {id: owner-decision, formatRef: story-v2, status: decision}
   - {id: story-v2-done, formatRef: story-v2, status: done, terminal: true, role: done}
   - {id: story-v2-dropped, formatRef: story-v2, status: dropped, terminal: true, role: dropped}
+  - {id: story-v3-open, formatRef: story-v3, status: open, skill: dandori-code-submit}
+  - {id: story-v3-blocked, formatRef: story-v3, status: blocked, role: blocked}
+  - {id: story-v3-review, formatRef: story-v3, status: review, skill: dandori-code-review, selection: default, roundLimit: 3, release: story-v3-handoff}
+  - {id: story-v3-fixing, formatRef: story-v3, status: fixing, skill: dandori-code-submit}
+  - {id: story-v3-reviewed, formatRef: story-v3, status: reviewed, skill: dandori-closure}
+  - {id: story-v3-handoff, formatRef: story-v3, status: handoff}
+  - {id: story-v3-decision, formatRef: story-v3, status: decision}
+  - {id: story-v3-done, formatRef: story-v3, status: done, terminal: true, role: done}
+  - {id: story-v3-dropped, formatRef: story-v3, status: dropped, terminal: true, role: dropped}
   - {id: task-open, formatRef: task-v1, status: open, skill: dandori-task-work}
   - {id: task-active, formatRef: task-v1, status: active, role: active, skill: dandori-task-work}
   - {id: task-blocked, formatRef: task-v1, status: blocked, role: blocked}
@@ -403,10 +541,21 @@ steps:
   - {id: task-v2-blocked, formatRef: task-v2, status: blocked, role: blocked}
   - {id: task-v2-done, formatRef: task-v2, status: done, terminal: true, role: done}
   - {id: task-v2-dropped, formatRef: task-v2, status: dropped, terminal: true, role: dropped}
+  - {id: task-v3-open, formatRef: task-v3, status: open, skill: dandori-task-work}
+  - {id: task-v3-active, formatRef: task-v3, status: active, role: active, skill: dandori-task-work}
+  - {id: task-v3-blocked, formatRef: task-v3, status: blocked, role: blocked}
+  - {id: task-v3-done, formatRef: task-v3, status: done, terminal: true, role: done}
+  - {id: task-v3-dropped, formatRef: task-v3, status: dropped, terminal: true, role: dropped}
 gates:
   - id: code-review-release
     checks:
       - {id: release, name: codeReviewRelease}
+  - id: below-acceptance-minimum
+    checks:
+      - {id: below-min, name: belowAcceptanceMinimum}
+  - id: needs-code-acceptance
+    checks:
+      - {id: needs-accept, name: needsCodeAcceptance}
 transitions:
   - id: plan-v1-submit
     command: submit
@@ -654,6 +803,233 @@ transitions:
       - {id: from-review, from: plan-v3-review, to: plan-v3-dropped}
       - {id: from-passed, from: plan-v3-passed, to: plan-v3-dropped}
       - {id: from-accepted, from: plan-v3-accepted, to: plan-v3-dropped}
+  - id: change-v1-submit
+    command: submit
+    actor: author
+    recordsAuthorship: true
+    requiredFields: [policy]
+    guards:
+      - {id: structural-valid, name: structuralValid}
+      - {id: proposal-policy, name: proposalPolicy}
+    edges:
+      - {id: to-review, from: change-v1-draft, to: change-v1-review}
+  - id: change-v1-withdraw
+    command: withdraw
+    actor: author
+    suggest: false
+    edges:
+      - {id: back-to-draft, from: change-v1-review, to: change-v1-draft, loop: plan-returns}
+  - id: change-v1-request
+    command: request
+    actor: reviewer
+    suggest: false
+    requiredFields: [reason, report]
+    verdictRole: request
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+    edges:
+      - {id: return-to-draft, from: change-v1-review, to: change-v1-draft, loop: plan-returns}
+  - id: change-v1-pass
+    command: pass
+    actor: reviewer
+    requiredFields: [review, locks, report]
+    lockEffect: computeAndSet
+    verdictRole: pass
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+      - {id: no-blocking-questions, name: noBlockingQuestions}
+    edges:
+      - {id: release-direct, from: change-v1-review, to: change-v1-open, gates: [below-acceptance-minimum]}
+      - {id: to-passed, from: change-v1-review, to: change-v1-passed}
+  - id: change-v1-revise
+    command: revise
+    actor: author
+    suggest: false
+    lockEffect: clear
+    edges:
+      - {id: revise-to-draft, from: change-v1-passed, to: change-v1-draft, loop: plan-returns}
+  - id: change-v1-accept
+    command: accept
+    actor: owner
+    grantsChildren: true
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [pass, assurance]
+    bootstrapExtraFields: [decision]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: locks-match-pass, name: locksMatchLatestPass}
+      - {id: immediately-after-pass, name: immediatelyAfterPass}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: review-advice, name: reviewAdvice}
+      - {id: proposal-acceptance-policy, name: proposalAcceptancePolicy}
+    edges:
+      - {id: to-open, from: change-v1-passed, to: change-v1-open}
+  - id: change-v1-lock-tests
+    command: lock-tests
+    actor: creator
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: test-lock-manifest, name: testLockManifest}
+    edges:
+      - {id: lock-open, from: change-v1-open, to: change-v1-open, loop: test-locks}
+  - id: change-v1-approve-test
+    command: approve-test
+    actor: owner
+    suggest: false
+    approvalPurpose: test-replacement
+    requiredFields: [reason, report, assurance]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: test-lock-grant, name: testLockGrant}
+    edges:
+      - {id: grant-open, from: change-v1-open, to: change-v1-open, loop: test-grants}
+      - {id: grant-fixing, from: change-v1-fixing, to: change-v1-fixing, loop: test-grants}
+  - id: change-v1-submit-code
+    command: submit-code
+    actor: assignee
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: test-locked, name: testLocked}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-submit, name: codeReviewSubmit}
+    edges:
+      - {id: from-open-accept, from: change-v1-open, to: change-v1-awaiting-code-acceptance, gates: [needs-code-acceptance]}
+      - {id: from-open, from: change-v1-open, to: change-v1-code-review}
+      - {id: from-fixing-accept, from: change-v1-fixing, to: change-v1-awaiting-code-acceptance, gates: [needs-code-acceptance]}
+      - {id: from-fixing, from: change-v1-fixing, to: change-v1-code-review}
+  - id: change-v1-accept-code
+    command: accept
+    actor: owner
+    approvalPurpose: code-acceptance
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [acceptance, assurance]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: code-review-acceptance, name: codeReviewAcceptance}
+    edges:
+      - {id: to-code-review, from: change-v1-awaiting-code-acceptance, to: change-v1-code-review}
+  - id: change-v1-withdraw-code
+    command: withdraw-code
+    actor: assignee
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: to-fixing, from: change-v1-code-review, to: change-v1-fixing, loop: code-returns}
+      - {id: from-awaiting-code-acceptance, from: change-v1-awaiting-code-acceptance, to: change-v1-fixing, loop: code-returns}
+  - id: change-v1-request-code
+    command: request-code
+    actor: reviewer
+    suggest: false
+    verdictRole: request
+    requiredFields: [report]
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
+    edges:
+      - {id: to-handoff, from: change-v1-code-review, to: change-v1-handoff, gates: [code-review-release]}
+      - {id: to-decision, from: change-v1-code-review, to: change-v1-decision, gates: [code-review-release]}
+      - {id: to-fixing, from: change-v1-code-review, to: change-v1-fixing, loop: code-returns}
+  - id: change-v1-pass-code
+    command: pass-code
+    actor: reviewer
+    verdictRole: pass
+    requiredFields: [report]
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
+    edges:
+      - {id: to-reviewed, from: change-v1-code-review, to: change-v1-reviewed}
+  - id: change-v1-revise-code
+    command: revise-code
+    actor: assignee
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: code-review-revise, name: codeReviewRevise}
+    edges:
+      - {id: to-handoff, from: change-v1-reviewed, to: change-v1-handoff, gates: [code-review-release]}
+      - {id: to-decision, from: change-v1-reviewed, to: change-v1-decision, gates: [code-review-release]}
+      - {id: to-fixing, from: change-v1-reviewed, to: change-v1-fixing, loop: code-returns}
+  - id: change-v1-reassign-code
+    command: reassign-code
+    actor: owner
+    requiredFields: [reason, report]
+    guards:
+      - {id: code-review-reassign, name: codeReviewReassign}
+    edges:
+      - {id: to-fixing, from: change-v1-handoff, to: change-v1-fixing, loop: code-returns}
+  - id: change-v1-authorize-code
+    command: authorize-code
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: code-review-authorize, name: codeReviewAuthorize}
+    edges:
+      - {id: to-fixing, from: change-v1-decision, to: change-v1-fixing, loop: code-returns}
+  - id: change-v1-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: change-v1-open, to: change-v1-blocked}
+      - {id: from-fixing, from: change-v1-fixing, to: change-v1-blocked}
+  - id: change-v1-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: change-v1-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: change-v1-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason, report]
+    lockEffect: retain
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-finish, name: codeReviewFinish}
+    edges:
+      - {id: to-done, from: change-v1-reviewed, to: change-v1-done}
+  - id: change-v1-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    lockEffect: retain
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-draft, from: change-v1-draft, to: change-v1-dropped}
+      - {id: from-review, from: change-v1-review, to: change-v1-dropped}
+      - {id: from-passed, from: change-v1-passed, to: change-v1-dropped}
+      - {id: from-open, from: change-v1-open, to: change-v1-dropped}
+      - {id: from-blocked, from: change-v1-blocked, to: change-v1-dropped}
+      - {id: from-awaiting-code-acceptance, from: change-v1-awaiting-code-acceptance, to: change-v1-dropped}
+      - {id: from-code-review, from: change-v1-code-review, to: change-v1-dropped}
+      - {id: from-fixing, from: change-v1-fixing, to: change-v1-dropped}
+      - {id: from-reviewed, from: change-v1-reviewed, to: change-v1-dropped}
+      - {id: from-handoff, from: change-v1-handoff, to: change-v1-dropped}
+      - {id: from-decision, from: change-v1-decision, to: change-v1-dropped}
   - id: epic-block
     command: block
     actor: assignee
@@ -833,11 +1209,148 @@ transitions:
       - {id: from-reviewed, from: story-v2-reviewed, to: story-v2-dropped}
       - {id: from-handoff, from: story-v2-handoff, to: story-v2-dropped}
       - {id: from-decision, from: owner-decision, to: story-v2-dropped}
+  - id: story-v3-lock-tests
+    command: lock-tests
+    actor: creator
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: test-lock-manifest, name: testLockManifest}
+    edges:
+      - {id: lock-open, from: story-v3-open, to: story-v3-open, loop: test-locks}
+  - id: story-v3-approve-test
+    command: approve-test
+    actor: owner
+    suggest: false
+    approvalPurpose: test-replacement
+    requiredFields: [reason, report, assurance]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: test-lock-grant, name: testLockGrant}
+    edges:
+      - {id: grant-open, from: story-v3-open, to: story-v3-open, loop: test-grants}
+      - {id: grant-fixing, from: story-v3-fixing, to: story-v3-fixing, loop: test-grants}
+  - id: story-v3-submit-code
+    command: submit-code
+    actor: assignee
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: test-locked, name: testLocked}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-submit, name: codeReviewSubmit}
+    edges:
+      - {id: from-open, from: story-v3-open, to: story-v3-review}
+      - {id: from-fixing, from: story-v3-fixing, to: story-v3-review}
+  - id: story-v3-withdraw-code
+    command: withdraw-code
+    actor: assignee
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: to-fixing, from: story-v3-review, to: story-v3-fixing, loop: code-returns}
+  - id: story-v3-request-code
+    command: request-code
+    actor: reviewer
+    suggest: false
+    verdictRole: request
+    requiredFields: [report]
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
+    edges:
+      - {id: to-handoff, from: story-v3-review, to: story-v3-handoff, gates: [code-review-release]}
+      - {id: to-decision, from: story-v3-review, to: story-v3-decision, gates: [code-review-release]}
+      - {id: to-fixing, from: story-v3-review, to: story-v3-fixing, loop: code-returns}
+  - id: story-v3-pass-code
+    command: pass-code
+    actor: reviewer
+    verdictRole: pass
+    requiredFields: [report]
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
+    edges:
+      - {id: to-reviewed, from: story-v3-review, to: story-v3-reviewed}
+  - id: story-v3-revise-code
+    command: revise-code
+    actor: assignee
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: code-review-revise, name: codeReviewRevise}
+    edges:
+      - {id: to-handoff, from: story-v3-reviewed, to: story-v3-handoff, gates: [code-review-release]}
+      - {id: to-decision, from: story-v3-reviewed, to: story-v3-decision, gates: [code-review-release]}
+      - {id: to-fixing, from: story-v3-reviewed, to: story-v3-fixing, loop: code-returns}
+  - id: story-v3-reassign-code
+    command: reassign-code
+    actor: owner
+    requiredFields: [reason, report]
+    guards:
+      - {id: code-review-reassign, name: codeReviewReassign}
+    edges:
+      - {id: to-fixing, from: story-v3-handoff, to: story-v3-fixing, loop: code-returns}
+  - id: story-v3-authorize-code
+    command: authorize-code
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: code-review-authorize, name: codeReviewAuthorize}
+    edges:
+      - {id: to-fixing, from: story-v3-decision, to: story-v3-fixing, loop: code-returns}
+  - id: story-v3-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: story-v3-open, to: story-v3-blocked}
+      - {id: from-fixing, from: story-v3-fixing, to: story-v3-blocked}
+  - id: story-v3-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: story-v3-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: story-v3-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason, report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-finish, name: codeReviewFinish}
+    edges:
+      - {id: to-done, from: story-v3-reviewed, to: story-v3-done}
+  - id: story-v3-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-open, from: story-v3-open, to: story-v3-dropped}
+      - {id: from-blocked, from: story-v3-blocked, to: story-v3-dropped}
+      - {id: from-review, from: story-v3-review, to: story-v3-dropped}
+      - {id: from-fixing, from: story-v3-fixing, to: story-v3-dropped}
+      - {id: from-reviewed, from: story-v3-reviewed, to: story-v3-dropped}
+      - {id: from-handoff, from: story-v3-handoff, to: story-v3-dropped}
+      - {id: from-decision, from: story-v3-decision, to: story-v3-dropped}
   - id: task-start
     command: start
     actor: assignee
     guards:
       - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
       - {id: all-dependencies-done, name: allDependenciesDone}
     edges:
       - {id: to-active, from: task-open, to: task-active}
@@ -863,6 +1376,7 @@ transitions:
     requiredFields: [reason]
     guards:
       - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
     edges:
       - {id: to-done, from: task-active, to: task-done}
   - id: task-drop
@@ -881,6 +1395,7 @@ transitions:
     actor: assignee
     guards:
       - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
       - {id: all-dependencies-done, name: allDependenciesDone}
     edges:
       - {id: to-active, from: task-v2-open, to: task-v2-active}
@@ -906,6 +1421,7 @@ transitions:
     requiredFields: [reason]
     guards:
       - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
     edges:
       - {id: to-done, from: task-v2-active, to: task-v2-done}
   - id: task-v2-drop
@@ -919,7 +1435,54 @@ transitions:
       - {id: from-open, from: task-v2-open, to: task-v2-dropped}
       - {id: from-active, from: task-v2-active, to: task-v2-dropped}
       - {id: from-blocked, from: task-v2-blocked, to: task-v2-dropped}
+  - id: task-v3-start
+    command: start
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
+      - {id: all-dependencies-done, name: allDependenciesDone}
+    edges:
+      - {id: to-active, from: task-v3-open, to: task-v3-active}
+  - id: task-v3-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: task-v3-open, to: task-v3-blocked}
+      - {id: from-active, from: task-v3-active, to: task-v3-blocked}
+  - id: task-v3-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: task-v3-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: task-v3-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
+    edges:
+      - {id: to-done, from: task-v3-active, to: task-v3-done}
+  - id: task-v3-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-dependants, name: noLiveDependants}
+    edges:
+      - {id: from-open, from: task-v3-open, to: task-v3-dropped}
+      - {id: from-active, from: task-v3-active, to: task-v3-dropped}
+      - {id: from-blocked, from: task-v3-blocked, to: task-v3-dropped}
 loops:
   - {id: plan-returns, limit: 100}
   - {id: work-blocks, limit: 100}
   - {id: code-returns, limit: 100}
+  - {id: test-locks, limit: 1}
+  - {id: test-grants, limit: 100}

@@ -66,6 +66,7 @@ class ReplayResult {
     required this.latestPassLocks,
     required this.latestPassReview,
     required this.hasGrantedChildren,
+    this.hasProposalAcceptance = false,
     required this.statusBeforeLatestBlock,
     required this.diagnostics,
     this.currentStatusPosition,
@@ -81,6 +82,7 @@ class ReplayResult {
   final Map<String, String>? latestPassLocks;
   final String? latestPassReview;
   final bool hasGrantedChildren;
+  final bool hasProposalAcceptance;
   final String? statusBeforeLatestBlock;
   final List<Diagnostic> diagnostics;
   final int? currentStatusPosition;
@@ -142,6 +144,10 @@ ReplayResult inspectRecordIntegrity(
       diagnostics: [
         Diagnostic(
           location: location,
+          field: extractSectionErrorField(
+            error.message,
+            codec.workflow.resolveKindForItem(item.fields),
+          ),
           rule: 'record.format',
           reason: error.message,
           repair: 'Fix the record fields or Markdown structure and re-save through the CLI.',
@@ -192,6 +198,7 @@ ReplayResult replayRecordHistory(
   Map<String, String>? latestPassLocks;
   String? latestPassReview;
   var hasGrantedChildren = false;
+  var hasProposalAcceptance = false;
   String? statusBeforeLatestBlock;
   var seenNonBootstrapChannel = false;
   final replayState = <String, Object?>{};
@@ -269,7 +276,11 @@ ReplayResult replayRecordHistory(
       );
       break;
     }
-    final actionTransition = kindSpec.transitions[action];
+    final actionTransition =
+        (currentStatus != null
+            ? kindSpec.transitionFor(action, currentStatus)
+            : null) ??
+        kindSpec.transitions[action];
     final allowedChannelsForEvent =
         actionTransition != null && actionTransition.approvals.isNotEmpty
         ? <String>{
@@ -501,7 +512,11 @@ ReplayResult replayRecordHistory(
       continue;
     }
 
-    final transition = kindSpec.transitions[action];
+    final transition =
+        (currentStatus != null
+            ? kindSpec.transitionFor(action, currentStatus)
+            : null) ??
+        kindSpec.transitions[action];
     if (transition == null) {
       fail(
         'states.transition',
@@ -521,10 +536,15 @@ ReplayResult replayRecordHistory(
         transition.approvals.isNotEmpty &&
         channel != workflow.cliChannel &&
         channel != workflow.bootstrapChannel;
+    final isReleaseEvent =
+        kindSpec.generatedChildKind != null &&
+        kindSpec.canHaveChildrenIn.contains(to) &&
+        !kindSpec.canHaveChildrenIn.contains(currentStatus);
     final expectedKeys = <String>{
       ...baseKeys,
       ...requiredForEvent,
       if (isApprovalChannelEvent) 'approval',
+      if (isReleaseEvent) 'release',
     };
     if (!_hasExactKeys(event, expectedKeys)) {
       fail(
@@ -672,6 +692,7 @@ ReplayResult replayRecordHistory(
         latestPassPosition: latestPassPosition,
         latestPassLocks: latestPassLocks,
         position: pos,
+        expectedOwner: planOwner,
       );
       if (approvalDiag != null) {
         diagnostics.add(approvalDiag);
@@ -721,6 +742,9 @@ ReplayResult replayRecordHistory(
 
     if (transition.recordsAuthorship) {
       lastAuthor = actor;
+    }
+    if (transition.grantsChildren) {
+      hasProposalAcceptance = true;
     }
     if (transition.grantsChildren ||
         (kindSpec.isRoot && kindSpec.canHaveChildrenIn.contains(to))) {
@@ -839,6 +863,7 @@ ReplayResult replayRecordHistory(
     latestPassLocks: latestPassLocks,
     latestPassReview: latestPassReview,
     hasGrantedChildren: hasGrantedChildren,
+    hasProposalAcceptance: hasProposalAcceptance,
     statusBeforeLatestBlock: statusBeforeLatestBlock,
     diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
     currentStatusPosition: currentStatusPosition,
@@ -1036,6 +1061,11 @@ String? checkActorRole({
 }) {
   switch (role) {
     case ActorRole.author:
+      return null;
+    case ActorRole.creator:
+      if (createAuthor != null && actor != createAuthor) {
+        return 'actor (${actor.person}, ${actor.agent}) is not the item author (${createAuthor.person}, ${createAuthor.agent}).';
+      }
       return null;
     case ActorRole.reviewer:
       return null;
