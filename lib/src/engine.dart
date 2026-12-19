@@ -1094,7 +1094,7 @@ class DandoriEngine {
     for (final cf in kindSpec.customFields) {
       if (cf.required && !parsedCustomFields.containsKey(cf.id)) {
         return _errorResult(
-          code: 2,
+          code: 1,
           json: args.json,
           diagnostics: [
             Diagnostic(

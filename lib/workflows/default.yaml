@@ -260,6 +260,33 @@ kinds:
           - {id: work, name: Work, shape: prose}
           - {id: acceptance, name: Acceptance, shape: bulletList}
           - {id: notes, name: Notes, shape: prose}
+      - id: task-v2
+        format: 2
+        initial: task-v2-open
+        allowsAssignee: true
+        allowsDepends: true
+        allowsDependencyTarget: true
+        allowsDesignRefs: true
+        descriptionSection: work
+        designProfile: standard
+        ratingField: complexity
+        fields:
+          - {id: complexity, type: string, required: true, ratingScale: complexity}
+        editRules:
+          - id: task-v2-open-edit
+            steps: [task-v2-open]
+            actor: authorOrOwner
+            sections: [work, acceptance]
+          - id: task-v2-notes-edit
+            steps: [task-v2-open, task-v2-active, task-v2-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: triage, name: Triage, shape: triageChecklist}
+          - {id: design-detail, name: Design detail, shape: designDetail}
+          - {id: work, name: Work, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: notes, name: Notes, shape: prose}
 steps:
   - {id: plan-v1-draft, formatRef: plan-v1, status: draft}
   - {id: plan-v1-review, formatRef: plan-v1, status: review}
@@ -292,6 +319,11 @@ steps:
   - {id: task-blocked, formatRef: task-v1, status: blocked, role: blocked}
   - {id: task-done, formatRef: task-v1, status: done, terminal: true, role: done}
   - {id: task-dropped, formatRef: task-v1, status: dropped, terminal: true, role: dropped}
+  - {id: task-v2-open, formatRef: task-v2, status: open}
+  - {id: task-v2-active, formatRef: task-v2, status: active, role: active}
+  - {id: task-v2-blocked, formatRef: task-v2, status: blocked, role: blocked}
+  - {id: task-v2-done, formatRef: task-v2, status: done, terminal: true, role: done}
+  - {id: task-v2-dropped, formatRef: task-v2, status: dropped, terminal: true, role: dropped}
 transitions:
   - id: plan-v1-submit
     command: submit
@@ -644,6 +676,49 @@ transitions:
       - {id: from-open, from: task-open, to: task-dropped}
       - {id: from-active, from: task-active, to: task-dropped}
       - {id: from-blocked, from: task-blocked, to: task-dropped}
+  - id: task-v2-start
+    command: start
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: all-dependencies-done, name: allDependenciesDone}
+    edges:
+      - {id: to-active, from: task-v2-open, to: task-v2-active}
+  - id: task-v2-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: task-v2-open, to: task-v2-blocked}
+      - {id: from-active, from: task-v2-active, to: task-v2-blocked}
+  - id: task-v2-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: task-v2-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: task-v2-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: to-done, from: task-v2-active, to: task-v2-done}
+  - id: task-v2-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-dependants, name: noLiveDependants}
+    edges:
+      - {id: from-open, from: task-v2-open, to: task-v2-dropped}
+      - {id: from-active, from: task-v2-active, to: task-v2-dropped}
+      - {id: from-blocked, from: task-v2-blocked, to: task-v2-dropped}
 loops:
   - {id: plan-returns, limit: 100}
   - {id: work-blocks, limit: 100}
