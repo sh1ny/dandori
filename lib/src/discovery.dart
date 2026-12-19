@@ -4,6 +4,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'review.dart';
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
 import 'triage.dart';
@@ -403,6 +404,13 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
 
   final guidance = computeNextGuidanceDetails(graph, id);
   final triage = evaluateItemTriage(item, graph.codec);
+  final policyState = proposalPolicyStateOf(graph, id);
+  final effectiveRisk =
+      (triage != null &&
+          policyState != null &&
+          policyState.maxRank > triage.effectiveLevel.rank)
+      ? policyState.maxLevel!
+      : triage?.effectiveLevel.id;
   final skill = buildStepSkillPayload(graph, id);
 
   return {
@@ -412,7 +420,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     if (graph.workflow.skills.isNotEmpty) 'skill': skill,
     if (triage != null) ...{
       'tier': triage.tier,
-      'risk': triage.effectiveLevel.id,
+      'risk': effectiveRisk,
       'triage': [
         for (final row in triage.entries)
           {

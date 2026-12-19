@@ -113,6 +113,9 @@ const Set<String> _formatKeys = {
   'designProfile',
   'ratingField',
   'testLock',
+  'acceptanceMinimum',
+  'minWork',
+  'maxWork',
   'fields',
   'sections',
   'import',
@@ -204,6 +207,7 @@ const Set<String> _sectionKeys = {
   'shape',
   'role',
   'requiredLabels',
+  'ratingScale',
 };
 const Set<String> _evidenceFieldKeys = {
   'id',
@@ -288,11 +292,12 @@ compileWorkflowNodeAsync(
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
   Map<String, List<int>> resources = const {},
+  List<({String name, String sha256})> policySources = const [],
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
-  final compiler = _WorkflowCompiler(root);
+  final compiler = _WorkflowCompiler(root, policySources: policySources);
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
@@ -514,6 +519,9 @@ class _ParsedFormat {
     required this.designProfileId,
     required this.ratingFieldId,
     required this.testLock,
+    required this.acceptanceMinimum,
+    required this.minWork,
+    required this.maxWork,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -539,6 +547,9 @@ class _ParsedFormat {
   final String? designProfileId;
   final String? ratingFieldId;
   final TestLockSpec? testLock;
+  final String? acceptanceMinimum;
+  final int? minWork;
+  final int? maxWork;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -636,9 +647,10 @@ class _CompiledIntermediate {
 }
 
 class _WorkflowCompiler {
-  _WorkflowCompiler(this.root);
+  _WorkflowCompiler(this.root, {this.policySources = const []});
 
   final YamlMapNode root;
+  final List<({String name, String sha256})> policySources;
 
   Never _fail(YamlNode node, String message) {
     throw FormatException('${node.location}: $message');
@@ -845,6 +857,7 @@ class _WorkflowCompiler {
       'prose' => SectionShape.prose,
       'designBlocks' => SectionShape.designBlocks,
       'bulletList' => SectionShape.bulletList,
+      'ratedBulletList' => SectionShape.ratedBulletList,
       'openQuestions' => SectionShape.openQuestions,
       'labeledFields' => SectionShape.labeledFields,
       'triageChecklist' => SectionShape.triageChecklist,
@@ -1673,12 +1686,39 @@ class _WorkflowCompiler {
                     unique: true,
                   ),
                 );
+          final ratingScale = _optString(smap, 'ratingScale');
+          if (shape == SectionShape.ratedBulletList) {
+            if (ratingScale == null) {
+              _fail(
+                smap,
+                'Section "$sid" with shape "ratedBulletList" requires a ratingScale.',
+              );
+            }
+            if (!ratingScalesById.containsKey(ratingScale)) {
+              _fail(
+                smap['ratingScale']!,
+                'Section "$sid" references unknown ratingScale "$ratingScale".',
+              );
+            }
+            if (sections.any((s) => s.shape == SectionShape.ratedBulletList)) {
+              _fail(
+                smap,
+                'Format "$fid" cannot declare more than one ratedBulletList section.',
+              );
+            }
+          } else if (ratingScale != null) {
+            _fail(
+              smap['ratingScale']!,
+              'Section "$sid" ratingScale is only supported for shape "ratedBulletList".',
+            );
+          }
           final spec = SectionSpec(
             sname,
             shape,
             id: sid,
             role: role,
             requiredLabels: requiredLabels,
+            ratingScale: ratingScale,
           );
           sections.add(spec);
           sectionById[sid] = spec;
@@ -1928,6 +1968,38 @@ class _WorkflowCompiler {
           );
         }
 
+        final acceptanceMinimum = _optString(fmap, 'acceptanceMinimum');
+        if (acceptanceMinimum != null &&
+            !levelsById.containsKey(acceptanceMinimum)) {
+          _fail(
+            fmap['acceptanceMinimum']!,
+            'Format "$fid" acceptanceMinimum "$acceptanceMinimum" is not a declared level.',
+          );
+        }
+        final minWork = _optInt(fmap, 'minWork');
+        final maxWork = _optInt(fmap, 'maxWork');
+        if (minWork != null && minWork < 1) {
+          _fail(fmap['minWork']!, 'Format "$fid" minWork must be >= 1.');
+        }
+        if (maxWork != null && maxWork < 1) {
+          _fail(fmap['maxWork']!, 'Format "$fid" maxWork must be >= 1.');
+        }
+        if (minWork != null && maxWork != null && minWork > maxWork) {
+          _fail(
+            fmap['minWork']!,
+            'Format "$fid" minWork ($minWork) cannot exceed maxWork ($maxWork).',
+          );
+        }
+        final hasRatedWork = sections.any(
+          (s) => s.shape == SectionShape.ratedBulletList,
+        );
+        if ((minWork != null || maxWork != null) && !hasRatedWork) {
+          _fail(
+            fmap['minWork'] ?? fmap['maxWork']!,
+            'Format "$fid" declares minWork/maxWork without a ratedBulletList section.',
+          );
+        }
+
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -1946,6 +2018,9 @@ class _WorkflowCompiler {
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
           testLock: testLock,
+          acceptanceMinimum: acceptanceMinimum,
+          minWork: minWork,
+          maxWork: maxWork,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -3314,6 +3389,9 @@ class _WorkflowCompiler {
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
           testLock: pf.testLock,
+          acceptanceMinimum: pf.acceptanceMinimum,
+          minWork: pf.minWork,
+          maxWork: pf.maxWork,
         );
       }
 
@@ -3361,6 +3439,9 @@ class _WorkflowCompiler {
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
         testLock: primary.testLock,
+        acceptanceMinimum: primary.acceptanceMinimum,
+        minWork: primary.minWork,
+        maxWork: primary.maxWork,
       );
     }
 
@@ -3402,6 +3483,9 @@ class _WorkflowCompiler {
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
       reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
       raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
+      policySources: List<({String name, String sha256})>.unmodifiable(
+        policySources,
+      ),
       fromYaml: true,
     );
 

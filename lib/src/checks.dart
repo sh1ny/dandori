@@ -823,6 +823,11 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       nonNegatable: true,
       augmentPrompt: augmentAcceptWithReviewAdvice,
     ),
+    'proposalPolicy': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayProposalPolicy,
+      prepare: prepareProposalPolicy,
+    ),
     'codeReviewSubmit': RegisteredCheck(
       nonNegatable: true,
       replay: replayCodeReviewSubmit,

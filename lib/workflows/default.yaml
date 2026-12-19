@@ -46,6 +46,7 @@ evidenceFields:
   - {id: locks, kind: locksMap}
   - {id: section, kind: editSectionTarget}
   - {id: sections, kind: orderedSectionList}
+  - {id: policy, kind: structuredJson}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
 skills:
   - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
@@ -231,6 +232,49 @@ kinds:
           - {id: acceptance, name: Acceptance, shape: bulletList}
           - {id: open-questions, name: Open questions, shape: openQuestions}
           - {id: notes, name: Notes, shape: prose}
+  - id: change
+    prefix: c
+    root: true
+    children: [task]
+    createFormat: 1
+    formats:
+      - id: change-v1
+        format: 1
+        initial: change-v1-draft
+        canHaveChildrenIn: [change-v1-open, change-v1-blocked]
+        hasOwner: true
+        allowsAssignee: true
+        designProfile: standard
+        acceptanceMinimum: medium
+        minWork: 1
+        maxWork: 3
+        descriptionSection: scenario
+        lockedSections: [scenario, risk, work, design, acceptance, open-questions]
+        readSteps:
+          - {id: change-v1-review-packet, step: reviewPacket, steps: [change-v1-review]}
+        editRules:
+          - id: change-v1-draft-edit
+            steps: [change-v1-draft]
+            actor: author
+            allowAnySection: true
+            allowDesignBlock: true
+            allowSummary: true
+          - id: change-v1-notes-edit
+            steps: [change-v1-open, change-v1-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: scenario, name: Scenario, shape: prose}
+          - id: risk
+            name: Risk
+            shape: labeledFields
+            role: riskBar
+            requiredLabels: [Users, Threats, Scale, Good enough]
+          - {id: work, name: Work, shape: ratedBulletList, ratingScale: complexity}
+          - {id: design, name: Design, shape: designBlocks}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: open-questions, name: Open questions, shape: openQuestions}
+          - {id: notes, name: Notes, shape: prose}
   - id: epic
     prefix: e
     root: false
@@ -409,6 +453,13 @@ steps:
   - {id: plan-v3-accepted, formatRef: plan-v3, status: accepted, skill: dandori-breakdown}
   - {id: plan-v3-done, formatRef: plan-v3, status: done, terminal: true, role: done}
   - {id: plan-v3-dropped, formatRef: plan-v3, status: dropped, terminal: true, role: dropped}
+  - {id: change-v1-draft, formatRef: change-v1, status: draft, skill: dandori-plan}
+  - {id: change-v1-review, formatRef: change-v1, status: review, skill: dandori-plan-review}
+  - {id: change-v1-passed, formatRef: change-v1, status: passed}
+  - {id: change-v1-open, formatRef: change-v1, status: open, skill: dandori-code-submit}
+  - {id: change-v1-blocked, formatRef: change-v1, status: blocked, role: blocked}
+  - {id: change-v1-done, formatRef: change-v1, status: done, terminal: true, role: done}
+  - {id: change-v1-dropped, formatRef: change-v1, status: dropped, terminal: true, role: dropped}
   - {id: epic-open, formatRef: epic-v1, status: open, skill: dandori-breakdown}
   - {id: epic-blocked, formatRef: epic-v1, status: blocked, role: blocked}
   - {id: epic-done, formatRef: epic-v1, status: done, terminal: true, role: done}
@@ -696,6 +747,109 @@ transitions:
       - {id: from-review, from: plan-v3-review, to: plan-v3-dropped}
       - {id: from-passed, from: plan-v3-passed, to: plan-v3-dropped}
       - {id: from-accepted, from: plan-v3-accepted, to: plan-v3-dropped}
+  - id: change-v1-submit
+    command: submit
+    actor: author
+    recordsAuthorship: true
+    requiredFields: [policy]
+    guards:
+      - {id: structural-valid, name: structuralValid}
+      - {id: proposal-policy, name: proposalPolicy}
+    edges:
+      - {id: to-review, from: change-v1-draft, to: change-v1-review}
+  - id: change-v1-withdraw
+    command: withdraw
+    actor: author
+    suggest: false
+    edges:
+      - {id: back-to-draft, from: change-v1-review, to: change-v1-draft, loop: plan-returns}
+  - id: change-v1-request
+    command: request
+    actor: reviewer
+    suggest: false
+    requiredFields: [reason, report]
+    verdictRole: request
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+    edges:
+      - {id: return-to-draft, from: change-v1-review, to: change-v1-draft, loop: plan-returns}
+  - id: change-v1-pass
+    command: pass
+    actor: reviewer
+    requiredFields: [review, locks, report]
+    lockEffect: computeAndSet
+    verdictRole: pass
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+      - {id: no-blocking-questions, name: noBlockingQuestions}
+    edges:
+      - {id: to-passed, from: change-v1-review, to: change-v1-passed}
+  - id: change-v1-revise
+    command: revise
+    actor: author
+    suggest: false
+    lockEffect: clear
+    edges:
+      - {id: revise-to-draft, from: change-v1-passed, to: change-v1-draft, loop: plan-returns}
+  - id: change-v1-accept
+    command: accept
+    actor: owner
+    grantsChildren: true
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [pass, assurance]
+    bootstrapExtraFields: [decision]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: locks-match-pass, name: locksMatchLatestPass}
+      - {id: immediately-after-pass, name: immediatelyAfterPass}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: review-advice, name: reviewAdvice}
+    edges:
+      - {id: to-open, from: change-v1-passed, to: change-v1-open}
+  - id: change-v1-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: to-blocked, from: change-v1-open, to: change-v1-blocked}
+  - id: change-v1-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: change-v1-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: change-v1-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: change-v1-open, to: change-v1-done}
+  - id: change-v1-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    lockEffect: retain
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-draft, from: change-v1-draft, to: change-v1-dropped}
+      - {id: from-review, from: change-v1-review, to: change-v1-dropped}
+      - {id: from-passed, from: change-v1-passed, to: change-v1-dropped}
+      - {id: from-open, from: change-v1-open, to: change-v1-dropped}
+      - {id: from-blocked, from: change-v1-blocked, to: change-v1-dropped}
   - id: epic-block
     command: block
     actor: assignee

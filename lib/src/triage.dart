@@ -32,6 +32,7 @@ class TriageEvaluation {
     required this.effectiveLevel,
     this.ratingValue,
     this.ratingLevel,
+    this.ratedBullets = const [],
   });
 
   final List<TriageRow> entries;
@@ -42,6 +43,102 @@ class TriageEvaluation {
   final LevelSpec effectiveLevel;
   final String? ratingValue;
   final LevelSpec? ratingLevel;
+  final List<RatedWorkBullet> ratedBullets;
+}
+
+typedef RatedWorkBullet = ({
+  String rating,
+  String level,
+  int rank,
+  String scope,
+});
+
+/// Parses and validates a `ratedBulletList` section (`- <rating> | <scope>`),
+/// checking rating scale membership, nonblank unique single-line scopes, and
+/// optional `[minWork, maxWork]` count bounds.
+List<RatedWorkBullet> parseRatedBulletList(
+  String body,
+  Workflow workflow,
+  String ratingScaleId, {
+  String sectionName = 'Work',
+  int? minWork,
+  int? maxWork,
+}) {
+  final scale = workflow.ratingScaleById(ratingScaleId);
+  if (scale == null) {
+    throw FormatException(
+      'Section "$sectionName" references unknown ratingScale "$ratingScaleId".',
+    );
+  }
+  final trimmed = body.trim();
+  if (trimmed.isEmpty) {
+    throw FormatException(
+      'Section "$sectionName" must contain at least ${minWork ?? 1} rated bullet(s).',
+    );
+  }
+  final lines = body.split('\n');
+  final bullets = <RatedWorkBullet>[];
+  final seenScopes = <String>{};
+
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (!line.startsWith('- ')) {
+      throw FormatException(
+        'Section "$sectionName" line ${i + 1} must be a "- <rating> | <scope>" bullet.',
+      );
+    }
+    final rest = line.substring(2);
+    final pipe = rest.indexOf('|');
+    if (pipe < 0) {
+      throw FormatException(
+        'Section "$sectionName" line ${i + 1} must separate rating and scope with "|".',
+      );
+    }
+    final rating = rest.substring(0, pipe).trim();
+    final scope = rest.substring(pipe + 1).trim();
+    final option = scale.optionById(rating);
+    if (option == null) {
+      throw FormatException(
+        'Section "$sectionName" line ${i + 1} has unknown rating "$rating"; '
+        'expected one of: ${scale.values.map((v) => v.id).join(', ')}.',
+      );
+    }
+    final levelSpec = workflow.levelById(option.level);
+    if (levelSpec == null) {
+      throw FormatException(
+        'Rating "$rating" in scale "$ratingScaleId" references unknown level "${option.level}".',
+      );
+    }
+    if (scope.isEmpty) {
+      throw FormatException(
+        'Section "$sectionName" line ${i + 1} must have a nonblank scope after "|".',
+      );
+    }
+    if (!seenScopes.add(scope)) {
+      throw FormatException(
+        'Section "$sectionName" line ${i + 1} repeats scope "$scope"; scopes must be distinct.',
+      );
+    }
+    bullets.add((
+      rating: rating,
+      level: levelSpec.id,
+      rank: levelSpec.rank,
+      scope: scope,
+    ));
+  }
+
+  final effectiveMin = minWork ?? 1;
+  if (bullets.length < effectiveMin) {
+    throw FormatException(
+      'Section "$sectionName" must contain at least $effectiveMin bullet(s) (found ${bullets.length}).',
+    );
+  }
+  if (maxWork != null && bullets.length > maxWork) {
+    throw FormatException(
+      'Section "$sectionName" allows at most $maxWork bullet(s) (found ${bullets.length}).',
+    );
+  }
+  return List<RatedWorkBullet>.unmodifiable(bullets);
 }
 
 /// Parses and validates a triage checklist against [workflow.triageTriggers]
@@ -317,13 +414,46 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
       profile,
       sectionLabel: '${designSection.name}#${profile.triageBlock}',
     );
-    return evaluateTriage(
+    final baseEval = evaluateTriage(
       rows,
       workflow,
       profile,
       ratingScaleId: ratingScaleId,
       ratingValue: ratingValue,
     );
+    final ratedSection = kindSpec.ratedWorkSection;
+    if (ratedSection != null && ratedSection.ratingScale != null) {
+      final workBody = item.sections[ratedSection.name];
+      if (workBody != null) {
+        final bullets = parseRatedBulletList(
+          workBody,
+          workflow,
+          ratedSection.ratingScale!,
+          sectionName: ratedSection.name,
+          minWork: kindSpec.minWork,
+          maxWork: kindSpec.maxWork,
+        );
+        var effectiveLevel = baseEval.effectiveLevel;
+        for (final b in bullets) {
+          final bLevel = workflow.levelById(b.level);
+          if (bLevel != null && bLevel.rank > effectiveLevel.rank) {
+            effectiveLevel = bLevel;
+          }
+        }
+        return TriageEvaluation(
+          entries: baseEval.entries,
+          hits: baseEval.hits,
+          tier: baseEval.tier,
+          requiredBlocks: baseEval.requiredBlocks,
+          triageLevel: baseEval.triageLevel,
+          effectiveLevel: effectiveLevel,
+          ratingValue: baseEval.ratingValue,
+          ratingLevel: baseEval.ratingLevel,
+          ratedBullets: bullets,
+        );
+      }
+    }
+    return baseEval;
   }
 
   return null;

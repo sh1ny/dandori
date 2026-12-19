@@ -108,11 +108,16 @@ Future<ConfiguredWorkflow> loadWorkflow({
   final patchNodes = <yaml_subset.YamlMapNode>[];
 
   final initialSources = <WorkflowSource>[];
+  final policySources = <({String name, String sha256})>[];
 
   if (project == null) {
     baseNode = yaml_subset.parseWorkflowYamlNode((
       name: 'default.yaml',
       bytes: bundledDefaultWorkflowBytes,
+    ));
+    policySources.add((
+      name: 'default.yaml',
+      sha256: sha256.convert(bundledDefaultWorkflowBytes).toString(),
     ));
   } else {
     final projectCopy = copyWorkflowSource(project);
@@ -127,9 +132,21 @@ Future<ConfiguredWorkflow> loadWorkflow({
         name: 'default.yaml',
         bytes: bundledDefaultWorkflowBytes,
       ));
+      policySources.add((
+        name: 'default.yaml',
+        sha256: sha256.convert(bundledDefaultWorkflowBytes).toString(),
+      ));
+      policySources.add((
+        name: projectCopy.name,
+        sha256: sha256.convert(projectCopy.bytes).toString(),
+      ));
       patchNodes.add(parsedProject);
     } else if (docType == 'workflow') {
       baseNode = parsedProject;
+      policySources.add((
+        name: projectCopy.name,
+        sha256: sha256.convert(projectCopy.bytes).toString(),
+      ));
     } else {
       throw FormatException(
         '${projectCopy.name}:${typeNode?.line ?? parsedProject.line}: Expected document type "workflow" or "patch", got "$docType".',
@@ -140,6 +157,10 @@ Future<ConfiguredWorkflow> loadWorkflow({
   for (final patchSource in patches) {
     final patchCopy = copyWorkflowSource(patchSource);
     initialSources.add(patchCopy);
+    policySources.add((
+      name: patchCopy.name,
+      sha256: sha256.convert(patchCopy.bytes).toString(),
+    ));
     patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
@@ -161,6 +182,9 @@ Future<ConfiguredWorkflow> loadWorkflow({
       effectiveNode,
       handlers: handlers,
       resources: resourceBytes,
+      policySources: List<({String name, String sha256})>.unmodifiable(
+        policySources,
+      ),
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,

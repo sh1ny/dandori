@@ -6,12 +6,37 @@ import 'dart:convert';
 
 import 'checks.dart';
 import 'codec.dart';
+import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
+import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
 const String reviewStateKey = 'review';
+const String proposalPolicyStateKey = 'proposalPolicy';
+
+/// Replay state for pinned proposal acceptance policy and retained risk floor.
+class ProposalPolicyReplayState {
+  int maxRank = 0;
+  String? maxLevel;
+  List<String> levelSources = const [];
+  Fields? pinnedPolicy;
+}
+
+ProposalPolicyReplayState _proposalPolicyStateFor(Map<String, Object?> state) =>
+    state.putIfAbsent(proposalPolicyStateKey, ProposalPolicyReplayState.new)
+        as ProposalPolicyReplayState;
+
+ProposalPolicyReplayState? proposalPolicyStateOf(
+  GraphSnapshot graph,
+  String id,
+) {
+  final replay = graph.replays[id];
+  if (replay == null) return null;
+  final raw = replay.state[proposalPolicyStateKey];
+  return raw is ProposalPolicyReplayState ? raw : null;
+}
 
 const Set<String> validReviewSeverities = {
   'critical',
@@ -634,6 +659,7 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
   final newUnits = expandSnapshotUnits(snapshot, kindSpec, ctx.graph.codec);
 
   if (round == 1) {
+    final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
     final linesPayload = <Map<String, Object?>>[
       for (final unit in newUnits)
         for (var i = 0; i < unit.lines.length; i++)
@@ -645,6 +671,13 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
       'revision': stored.revision,
       'submit': submitPosition,
       'round': 1,
+      if (policyState?.maxLevel != null) 'risk': policyState!.maxLevel,
+      if (policyState != null && policyState.maxRank > 0)
+        'rank': policyState.maxRank,
+      if (policyState != null && policyState.levelSources.isNotEmpty)
+        'levelSources': policyState.levelSources,
+      if (policyState?.pinnedPolicy != null)
+        'acceptancePolicy': policyState!.pinnedPolicy,
       'lines': linesPayload,
       'findings': const <Map<String, Object?>>[],
     };
@@ -653,7 +686,17 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
       ..writeln('ID: ${ctx.id}')
       ..writeln('Revision: ${stored.revision}')
       ..writeln('Submit: $submitPosition')
-      ..writeln('Round: 1')
+      ..writeln('Round: 1');
+    if (policyState?.maxLevel != null) {
+      buffer.writeln('Risk: ${policyState!.maxLevel}');
+    }
+    if (policyState?.pinnedPolicy != null) {
+      final ap = policyState!.pinnedPolicy!;
+      buffer.writeln(
+        'Acceptance minimum: ${ap['acceptanceMinimum']} (rank ${ap['acceptanceMinimumRank']})',
+      );
+    }
+    buffer
       ..writeln()
       ..writeln('Lines:');
     for (final row in linesPayload) {
@@ -678,12 +721,20 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
   final diffResult = diffReviewUnits(oldUnits, newUnits);
   final sortedFindings = prior.sortedFindings();
   final findingsPayload = [for (final f in sortedFindings) f.toPacketJson()];
+  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
 
   final payload = <String, Object?>{
     'id': ctx.id,
     'revision': stored.revision,
     'submit': submitPosition,
     'round': round,
+    if (policyState?.maxLevel != null) 'risk': policyState!.maxLevel,
+    if (policyState != null && policyState.maxRank > 0)
+      'rank': policyState.maxRank,
+    if (policyState != null && policyState.levelSources.isNotEmpty)
+      'levelSources': policyState.levelSources,
+    if (policyState?.pinnedPolicy != null)
+      'acceptancePolicy': policyState!.pinnedPolicy,
     'diff': diffResult.diff,
     'findings': findingsPayload,
   };
@@ -692,7 +743,17 @@ ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
     ..writeln('ID: ${ctx.id}')
     ..writeln('Revision: ${stored.revision}')
     ..writeln('Submit: $submitPosition')
-    ..writeln('Round: $round')
+    ..writeln('Round: $round');
+  if (policyState?.maxLevel != null) {
+    buffer.writeln('Risk: ${policyState!.maxLevel}');
+  }
+  if (policyState?.pinnedPolicy != null) {
+    final ap = policyState!.pinnedPolicy!;
+    buffer.writeln(
+      'Acceptance minimum: ${ap['acceptanceMinimum']} (rank ${ap['acceptanceMinimumRank']})',
+    );
+  }
+  buffer
     ..writeln()
     ..writeln('Diff:');
   if (diffResult.diff.isEmpty) {
@@ -1693,3 +1754,190 @@ int? _activeSubmitPosition(List<Fields> history, String activeStatus) {
 
 bool _hasExactKeys(Map<String, Object?> map, Set<String> expected) =>
     map.length == expected.length && map.keys.every(expected.contains);
+
+/// Live transition check `proposalPolicy`: computes the proposal's effective
+/// risk level (taking the max of triage hits, rated bullets, and any retained
+/// prior submission floor) and pins the acceptance minimum and ordered workflow
+/// source provenance on first submission.
+TransitionPrepareResult prepareProposalPolicy(TransitionPrepareContext ctx) {
+  TransitionPrepareResult fail(String rule, String reason, String repair) => (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    diagnostics: [
+      Diagnostic(location: ctx.id, rule: rule, reason: reason, repair: repair),
+    ],
+  );
+
+  final graph = ctx.graph;
+  final workflow = graph.workflow;
+  final kindSpec = graph.kindOf(ctx.id);
+  final stored = graph.byId[ctx.id]!;
+  final prev = proposalPolicyStateOf(graph, ctx.id);
+
+  final triage = evaluateItemTriage(stored.item, graph.codec);
+  if (triage == null) {
+    return fail(
+      'proposal.triage_missing',
+      'Item "${ctx.id}" cannot compute proposal level without a designProfile.',
+      'Ensure the format declares a designProfile and valid Design triage.',
+    );
+  }
+
+  final sources = <String>[
+    for (final hit in triage.hits)
+      'trigger:${hit.triggerId}=${hit.answer}(${hit.minimumLevel})',
+    for (final b in triage.ratedBullets) 'work:${b.rating}(${b.level})',
+  ];
+
+  var effectiveRank = triage.effectiveLevel.rank;
+  var effectiveLevel = triage.effectiveLevel.id;
+  if (prev != null && prev.maxRank > effectiveRank) {
+    effectiveRank = prev.maxRank;
+    effectiveLevel = prev.maxLevel!;
+    sources.add('floor:$effectiveLevel');
+  }
+
+  final minLevelId = kindSpec.acceptanceMinimum;
+  if (minLevelId == null) {
+    return fail(
+      'proposal.acceptance_minimum_missing',
+      'Format "${kindSpec.formatId ?? kindSpec.name}" must declare acceptanceMinimum.',
+      'Declare acceptanceMinimum on the format in the workflow.',
+    );
+  }
+  final currentMinLevel = workflow.levelById(minLevelId);
+  if (currentMinLevel == null) {
+    return fail(
+      'proposal.acceptance_minimum_unknown',
+      'Unknown acceptanceMinimum level "$minLevelId".',
+      'Use a level ID declared in workflow.levels.',
+    );
+  }
+
+  final Fields pinnedPolicy;
+  if (prev?.pinnedPolicy != null) {
+    final pinnedMinRank = prev!.pinnedPolicy!['acceptanceMinimumRank'] as int;
+    if (currentMinLevel.rank > pinnedMinRank) {
+      return fail(
+        'proposal.policy_drift',
+        'Current workflow acceptanceMinimum "${currentMinLevel.id}" (rank ${currentMinLevel.rank}) would lower the pinned acceptance requirement "${prev.pinnedPolicy!['acceptanceMinimum']}" (rank $pinnedMinRank).',
+        'Restore the pinned workflow/patch layers used at first submission.',
+      );
+    }
+    pinnedPolicy = prev.pinnedPolicy!;
+  } else {
+    pinnedPolicy = <String, Object?>{
+      'acceptanceMinimum': currentMinLevel.id,
+      'acceptanceMinimumRank': currentMinLevel.rank,
+      'sources': <Fields>[
+        for (final s in workflow.policySources)
+          {'name': s.name, 'sha256': s.sha256},
+      ],
+    };
+  }
+
+  String? policyField;
+  for (final fieldName in ctx.transition.requiredFields) {
+    if (workflow.evidenceFields[fieldName]?.kind ==
+        EvidenceKind.structuredJson) {
+      policyField = fieldName;
+      break;
+    }
+  }
+  if (policyField == null) {
+    return fail(
+      'proposal.missing_policy_field',
+      'Transition "${ctx.transition.action}" must declare a structuredJson evidence field.',
+      'Add a structuredJson evidence field to requiredFields.',
+    );
+  }
+
+  final sealed = <String, Object?>{
+    'level': effectiveLevel,
+    'rank': effectiveRank,
+    'sources': sources,
+    'acceptance': pinnedPolicy,
+  };
+
+  return (
+    eventFields: <String, Object?>{policyField: sealed},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{
+      'risk': effectiveLevel,
+      'acceptancePolicy': pinnedPolicy,
+    },
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Offline replay invariant for `proposalPolicy`: verifies monotonic risk
+/// floor retention and pinned acceptance policy structure.
+Diagnostic? replayProposalPolicy(ReplayCheckContext ctx) {
+  Diagnostic bad(String reason) => Diagnostic(
+    location: ctx.id,
+    field: ctx.fieldLabel,
+    rule: 'proposal.policy_replay',
+    reason: reason,
+    repair: 'Restore the unmodified proposal policy submission event.',
+  );
+
+  String? policyField;
+  for (final fieldName in ctx.transition.requiredFields) {
+    if (ctx.workflow.evidenceFields[fieldName]?.kind ==
+        EvidenceKind.structuredJson) {
+      policyField = fieldName;
+      break;
+    }
+  }
+  if (policyField == null) return bad('Transition lacks structuredJson field.');
+  final raw = ctx.event[policyField];
+  if (raw is! Map<String, Object?>) {
+    return bad('Proposal submission event is missing "$policyField".');
+  }
+
+  final level = raw['level'];
+  final rank = raw['rank'];
+  final sources = raw['sources'];
+  final acceptance = raw['acceptance'];
+  if (level is! String ||
+      ctx.workflow.levelById(level) == null ||
+      rank is! int ||
+      rank != ctx.workflow.levelById(level)!.rank ||
+      sources is! List ||
+      acceptance is! Map<String, Object?>) {
+    return bad('Proposal policy event has invalid level, rank, or acceptance.');
+  }
+
+  final minId = acceptance['acceptanceMinimum'];
+  final minRank = acceptance['acceptanceMinimumRank'];
+  final policySrcs = acceptance['sources'];
+  if (minId is! String ||
+      ctx.workflow.levelById(minId) == null ||
+      minRank is! int ||
+      minRank != ctx.workflow.levelById(minId)!.rank ||
+      policySrcs is! List) {
+    return bad('Proposal acceptance policy is malformed.');
+  }
+
+  final st = _proposalPolicyStateFor(ctx.state);
+  if (rank < st.maxRank) {
+    return bad(
+      'Submitted proposal rank $rank cannot lower retained floor ${st.maxRank} ("${st.maxLevel}").',
+    );
+  }
+  if (st.pinnedPolicy != null) {
+    if (jsonEncode(acceptance) != jsonEncode(st.pinnedPolicy)) {
+      return bad(
+        'Pinned proposal acceptance policy changed across submissions.',
+      );
+    }
+  } else {
+    st.pinnedPolicy = acceptance;
+  }
+
+  st.maxRank = rank;
+  st.maxLevel = level;
+  st.levelSources = sources.whereType<String>().toList();
+  return null;
+}

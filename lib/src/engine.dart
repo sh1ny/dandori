@@ -1613,7 +1613,10 @@ class DandoriEngine {
         'status': initialStatus,
         workflow.summaryFieldName: summary,
         if (kindSpec.hasOwner) 'owner': person,
-        if (rawAssignee != null) 'assignee': rawAssignee,
+        if (rawAssignee != null)
+          'assignee': rawAssignee
+        else if (kindSpec.hasOwner && kindSpec.allowsAssignee)
+          'assignee': person,
         'parent': resolvedParent,
         'depends': resolvedDeps,
         'design': resolvedDesigns,
@@ -2085,7 +2088,12 @@ class DandoriEngine {
           newSections[designSpec.name] = codec.renderDesignBlocks(updated);
         } else {
           final sectionSpec = kindSpec.sectionByName(section)!;
-          validateSectionBody(sectionSpec, replacement, codec);
+          validateSectionBody(
+            sectionSpec,
+            replacement,
+            codec,
+            kindSpec: kindSpec,
+          );
           newSections[section] = replacement;
         }
       } on FormatException catch (error) {
@@ -2095,7 +2103,8 @@ class DandoriEngine {
           diagnostics: [
             Diagnostic(
               location: id,
-              field: 'section',
+              field:
+                  extractSectionErrorField(error.message, kindSpec) ?? section,
               rule: 'record.section_shape',
               reason: error.message,
               repair: 'Provide valid Markdown for "$section".',
@@ -4034,6 +4043,10 @@ class DandoriEngine {
         diagnostics: [
           Diagnostic(
             location: candidate.fields['id']?.toString() ?? '<candidate>',
+            field: extractSectionErrorField(
+              error.message,
+              workflow.resolveKindForItem(candidate.fields),
+            ),
             rule: 'record.format',
             reason: error.message,
             repair: 'Fix the record content and retry.',
@@ -4222,11 +4235,16 @@ class DandoriEngine {
     try {
       return (body: codec.parseBody(kind, text, format: format), error: null);
     } on FormatException catch (error) {
+      final kindSpec = workflow.resolveKind(
+        kind,
+        format ?? workflow.creationFormatFor(kind),
+      );
       return (
         body: null,
         error: Diagnostic(
           location: workflow.createAction,
-          field: 'text-file',
+          field:
+              extractSectionErrorField(error.message, kindSpec) ?? 'text-file',
           rule: 'markdown.body',
           reason: error.message,
           repair:

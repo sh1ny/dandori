@@ -142,6 +142,10 @@ ReplayResult inspectRecordIntegrity(
       diagnostics: [
         Diagnostic(
           location: location,
+          field: extractSectionErrorField(
+            error.message,
+            codec.workflow.resolveKindForItem(item.fields),
+          ),
           rule: 'record.format',
           reason: error.message,
           repair: 'Fix the record fields or Markdown structure and re-save through the CLI.',

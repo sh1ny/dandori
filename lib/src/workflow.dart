@@ -11,6 +11,7 @@ enum SectionShape {
   prose,
   designBlocks,
   bulletList,
+  ratedBulletList,
   openQuestions,
   labeledFields,
   triageChecklist,
@@ -347,6 +348,7 @@ class SectionSpec {
     this.id,
     this.role,
     this.requiredLabels = const [],
+    this.ratingScale,
   });
 
   final String? id;
@@ -354,6 +356,7 @@ class SectionSpec {
   final SectionShape shape;
   final String? role;
   final List<String> requiredLabels;
+  final String? ratingScale;
 }
 
 class EditRule {
@@ -514,6 +517,9 @@ class KindSpec {
     this.designProfile,
     this.ratingField,
     this.testLock,
+    this.acceptanceMinimum,
+    this.minWork,
+    this.maxWork,
   });
 
   final String name;
@@ -553,6 +559,9 @@ class KindSpec {
   final String? designProfile;
   final String? ratingField;
   final TestLockSpec? testLock;
+  final String? acceptanceMinimum;
+  final int? minWork;
+  final int? maxWork;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 
@@ -614,6 +623,13 @@ class KindSpec {
     return null;
   }
 
+  SectionSpec? get ratedWorkSection {
+    for (final s in sections) {
+      if (s.shape == SectionShape.ratedBulletList) return s;
+    }
+    return null;
+  }
+
   bool isLive(String status) => liveStatuses.contains(status);
 
   bool isClosed(String status) => closedStatuses.contains(status);
@@ -661,6 +677,7 @@ class Workflow {
     this.triageTriggers = const [],
     this.designProfiles = const [],
     this.ratingScales = const [],
+    this.policySources = const [],
     this.fromYaml = false,
   });
 
@@ -695,6 +712,7 @@ class Workflow {
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
   final List<RatingScaleSpec> ratingScales;
+  final List<({String name, String sha256})> policySources;
   final bool fromYaml;
 
   ReviewerSpec? reviewerById(String id) {
@@ -866,5 +884,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,
       ratingScales: workflow.ratingScales,
+      policySources: workflow.policySources,
       fromYaml: workflow.fromYaml,
     );
