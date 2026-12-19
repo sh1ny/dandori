@@ -1,0 +1,101 @@
+schema: 1
+type: workflow
+id: printing-house
+providers: [{id: editorial}]
+editSectionField: leaf
+evidenceFields:
+  - {id: leaf, kind: editSectionTarget}
+  - {id: seal, kind: locksMap}
+  - {id: proof, kind: passPosition}
+  - {id: consent, kind: constantString, constantValue: witnessed}
+  - {id: assurance, kind: nonblankText}
+kinds:
+  - id: volume
+    root: true
+    prefix: v
+    children: [entry]
+    createFormat: 1
+    formats:
+      - id: volume-layout
+        format: 1
+        initial: composing
+        hasOwner: true
+        lockedSections: [copy]
+        canHaveChildrenIn: [commissioned]
+        fields: [{id: edition, type: integer, required: true}]
+        sections: [{id: copy, name: Copy, shape: prose}]
+        editRules: [{id: write, steps: [composing], actor: author, sections: [copy]}]
+  - id: entry
+    root: false
+    prefix: n
+    directory: entries
+    children: []
+    createFormat: 1
+    formats:
+      - id: entry-layout
+        format: 1
+        initial: queued
+        allowsAssignee: true
+        descriptionSection: passage
+        sections: [{id: passage, name: Passage, shape: prose}]
+steps:
+  - {id: composing, formatRef: volume-layout, status: composing}
+  - {id: inspection, formatRef: volume-layout, status: inspection}
+  - {id: proofed, formatRef: volume-layout, status: proofed}
+  - {id: commissioned, formatRef: volume-layout, status: commissioned}
+  - {id: shelved, formatRef: volume-layout, status: shelved, terminal: true, role: done}
+  - {id: queued, formatRef: entry-layout, status: queued}
+  - {id: writing, formatRef: entry-layout, status: writing, role: active}
+  - {id: printed, formatRef: entry-layout, status: printed, terminal: true, role: done}
+transitions:
+  - id: send
+    command: send
+    actor: author
+    recordsAuthorship: true
+    edges: [{id: send, from: composing, to: inspection}]
+  - id: return
+    command: return
+    actor: reviewer
+    edges: [{id: revise, from: inspection, to: composing, loop: revisions}]
+  - id: certify
+    command: certify
+    actor: reviewer
+    requiredFields: [seal]
+    lockEffect: computeAndSet
+    guards: [{id: different, name: distinctReviewer}]
+    edges: [{id: certify, from: inspection, to: proofed}]
+  - id: commission
+    command: commission
+    actor: owner
+    grantsChildren: true
+    requiredFields: [proof, consent]
+    approvals:
+      - {id: orca-item, provider: editorial.answer}
+      - {id: github-review, provider: editorial.review}
+    guards:
+      - {id: sealed, name: locksMatchLatestPass}
+      - {id: fresh, name: immediatelyAfterPass}
+    edges: [{id: buy, from: proofed, to: commissioned}]
+  - id: shelve
+    command: shelve
+    actor: owner
+    guards: [{id: complete, name: parentChildrenComplete}]
+    edges: [{id: archive, from: commissioned, to: shelved}]
+  - id: compose
+    command: compose
+    actor: assignee
+    edges: [{id: begin, from: queued, to: writing}]
+  - id: correct
+    command: correct
+    actor: assignee
+    edges: [{id: redo, from: writing, to: queued, loop: revisions}]
+  - id: print
+    command: print
+    actor: assignee
+    requiredFields: [assurance]
+    triggers:
+      - id: stamp
+        on: transition
+        actions: [{id: mark, name: editorial.imprint, outputs: {evidence: [assurance]}}]
+    edges: [{id: publish, from: writing, to: printed}]
+loops: [{id: revisions, limit: 1}]

@@ -1,3 +1,4 @@
+import 'support/legacy_formats.dart';
 import 'support/review_round.dart';
 
 void main() {
@@ -80,7 +81,10 @@ void main() {
   );
 
   test('format 1 still accepts an ordinary pass in a mixed store', () async {
-    final s = Session([reviewPlan(), plan(id: otherPlan, status: 'review')]);
+    final s = await legacyProject([
+      reviewPlan(),
+      plan(id: otherPlan, status: 'review'),
+    ]);
     await s.write(
       'pass',
       otherPlan,

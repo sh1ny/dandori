@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import 'json_strict.dart';
+import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -1108,6 +1109,15 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
         'Custom field "${cf.id}" must be of type ${cf.type.name}.',
       );
     }
+    if (cf.ratingScale != null) {
+      final scale = workflow.ratingScaleById(cf.ratingScale!);
+      if (scale == null || scale.optionById(value as String) == null) {
+        final allowed = scale?.values.map((v) => v.id).join(', ') ?? '';
+        throw FormatException(
+          'Custom field "${cf.id}" has invalid rating "$value"; expected one of: $allowed.',
+        );
+      }
+    }
   }
 
   if (item.title.trim().isEmpty ||
@@ -1135,6 +1145,57 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
     final body = item.sections[spec.name]!;
     validateSectionBody(spec, body, codec);
   }
+
+  if (kindSpec.designProfile != null) {
+    final profile = workflow.designProfileById(kindSpec.designProfile!);
+    if (profile == null) {
+      throw FormatException(
+        'Kind "${kindSpec.name}" references unknown designProfile "${kindSpec.designProfile}".',
+      );
+    }
+    final designSection = kindSpec.designSection;
+    if (designSection != null) {
+      final blocks = codec.parseDesignBlocks(
+        item.sections[designSection.name]!,
+      );
+      validateDesignBlocksProfile(blocks, workflow, profile);
+    }
+    final triageSection = kindSpec.triageChecklistSection;
+    final detailSection = kindSpec.designDetailSection;
+    if (triageSection != null) {
+      final rows = parseTriageChecklist(
+        item.sections[triageSection.name]!,
+        workflow,
+        profile,
+        sectionLabel: triageSection.name,
+      );
+      if (detailSection != null) {
+        final eval = evaluateTriage(rows, workflow, profile);
+        final detailEntries = parseDesignDetail(
+          item.sections[detailSection.name]!,
+          detailSection.name,
+          eval.requiredBlocks,
+        );
+        final declaredDesign = design.cast<String>().toSet();
+        for (final entry in detailEntries.entries) {
+          final value = entry.value;
+          if (_isValidDesignReferenceSyntax(value, workflow)) {
+            final refKey = value.substring(value.indexOf('#') + 1);
+            if (refKey != entry.key) {
+              throw FormatException(
+                'Section "${detailSection.name}" entry "${entry.key}" references design block "#$refKey", expected "#${entry.key}".',
+              );
+            }
+            if (!declaredDesign.contains(value)) {
+              throw FormatException(
+                'Section "${detailSection.name}" entry "${entry.key}" references "$value", which is not listed in design references.',
+              );
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
@@ -1160,6 +1221,10 @@ void validateSectionBody(SectionSpec spec, String body, DocumentCodec codec) {
     case SectionShape.labeledFields:
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateLabeledFields(body, spec.name, spec.requiredLabels);
+    case SectionShape.triageChecklist:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
+    case SectionShape.designDetail:
+      _validateFencesAndNoStructuralHeadings(body, spec.name);
   }
 }
 

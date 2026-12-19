@@ -36,6 +36,7 @@ identityLockFields:
   - owner
 readCommands:
   - {id: review, command: review, step: reviewPacket}
+  - {id: code-review, command: code-review, step: codeReviewPacket, options: [reviewer]}
 evidenceFields:
   - {id: reason, kind: nonblankText, cliOption: reason, placeholder: EVIDENCE}
   - {id: review, kind: nonblankText, cliOption: review, placeholder: REVIEW}
@@ -46,12 +47,79 @@ evidenceFields:
   - {id: section, kind: editSectionTarget}
   - {id: sections, kind: orderedSectionList}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
+skills:
+  - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
+  - {id: dandori-breakdown, version: "1.0.0", directory: skills/dandori-breakdown, sha256: 13b5ca8b0217000ad40eaac58da590b5e5899ed07b932da3f9fd3230c333d709}
+  - {id: dandori-closure, version: "1.0.0", directory: skills/dandori-closure, sha256: ae9af668dd6eb97edfdd00ad9508af8d72868a7df14ebffef804f70d1d585017}
+  - {id: dandori-code-review, version: "1.0.0", directory: skills/dandori-code-review, sha256: 55d1a677a86fd8e310e16d7b049654562e833dd9a98da39b2805bc571ff8b59a}
+  - {id: dandori-code-submit, version: "1.0.0", directory: skills/dandori-code-submit, sha256: ea40b6be2646e3d201c3f3622b04e1eb286fe642fb1dbca60b3595d6020bd815}
+  - {id: dandori-correctness, version: "1.0.0", directory: skills/dandori-correctness, sha256: 2e8ef9df4504d585b7e6390deffb3704d1f2ff0f01b024080a84edced663da1d}
+  - {id: dandori-performance, version: "1.0.0", directory: skills/dandori-performance, sha256: cb6bffddfb1e0f2a2ec956f7c9de8a8dce1491409c64fd224dc59b814d8ed2e9}
+  - {id: dandori-plan, version: "1.0.0", directory: skills/dandori-plan, sha256: b4269af228eef77951ba2d03990f7712487ddcc103a302d205f34d591e4fc34f}
+  - {id: dandori-plan-review, version: "1.0.0", directory: skills/dandori-plan-review, sha256: 2680e068d87fda0199918184af330d4cc6d9af2acd08fff67f45392795ba05c2}
+  - {id: dandori-security, version: "1.0.0", directory: skills/dandori-security, sha256: 9ce874487606cf82a778dcc217cf36fb47aeddcda107ec8f9204161145530500}
+  - {id: dandori-simplicity, version: "1.0.0", directory: skills/dandori-simplicity, sha256: f298d3c835aa72d9aa9e816e3da8549fc4ab5e02fc685aa64af8016ab57110f3}
+  - {id: dandori-task-work, version: "1.0.0", directory: skills/dandori-task-work, sha256: 664f7c1dab2e6dc9a1e6aefd5b2298da4be7fa25c74c5281dc78d3c463de2742}
+levels:
+  - {id: low, rank: 1}
+  - {id: medium, rank: 2}
+  - {id: high, rank: 3}
+triageTriggers:
+  - {id: components, minimum: medium}
+  - {id: state, minimum: high}
+  - {id: concurrency, minimum: high}
+  - {id: boundary, minimum: high}
+  - {id: volume, minimum: high}
+  - {id: harm, minimum: high}
+designProfiles:
+  - id: standard
+    triageBlock: triage
+    lightTier: light
+    fullTier: full
+    hitAnswers: [yes, unsure]
+    clearAnswers: [no]
+    lightBlocks: [context, decisions]
+    fullBlocks: [context, decisions, interactions, state, limits, verification]
+ratingScales:
+  - id: complexity
+    values:
+      - {id: simple, level: low}
+      - {id: involved, level: medium}
+      - {id: complex, level: high}
+reviewers:
+  - id: correctness
+    skill: dandori-correctness
+    attachments:
+      - {id: main, step: story-review, when: always}
+  - id: simplicity
+    skill: dandori-simplicity
+    attachments:
+      - {id: main, step: story-review, when: minimum, rank: 2}
+  - id: adversarial
+    skill: dandori-adversarial
+    attachments:
+      - {id: main, step: story-review, when: minimum, rank: 2}
+  - id: security
+    skill: dandori-security
+    attachments:
+      - {id: main, step: story-review, when: minimum, rank: 3}
+  - id: performance
+    skill: dandori-performance
+    attachments:
+      - {id: main, step: story-review, when: minimum, rank: 3}
+raiseRules:
+  - {id: size-medium, kind: changedLines, threshold: 100, level: medium}
+  - {id: size-high, kind: changedLines, threshold: 400, level: high}
+  - {id: sensitive-path, kind: pathSegment, segments: [auth, security, permissions], trigger: harm, level: high}
+  - {id: plugin-transport-path, kind: exactPath, paths: [lib/src/plugin_transport.dart], trigger: boundary, level: high}
+  - {id: plugin-call-text, kind: addedText, literal: "callPlugin(", trigger: boundary, level: high}
+  - {id: plugin-binding-text, kind: pluginBinding, trigger: boundary, level: high}
 kinds:
   - id: plan
     prefix: p
     root: true
     children: [epic, story, task]
-    createFormat: 2
+    createFormat: 3
     formats:
       - id: plan-v1
         format: 1
@@ -113,6 +181,45 @@ kinds:
           - id: risk
             name: Risk
             shape: labeledFields
+            role: riskBar
+            requiredLabels: [Users, Threats, Scale, Good enough]
+          - {id: plan, name: Plan, shape: prose}
+          - {id: design, name: Design, shape: designBlocks}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: open-questions, name: Open questions, shape: openQuestions}
+          - {id: notes, name: Notes, shape: prose}
+      - id: plan-v3
+        format: 3
+        initial: plan-v3-draft
+        bootstrapInitials: [plan-v3-draft, plan-v3-review]
+        canHaveChildrenIn: [plan-v3-accepted]
+        hasOwner: true
+        designProfile: standard
+        lockedSections: [why, what, risk, plan, design, acceptance, open-questions]
+        import:
+          steps: [plan-v3-draft]
+          actor: directPerson
+          requiredFields: [reason, sections]
+        readSteps:
+          - {id: plan-v3-review-packet, step: reviewPacket, steps: [plan-v3-review]}
+        editRules:
+          - id: plan-v3-draft-edit
+            steps: [plan-v3-draft]
+            actor: author
+            allowAnySection: true
+            allowDesignBlock: true
+            allowSummary: true
+          - id: plan-v3-accepted-notes
+            steps: [plan-v3-accepted]
+            actor: author
+            sections: [notes]
+        sections:
+          - {id: why, name: Why, shape: prose}
+          - {id: what, name: What, shape: prose}
+          - id: risk
+            name: Risk
+            shape: labeledFields
+            role: riskBar
             requiredLabels: [Users, Threats, Scale, Good enough]
           - {id: plan, name: Plan, shape: prose}
           - {id: design, name: Design, shape: designBlocks}
@@ -151,7 +258,7 @@ kinds:
     root: false
     directory: stories
     children: [task]
-    createFormat: 1
+    createFormat: 2
     formats:
       - id: story-v1
         format: 1
@@ -173,12 +280,34 @@ kinds:
           - {id: scenario, name: Scenario, shape: prose}
           - {id: acceptance, name: Acceptance, shape: bulletList}
           - {id: notes, name: Notes, shape: prose}
+      - id: story-v2
+        format: 2
+        initial: story-v2-open
+        canHaveChildrenIn: [story-v2-open, story-v2-blocked]
+        allowsAssignee: true
+        allowsDesignRefs: true
+        descriptionSection: scenario
+        readSteps:
+          - {id: story-v2-code-review-packet, step: codeReviewPacket, steps: [story-review]}
+        editRules:
+          - id: story-v2-open-edit
+            steps: [story-v2-open]
+            actor: authorOrOwner
+            sections: [scenario, acceptance]
+          - id: story-v2-notes-edit
+            steps: [story-v2-open, story-v2-blocked, story-review, story-v2-fixing, story-v2-reviewed, story-v2-handoff, owner-decision]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: scenario, name: Scenario, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList, role: criteria}
+          - {id: notes, name: Notes, shape: prose}
   - id: task
     prefix: t
     root: false
     directory: tasks
     children: []
-    createFormat: 1
+    createFormat: 2
     formats:
       - id: task-v1
         format: 1
@@ -201,32 +330,83 @@ kinds:
           - {id: work, name: Work, shape: prose}
           - {id: acceptance, name: Acceptance, shape: bulletList}
           - {id: notes, name: Notes, shape: prose}
+      - id: task-v2
+        format: 2
+        initial: task-v2-open
+        allowsAssignee: true
+        allowsDepends: true
+        allowsDependencyTarget: true
+        allowsDesignRefs: true
+        descriptionSection: work
+        designProfile: standard
+        ratingField: complexity
+        fields:
+          - {id: complexity, type: string, required: true, ratingScale: complexity}
+        editRules:
+          - id: task-v2-open-edit
+            steps: [task-v2-open]
+            actor: authorOrOwner
+            sections: [work, acceptance]
+          - id: task-v2-notes-edit
+            steps: [task-v2-open, task-v2-active, task-v2-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: triage, name: Triage, shape: triageChecklist}
+          - {id: design-detail, name: Design detail, shape: designDetail}
+          - {id: work, name: Work, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: notes, name: Notes, shape: prose}
 steps:
-  - {id: plan-v1-draft, formatRef: plan-v1, status: draft}
-  - {id: plan-v1-review, formatRef: plan-v1, status: review}
+  - {id: plan-v1-draft, formatRef: plan-v1, status: draft, skill: dandori-plan}
+  - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review}
   - {id: plan-v1-passed, formatRef: plan-v1, status: passed}
-  - {id: plan-v1-accepted, formatRef: plan-v1, status: accepted}
+  - {id: plan-v1-accepted, formatRef: plan-v1, status: accepted, skill: dandori-breakdown}
   - {id: plan-v1-done, formatRef: plan-v1, status: done, terminal: true, role: done}
   - {id: plan-v1-dropped, formatRef: plan-v1, status: dropped, terminal: true, role: dropped}
-  - {id: plan-draft, formatRef: plan-v2, status: draft}
-  - {id: plan-review, formatRef: plan-v2, status: review}
+  - {id: plan-draft, formatRef: plan-v2, status: draft, skill: dandori-plan}
+  - {id: plan-review, formatRef: plan-v2, status: review, skill: dandori-plan-review}
   - {id: plan-passed, formatRef: plan-v2, status: passed}
-  - {id: plan-accepted, formatRef: plan-v2, status: accepted}
+  - {id: plan-accepted, formatRef: plan-v2, status: accepted, skill: dandori-breakdown}
   - {id: plan-done, formatRef: plan-v2, status: done, terminal: true, role: done}
   - {id: plan-dropped, formatRef: plan-v2, status: dropped, terminal: true, role: dropped}
-  - {id: epic-open, formatRef: epic-v1, status: open}
+  - {id: plan-v3-draft, formatRef: plan-v3, status: draft, skill: dandori-plan}
+  - {id: plan-v3-review, formatRef: plan-v3, status: review, skill: dandori-plan-review}
+  - {id: plan-v3-passed, formatRef: plan-v3, status: passed}
+  - {id: plan-v3-accepted, formatRef: plan-v3, status: accepted, skill: dandori-breakdown}
+  - {id: plan-v3-done, formatRef: plan-v3, status: done, terminal: true, role: done}
+  - {id: plan-v3-dropped, formatRef: plan-v3, status: dropped, terminal: true, role: dropped}
+  - {id: epic-open, formatRef: epic-v1, status: open, skill: dandori-breakdown}
   - {id: epic-blocked, formatRef: epic-v1, status: blocked, role: blocked}
   - {id: epic-done, formatRef: epic-v1, status: done, terminal: true, role: done}
   - {id: epic-dropped, formatRef: epic-v1, status: dropped, terminal: true, role: dropped}
-  - {id: story-open, formatRef: story-v1, status: open}
+  - {id: story-open, formatRef: story-v1, status: open, skill: dandori-closure}
   - {id: story-blocked, formatRef: story-v1, status: blocked, role: blocked}
   - {id: story-done, formatRef: story-v1, status: done, terminal: true, role: done}
   - {id: story-dropped, formatRef: story-v1, status: dropped, terminal: true, role: dropped}
-  - {id: task-open, formatRef: task-v1, status: open}
-  - {id: task-active, formatRef: task-v1, status: active, role: active}
+  - {id: story-v2-open, formatRef: story-v2, status: open, skill: dandori-code-submit}
+  - {id: story-v2-blocked, formatRef: story-v2, status: blocked, role: blocked}
+  - {id: story-review, formatRef: story-v2, status: review, skill: dandori-code-review, selection: default, roundLimit: 3, release: story-v2-handoff}
+  - {id: story-v2-fixing, formatRef: story-v2, status: fixing, skill: dandori-code-submit}
+  - {id: story-v2-reviewed, formatRef: story-v2, status: reviewed, skill: dandori-closure}
+  - {id: story-v2-handoff, formatRef: story-v2, status: handoff}
+  - {id: owner-decision, formatRef: story-v2, status: decision}
+  - {id: story-v2-done, formatRef: story-v2, status: done, terminal: true, role: done}
+  - {id: story-v2-dropped, formatRef: story-v2, status: dropped, terminal: true, role: dropped}
+  - {id: task-open, formatRef: task-v1, status: open, skill: dandori-task-work}
+  - {id: task-active, formatRef: task-v1, status: active, role: active, skill: dandori-task-work}
   - {id: task-blocked, formatRef: task-v1, status: blocked, role: blocked}
   - {id: task-done, formatRef: task-v1, status: done, terminal: true, role: done}
   - {id: task-dropped, formatRef: task-v1, status: dropped, terminal: true, role: dropped}
+  - {id: task-v2-open, formatRef: task-v2, status: open, skill: dandori-task-work}
+  - {id: task-v2-active, formatRef: task-v2, status: active, role: active, skill: dandori-task-work}
+  - {id: task-v2-blocked, formatRef: task-v2, status: blocked, role: blocked}
+  - {id: task-v2-done, formatRef: task-v2, status: done, terminal: true, role: done}
+  - {id: task-v2-dropped, formatRef: task-v2, status: dropped, terminal: true, role: dropped}
+gates:
+  - id: code-review-release
+    checks:
+      - {id: release, name: codeReviewRelease}
 transitions:
   - id: plan-v1-submit
     command: submit
@@ -275,6 +455,8 @@ transitions:
     successNote: "Local acceptance is attested, not verified."
     requiredFields: [pass, assurance]
     bootstrapExtraFields: [decision]
+    approvals:
+      - {id: terminal, provider: terminal}
     guards:
       - {id: locks-match-pass, name: locksMatchLatestPass}
       - {id: immediately-after-pass, name: immediatelyAfterPass}
@@ -357,6 +539,8 @@ transitions:
     successNote: "Local acceptance is attested, not verified."
     requiredFields: [pass, assurance]
     bootstrapExtraFields: [decision]
+    approvals:
+      - {id: terminal, provider: terminal}
     guards:
       - {id: locks-match-pass, name: locksMatchLatestPass}
       - {id: immediately-after-pass, name: immediatelyAfterPass}
@@ -385,6 +569,91 @@ transitions:
       - {id: from-review, from: plan-review, to: plan-dropped}
       - {id: from-passed, from: plan-passed, to: plan-dropped}
       - {id: from-accepted, from: plan-accepted, to: plan-dropped}
+  - id: plan-v3-submit
+    command: submit
+    actor: author
+    recordsAuthorship: true
+    guards:
+      - {id: structural-valid, name: structuralValid}
+    edges:
+      - {id: to-review, from: plan-v3-draft, to: plan-v3-review}
+  - id: plan-v3-withdraw
+    command: withdraw
+    actor: author
+    suggest: false
+    edges:
+      - {id: back-to-draft, from: plan-v3-review, to: plan-v3-draft, loop: plan-returns}
+  - id: plan-v3-request
+    command: request
+    actor: reviewer
+    suggest: false
+    requiredFields: [reason, report]
+    verdictRole: request
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+    edges:
+      - {id: return-to-draft, from: plan-v3-review, to: plan-v3-draft, loop: plan-returns}
+  - id: plan-v3-pass
+    command: pass
+    actor: reviewer
+    requiredFields: [review, locks, report]
+    lockEffect: computeAndSet
+    verdictRole: pass
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+      - {id: no-blocking-questions, name: noBlockingQuestions}
+    edges:
+      - {id: to-passed, from: plan-v3-review, to: plan-v3-passed}
+  - id: plan-v3-revise
+    command: revise
+    actor: author
+    suggest: false
+    lockEffect: clear
+    edges:
+      - {id: revise-to-draft, from: plan-v3-passed, to: plan-v3-draft, loop: plan-returns}
+  - id: plan-v3-accept
+    command: accept
+    actor: owner
+    grantsChildren: true
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [pass, assurance]
+    bootstrapExtraFields: [decision]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: locks-match-pass, name: locksMatchLatestPass}
+      - {id: immediately-after-pass, name: immediatelyAfterPass}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: review-advice, name: reviewAdvice}
+    edges:
+      - {id: to-accepted, from: plan-v3-passed, to: plan-v3-accepted}
+  - id: plan-v3-finish
+    command: finish
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: plan-v3-accepted, to: plan-v3-done}
+  - id: plan-v3-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    lockEffect: retain
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-draft, from: plan-v3-draft, to: plan-v3-dropped}
+      - {id: from-review, from: plan-v3-review, to: plan-v3-dropped}
+      - {id: from-passed, from: plan-v3-passed, to: plan-v3-dropped}
+      - {id: from-accepted, from: plan-v3-accepted, to: plan-v3-dropped}
   - id: epic-block
     command: block
     actor: assignee
@@ -453,6 +722,117 @@ transitions:
     edges:
       - {id: from-open, from: story-open, to: story-dropped}
       - {id: from-blocked, from: story-blocked, to: story-dropped}
+  - id: story-v2-submit-code
+    command: submit-code
+    actor: assignee
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-submit, name: codeReviewSubmit}
+    edges:
+      - {id: from-open, from: story-v2-open, to: story-review}
+      - {id: from-fixing, from: story-v2-fixing, to: story-review}
+  - id: story-v2-withdraw-code
+    command: withdraw-code
+    actor: assignee
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: to-fixing, from: story-review, to: story-v2-fixing, loop: code-returns}
+  - id: story-v2-request-code
+    command: request-code
+    actor: reviewer
+    suggest: false
+    verdictRole: request
+    requiredFields: [report]
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
+    edges:
+      - {id: to-handoff, from: story-review, to: story-v2-handoff, gates: [code-review-release]}
+      - {id: to-decision, from: story-review, to: owner-decision, gates: [code-review-release]}
+      - {id: to-fixing, from: story-review, to: story-v2-fixing, loop: code-returns}
+  - id: story-v2-pass-code
+    command: pass-code
+    actor: reviewer
+    verdictRole: pass
+    requiredFields: [report]
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
+    edges:
+      - {id: to-reviewed, from: story-review, to: story-v2-reviewed}
+  - id: story-v2-revise-code
+    command: revise-code
+    actor: assignee
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: code-review-revise, name: codeReviewRevise}
+    edges:
+      - {id: to-handoff, from: story-v2-reviewed, to: story-v2-handoff, gates: [code-review-release]}
+      - {id: to-decision, from: story-v2-reviewed, to: owner-decision, gates: [code-review-release]}
+      - {id: to-fixing, from: story-v2-reviewed, to: story-v2-fixing, loop: code-returns}
+  - id: story-v2-reassign-code
+    command: reassign-code
+    actor: owner
+    requiredFields: [reason, report]
+    guards:
+      - {id: code-review-reassign, name: codeReviewReassign}
+    edges:
+      - {id: to-fixing, from: story-v2-handoff, to: story-v2-fixing, loop: code-returns}
+  - id: story-v2-authorize-code
+    command: authorize-code
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: code-review-authorize, name: codeReviewAuthorize}
+    edges:
+      - {id: to-fixing, from: owner-decision, to: story-v2-fixing, loop: code-returns}
+  - id: story-v2-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: story-v2-open, to: story-v2-blocked}
+      - {id: from-fixing, from: story-v2-fixing, to: story-v2-blocked}
+  - id: story-v2-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: story-v2-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: story-v2-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason, report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: parent-children-complete, name: parentChildrenComplete}
+      - {id: code-review-finish, name: codeReviewFinish}
+    edges:
+      - {id: to-done, from: story-v2-reviewed, to: story-v2-done}
+  - id: story-v2-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-open, from: story-v2-open, to: story-v2-dropped}
+      - {id: from-blocked, from: story-v2-blocked, to: story-v2-dropped}
+      - {id: from-review, from: story-review, to: story-v2-dropped}
+      - {id: from-fixing, from: story-v2-fixing, to: story-v2-dropped}
+      - {id: from-reviewed, from: story-v2-reviewed, to: story-v2-dropped}
+      - {id: from-handoff, from: story-v2-handoff, to: story-v2-dropped}
+      - {id: from-decision, from: owner-decision, to: story-v2-dropped}
   - id: task-start
     command: start
     actor: assignee
@@ -496,6 +876,50 @@ transitions:
       - {id: from-open, from: task-open, to: task-dropped}
       - {id: from-active, from: task-active, to: task-dropped}
       - {id: from-blocked, from: task-blocked, to: task-dropped}
+  - id: task-v2-start
+    command: start
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: all-dependencies-done, name: allDependenciesDone}
+    edges:
+      - {id: to-active, from: task-v2-open, to: task-v2-active}
+  - id: task-v2-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: task-v2-open, to: task-v2-blocked}
+      - {id: from-active, from: task-v2-active, to: task-v2-blocked}
+  - id: task-v2-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: task-v2-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: task-v2-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: to-done, from: task-v2-active, to: task-v2-done}
+  - id: task-v2-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-dependants, name: noLiveDependants}
+    edges:
+      - {id: from-open, from: task-v2-open, to: task-v2-dropped}
+      - {id: from-active, from: task-v2-active, to: task-v2-dropped}
+      - {id: from-blocked, from: task-v2-blocked, to: task-v2-dropped}
 loops:
   - {id: plan-returns, limit: 100}
   - {id: work-blocks, limit: 100}
+  - {id: code-returns, limit: 100}

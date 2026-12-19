@@ -173,6 +173,7 @@ Future<GateEvalResult> evaluateGate({
             action: transition.action,
             actor: actor,
             terminal: terminal,
+            edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
           ),
         );
         final rawBool = diag == null;

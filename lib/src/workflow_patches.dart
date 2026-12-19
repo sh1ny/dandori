@@ -24,12 +24,23 @@ const Set<String> _knownIdListFields = {
   'transitions',
   'edges',
   'guards',
+  'approvals',
   'triggers',
   'actions',
   'loops',
   'providers',
+  'skills',
+  'reviewers',
+  'attachments',
+  'choices',
+  'raiseRules',
   'evidenceFields',
   'readCommands',
+  'levels',
+  'triageTriggers',
+  'designProfiles',
+  'ratingScales',
+  'values',
 };
 
 final RegExp _keySegmentPattern = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');

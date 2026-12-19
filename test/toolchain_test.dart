@@ -13,6 +13,7 @@ void main() {
       ['test/one file_test.dart'],
       ['--name', r'a $(literal) "quoted"'],
       ['--tags', 'unit'],
+      ['--tags', 'pending'],
     ]) {
       expect(local(args), args);
     }

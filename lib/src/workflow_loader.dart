@@ -10,6 +10,7 @@ import 'codec.dart';
 import 'configuration.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
+import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'yaml_subset.dart';
@@ -59,6 +60,7 @@ const Set<String> _workflowTopLevelKeys = {
   'fieldOrder',
   'cliChannel',
   'bootstrapChannel',
+  'terminalApprovalProvider',
   'createAction',
   'editAction',
   'editSectionField',
@@ -70,6 +72,13 @@ const Set<String> _workflowTopLevelKeys = {
   'readCommands',
   'evidenceFields',
   'providers',
+  'skills',
+  'levels',
+  'triageTriggers',
+  'designProfiles',
+  'ratingScales',
+  'reviewers',
+  'raiseRules',
   'kinds',
   'steps',
   'gates',
@@ -100,6 +109,8 @@ const Set<String> _formatKeys = {
   'allowsDesignRefs',
   'descriptionSection',
   'lockedSections',
+  'designProfile',
+  'ratingField',
   'fields',
   'sections',
   'import',
@@ -113,6 +124,11 @@ const Set<String> _stepKeys = {
   'status',
   'terminal',
   'role',
+  'skill',
+  'selection',
+  'choices',
+  'roundLimit',
+  'release',
   'triggers',
 };
 
@@ -133,6 +149,7 @@ const Set<String> _transitionKeys = {
   'grantsChildren',
   'suggest',
   'successNote',
+  'approvals',
   'triggers',
 };
 
@@ -148,13 +165,35 @@ const Set<String> _edgeKeys = {
 const Set<String> _gateKeys = {'id', 'checks'};
 const Set<String> _checkRefKeys = {'id', 'name', 'params'};
 const Set<String> _guardKeys = {'id', 'name', 'params'};
+const Set<String> _approvalBindingKeys = {'id', 'provider'};
 const Set<String> _loopKeys = {'id', 'limit'};
 const Set<String> _providerKeys = {'id'};
+const Set<String> _skillKeys = {'id', 'version', 'directory', 'sha256'};
 const Set<String> _triggerKeys = {'id', 'on', 'actions'};
 const Set<String> _actionBindingKeys = {'id', 'name', 'params', 'outputs'};
 const Set<String> _outputsKeys = {'sections', 'evidence'};
-const Set<String> _customFieldKeys = {'id', 'type', 'required'};
-const Set<String> _sectionKeys = {'id', 'name', 'shape', 'requiredLabels'};
+const Set<String> _customFieldKeys = {'id', 'type', 'required', 'ratingScale'};
+const Set<String> _levelKeys = {'id', 'rank'};
+const Set<String> _triageTriggerKeys = {'id', 'minimum'};
+const Set<String> _designProfileKeys = {
+  'id',
+  'triageBlock',
+  'lightTier',
+  'fullTier',
+  'hitAnswers',
+  'clearAnswers',
+  'lightBlocks',
+  'fullBlocks',
+};
+const Set<String> _ratingScaleKeys = {'id', 'values'};
+const Set<String> _ratingOptionKeys = {'id', 'level'};
+const Set<String> _sectionKeys = {
+  'id',
+  'name',
+  'shape',
+  'role',
+  'requiredLabels',
+};
 const Set<String> _evidenceFieldKeys = {
   'id',
   'kind',
@@ -162,7 +201,20 @@ const Set<String> _evidenceFieldKeys = {
   'cliOption',
   'placeholder',
 };
-const Set<String> _readCommandKeys = {'id', 'command', 'step'};
+const Set<String> _readCommandKeys = {'id', 'command', 'step', 'options'};
+const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
+const Set<String> _reviewerAttachmentKeys = {'id', 'step', 'when', 'rank'};
+const Set<String> _stepChoiceKeys = {'id'};
+const Set<String> _raiseRuleKeys = {
+  'id',
+  'kind',
+  'level',
+  'threshold',
+  'segments',
+  'paths',
+  'literal',
+  'trigger',
+};
 const Set<String> _importKeys = {'steps', 'actor', 'requiredFields'};
 const Set<String> _editRuleKeys = {
   'id',
@@ -185,10 +237,12 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
   List<HandlerSpec> extraHandlers = const [],
+  Map<String, List<int>> resources = const {},
   CheckRegistry? baseRegistry,
 }) {
   final compiler = _WorkflowCompiler(root);
   final parsed = compiler.compile();
+  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
   final allHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
@@ -198,39 +252,75 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     allHandlers,
   );
 
-  compiler.validateHandlersAndContracts(parsed.workflow, parsed, registry);
-  registry.validateWorkflow(parsed.workflow);
+  compiler.validateHandlersAndContracts(
+    resolvedSkills.workflow,
+    parsed,
+    registry,
+  );
+  registry.validateWorkflow(resolvedSkills.workflow);
 
-  return (workflow: parsed.workflow, registry: registry);
+  return (workflow: resolvedSkills.workflow, registry: registry);
 }
 
 /// Async variant of [compileWorkflowNode] that validates the workflow schema
 /// and provider declarations first, invokes [resolveProviders] to validate
 /// grants and describe external providers, then validates all handler bindings
 /// and contracts against the unified [CheckRegistry].
-Future<({Workflow workflow, CheckRegistry registry})> compileWorkflowNodeAsync(
+Future<
+  ({
+    Workflow workflow,
+    CheckRegistry registry,
+    List<String> referencedResourcePaths,
+  })
+>
+compileWorkflowNodeAsync(
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
+  Map<String, List<int>> resources = const {},
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
   final compiler = _WorkflowCompiler(root);
   final parsed = compiler.compile();
+  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
   final localHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
   ];
-  final pluginHandlers = await resolveProviders(parsed.workflow.providers);
+  final pluginHandlers = await resolveProviders(
+    resolvedSkills.workflow.providers,
+  );
   final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers([
     ...localHandlers,
     ...pluginHandlers,
   ]);
 
-  compiler.validateHandlersAndContracts(parsed.workflow, parsed, registry);
-  registry.validateWorkflow(parsed.workflow);
+  compiler.validateHandlersAndContracts(
+    resolvedSkills.workflow,
+    parsed,
+    registry,
+  );
+  registry.validateWorkflow(resolvedSkills.workflow);
 
-  return (workflow: parsed.workflow, registry: registry);
+  return (
+    workflow: resolvedSkills.workflow,
+    registry: registry,
+    referencedResourcePaths: resolvedSkills.referencedResourcePaths,
+  );
+}
+
+/// Compiles a workflow node and validates its schema and skill resources
+/// without resolving external providers or validating live handler bindings.
+/// Used by `dandori setup`.
+({Workflow workflow, List<String> referencedResourcePaths})
+compileWorkflowNodeForSetup(
+  YamlMapNode root, {
+  Map<String, List<int>> resources = const {},
+}) {
+  final compiler = _WorkflowCompiler(root);
+  final parsed = compiler.compile();
+  return resolveWorkflowSkills(parsed.workflow, resources);
 }
 
 HandlerSpec parseWorkflowHandlerSpec(WorkflowHandler handler) {
@@ -356,12 +446,14 @@ class ConfiguredWorkflowRunner implements ConfiguredWorkflow {
   ConfiguredWorkflowRunner({
     required this.codec,
     required this.registry,
+    this.comparison,
     this.initialSourceDigests,
     this.rereadSources,
     this.warnings = const [],
   }) : engine = DandoriEngine(
          codec: codec,
          registry: registry,
+         comparison: comparison,
          initialSourceDigests: initialSourceDigests,
          rereadSources: rereadSources,
          warnings: warnings,
@@ -370,6 +462,7 @@ class ConfiguredWorkflowRunner implements ConfiguredWorkflow {
   @override
   final DocumentCodec codec;
   final CheckRegistry registry;
+  final ComparisonSource? comparison;
   final DandoriEngine engine;
   final List<({String name, String digest})>? initialSourceDigests;
   final Future<List<WorkflowSource>> Function()? rereadSources;
@@ -407,6 +500,8 @@ class _ParsedFormat {
     required this.allowsDesignRefs,
     required this.descriptionSectionId,
     required this.lockedSectionIds,
+    required this.designProfileId,
+    required this.ratingFieldId,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -429,6 +524,8 @@ class _ParsedFormat {
   final bool allowsDesignRefs;
   final String? descriptionSectionId;
   final List<String> lockedSectionIds;
+  final String? designProfileId;
+  final String? ratingFieldId;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -736,6 +833,8 @@ class _WorkflowCompiler {
       'bulletList' => SectionShape.bulletList,
       'openQuestions' => SectionShape.openQuestions,
       'labeledFields' => SectionShape.labeledFields,
+      'triageChecklist' => SectionShape.triageChecklist,
+      'designDetail' => SectionShape.designDetail,
       _ => _fail(node!, 'Unknown section shape "$raw".'),
     };
   }
@@ -952,6 +1051,9 @@ class _WorkflowCompiler {
     final bootstrapChannel =
         _optString(root, 'bootstrapChannel') ??
         (_schemaV1Defaults['bootstrapChannel'] as String);
+    final terminalApprovalProvider =
+        _optString(root, 'terminalApprovalProvider') ??
+        (_schemaV1Defaults['terminalApprovalProvider'] as String);
     final createAction =
         _optString(root, 'createAction') ??
         (_schemaV1Defaults['createAction'] as String);
@@ -985,6 +1087,7 @@ class _WorkflowCompiler {
 
     // Parse readCommands.
     final readCommands = <String, String>{};
+    final readCommandOptions = <String, List<String>>{};
     final seenReadCmdIds = <String>{};
     final readCommandsNode = _optList(root, 'readCommands');
     if (readCommandsNode != null) {
@@ -1001,6 +1104,12 @@ class _WorkflowCompiler {
           _fail(map, 'Duplicate readCommand "$command".');
         }
         readCommands[command] = step;
+        final optsNode = _optList(map, 'options');
+        if (optsNode != null) {
+          readCommandOptions[command] = List<String>.unmodifiable(
+            _stringList(optsNode, 'readCommand "$id" options', unique: true),
+          );
+        }
       }
     }
 
@@ -1053,6 +1162,291 @@ class _WorkflowCompiler {
           _fail(map, 'Duplicate provider ID "$id".');
         }
         providers.add(id);
+      }
+    }
+
+    // Parse optional skills.
+    final skills = <SkillSpec>[];
+    final skillsById = <String, SkillSpec>{};
+    final seenSkillLowerIds = <String>{};
+    final skillsNode = _optList(root, 'skills');
+    if (skillsNode != null) {
+      for (final item in skillsNode.items) {
+        final map = _asMap(item, 'skill');
+        _checkClosedKeys(map, _skillKeys, 'skill');
+        final id = _reqId(map, 'id', 'skill');
+        if (skillsById.containsKey(id) ||
+            !seenSkillLowerIds.add(id.toLowerCase())) {
+          _fail(map, 'Duplicate or colliding skill ID "$id".');
+        }
+        final versionNode = map['version'];
+        final version = _reqString(map, 'version');
+        if (!exactSemverPattern.hasMatch(version)) {
+          _fail(
+            versionNode!,
+            'Skill "$id" version "$version" must be an exact major.minor.patch string.',
+          );
+        }
+        final dirNode = map['directory'];
+        final directory = _reqString(map, 'directory');
+        try {
+          validateSkillDirectory(directory, id);
+        } on FormatException catch (e) {
+          _fail(dirNode!, e.message);
+        }
+        final shaNode = map['sha256'];
+        final sha = _reqString(map, 'sha256');
+        if (!digestHexPattern.hasMatch(sha)) {
+          _fail(
+            shaNode!,
+            'Skill "$id" sha256 "$sha" must be 64 lowercase hex digits.',
+          );
+        }
+        final sourceLayer = dirNode!.sourceName;
+        final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
+        final spec = SkillSpec(
+          id: id,
+          version: version,
+          directory: directory,
+          sha256: sha,
+          sourceLayer: sourceLayer,
+          resourcePath: resourcePath,
+        );
+        skills.add(spec);
+        skillsById[id] = spec;
+      }
+    }
+
+    // Parse optional levels.
+    final levels = <LevelSpec>[];
+    final levelsById = <String, LevelSpec>{};
+    final levelsNode = _optList(root, 'levels');
+    if (levelsNode != null) {
+      var prevRank = 0;
+      for (final item in levelsNode.items) {
+        final map = _asMap(item, 'level');
+        _checkClosedKeys(map, _levelKeys, 'level');
+        final id = _reqId(map, 'id', 'level');
+        if (levelsById.containsKey(id)) {
+          _fail(map, 'Duplicate level ID "$id".');
+        }
+        final rankNode = map['rank'];
+        final rank = _reqInt(map, 'rank');
+        if (rank <= 0) {
+          _fail(rankNode!, 'Level "$id" rank must be a positive integer.');
+        }
+        if (rank <= prevRank) {
+          _fail(
+            rankNode!,
+            'Level "$id" rank $rank must be strictly greater than previous rank $prevRank.',
+          );
+        }
+        prevRank = rank;
+        final spec = LevelSpec(id: id, rank: rank);
+        levels.add(spec);
+        levelsById[id] = spec;
+      }
+    }
+
+    // Parse optional triageTriggers.
+    final triageTriggers = <TriageTriggerSpec>[];
+    final seenTriageTriggers = <String>{};
+    final triageTriggersNode = _optList(root, 'triageTriggers');
+    if (triageTriggersNode != null) {
+      for (final item in triageTriggersNode.items) {
+        final map = _asMap(item, 'triageTrigger');
+        _checkClosedKeys(map, _triageTriggerKeys, 'triageTrigger');
+        final id = _reqId(map, 'id', 'triageTrigger');
+        if (!seenTriageTriggers.add(id)) {
+          _fail(map, 'Duplicate triageTrigger ID "$id".');
+        }
+        final minNode = map['minimum'];
+        final minimum = _reqString(map, 'minimum');
+        if (!levelsById.containsKey(minimum)) {
+          _fail(
+            minNode!,
+            'triageTrigger "$id" references unknown level "$minimum".',
+          );
+        }
+        triageTriggers.add(TriageTriggerSpec(id: id, minimumLevel: minimum));
+      }
+    }
+
+    // Parse optional designProfiles.
+    final designProfiles = <DesignProfileSpec>[];
+    final designProfilesById = <String, DesignProfileSpec>{};
+    final designProfilesNode = _optList(root, 'designProfiles');
+    if (designProfilesNode != null) {
+      for (final item in designProfilesNode.items) {
+        final map = _asMap(item, 'designProfile');
+        _checkClosedKeys(map, _designProfileKeys, 'designProfile');
+        final id = _reqId(map, 'id', 'designProfile');
+        if (designProfilesById.containsKey(id)) {
+          _fail(map, 'Duplicate designProfile ID "$id".');
+        }
+        final triageBlockNode = map['triageBlock'];
+        final triageBlock = _reqString(map, 'triageBlock');
+        if (!designKeyPattern.hasMatch(triageBlock)) {
+          _fail(
+            triageBlockNode!,
+            'designProfile "$id" triageBlock "$triageBlock" is not a valid design block key.',
+          );
+        }
+        final lightNode = _reqList(map, 'lightBlocks');
+        final lightBlocks = _stringList(
+          lightNode,
+          'designProfile "$id" lightBlocks',
+          unique: true,
+        );
+        if (lightBlocks.isEmpty) {
+          _fail(
+            lightNode,
+            'designProfile "$id" lightBlocks must not be empty.',
+          );
+        }
+        for (final key in lightBlocks) {
+          if (!designKeyPattern.hasMatch(key)) {
+            _fail(
+              lightNode,
+              'designProfile "$id" lightBlocks entry "$key" is not a valid design block key.',
+            );
+          }
+          if (key == triageBlock) {
+            _fail(
+              lightNode,
+              'designProfile "$id" lightBlocks must not repeat triageBlock "$triageBlock".',
+            );
+          }
+        }
+        final fullNode = _reqList(map, 'fullBlocks');
+        final fullBlocks = _stringList(
+          fullNode,
+          'designProfile "$id" fullBlocks',
+          unique: true,
+        );
+        if (fullBlocks.isEmpty) {
+          _fail(fullNode, 'designProfile "$id" fullBlocks must not be empty.');
+        }
+        for (final key in fullBlocks) {
+          if (!designKeyPattern.hasMatch(key)) {
+            _fail(
+              fullNode,
+              'designProfile "$id" fullBlocks entry "$key" is not a valid design block key.',
+            );
+          }
+          if (key == triageBlock) {
+            _fail(
+              fullNode,
+              'designProfile "$id" fullBlocks must not repeat triageBlock "$triageBlock".',
+            );
+          }
+        }
+        final fullSet = fullBlocks.toSet();
+        for (final key in lightBlocks) {
+          if (!fullSet.contains(key)) {
+            _fail(
+              fullNode,
+              'designProfile "$id" fullBlocks must include lightBlock "$key".',
+            );
+          }
+        }
+        final lightTier = _reqString(map, 'lightTier');
+        final fullTier = _reqString(map, 'fullTier');
+        if (lightTier == fullTier) {
+          _fail(
+            map,
+            'designProfile "$id" lightTier and fullTier must be distinct.',
+          );
+        }
+        final hitNode = _reqList(map, 'hitAnswers');
+        final hitAnswers = _stringList(
+          hitNode,
+          'designProfile "$id" hitAnswers',
+          unique: true,
+        );
+        if (hitAnswers.isEmpty) {
+          _fail(hitNode, 'designProfile "$id" hitAnswers must not be empty.');
+        }
+        final clearNode = _reqList(map, 'clearAnswers');
+        final clearAnswers = _stringList(
+          clearNode,
+          'designProfile "$id" clearAnswers',
+          unique: true,
+        );
+        if (clearAnswers.isEmpty) {
+          _fail(
+            clearNode,
+            'designProfile "$id" clearAnswers must not be empty.',
+          );
+        }
+        for (final ans in hitAnswers) {
+          if (clearAnswers.contains(ans)) {
+            _fail(
+              map,
+              'designProfile "$id" answer "$ans" cannot appear in both hitAnswers and clearAnswers.',
+            );
+          }
+        }
+        final spec = DesignProfileSpec(
+          id: id,
+          triageBlock: triageBlock,
+          lightBlocks: List<String>.unmodifiable(lightBlocks),
+          fullBlocks: List<String>.unmodifiable(fullBlocks),
+          lightTier: lightTier,
+          fullTier: fullTier,
+          hitAnswers: List<String>.unmodifiable(hitAnswers),
+          clearAnswers: List<String>.unmodifiable(clearAnswers),
+        );
+        designProfiles.add(spec);
+        designProfilesById[id] = spec;
+      }
+    }
+
+    // Parse optional ratingScales.
+    final ratingScales = <RatingScaleSpec>[];
+    final ratingScalesById = <String, RatingScaleSpec>{};
+    final ratingScalesNode = _optList(root, 'ratingScales');
+    if (ratingScalesNode != null) {
+      for (final item in ratingScalesNode.items) {
+        final map = _asMap(item, 'ratingScale');
+        _checkClosedKeys(map, _ratingScaleKeys, 'ratingScale');
+        final id = _reqId(map, 'id', 'ratingScale');
+        if (ratingScalesById.containsKey(id)) {
+          _fail(map, 'Duplicate ratingScale ID "$id".');
+        }
+        final valuesNode = _reqList(map, 'values');
+        if (valuesNode.items.isEmpty) {
+          _fail(valuesNode, 'ratingScale "$id" values must not be empty.');
+        }
+        final options = <RatingOptionSpec>[];
+        final seenOptions = <String>{};
+        for (final optItem in valuesNode.items) {
+          final optMap = _asMap(optItem, 'ratingScale "$id" option');
+          _checkClosedKeys(
+            optMap,
+            _ratingOptionKeys,
+            'ratingScale "$id" option',
+          );
+          final optId = _reqId(optMap, 'id', 'ratingScale "$id" option');
+          if (!seenOptions.add(optId)) {
+            _fail(optMap, 'Duplicate option "$optId" in ratingScale "$id".');
+          }
+          final levelNode = optMap['level'];
+          final levelId = _reqString(optMap, 'level');
+          if (!levelsById.containsKey(levelId)) {
+            _fail(
+              levelNode!,
+              'ratingScale "$id" option "$optId" references unknown level "$levelId".',
+            );
+          }
+          options.add(RatingOptionSpec(id: optId, level: levelId));
+        }
+        final spec = RatingScaleSpec(
+          id: id,
+          values: List<RatingOptionSpec>.unmodifiable(options),
+        );
+        ratingScales.add(spec);
+        ratingScalesById[id] = spec;
       }
     }
 
@@ -1193,8 +1587,28 @@ class _WorkflowCompiler {
             }
             final cfType = _parseCustomFieldType(cfMap);
             final cfReq = _reqBool(cfMap, 'required');
+            final cfScale = _optString(cfMap, 'ratingScale');
+            if (cfScale != null) {
+              if (!ratingScalesById.containsKey(cfScale)) {
+                _fail(
+                  cfMap['ratingScale']!,
+                  'Custom field "$cfId" in format "$fid" references unknown ratingScale "$cfScale".',
+                );
+              }
+              if (cfType != CustomFieldType.string) {
+                _fail(
+                  cfMap['ratingScale']!,
+                  'Custom field "$cfId" in format "$fid" with ratingScale must have type "string".',
+                );
+              }
+            }
             customFields.add(
-              CustomFieldSpec(id: cfId, type: cfType, required: cfReq),
+              CustomFieldSpec(
+                id: cfId,
+                type: cfType,
+                required: cfReq,
+                ratingScale: cfScale,
+              ),
             );
           }
         }
@@ -1222,6 +1636,19 @@ class _WorkflowCompiler {
             _fail(smap, 'Duplicate section name "$sname" in format "$fid".');
           }
           final shape = _parseShape(smap, 'shape');
+          final role = _optString(smap, 'role');
+          if (role != null && role != 'criteria' && role != 'riskBar') {
+            _fail(
+              smap['role']!,
+              'Section "$sid" role "$role" must be "criteria" or "riskBar".',
+            );
+          }
+          if (role != null && sections.any((s) => s.role == role)) {
+            _fail(
+              smap['role']!,
+              'Duplicate section role "$role" in format "$fid".',
+            );
+          }
           final labelsNode = _optList(smap, 'requiredLabels');
           final requiredLabels = labelsNode == null
               ? const <String>[]
@@ -1236,6 +1663,7 @@ class _WorkflowCompiler {
             sname,
             shape,
             id: sid,
+            role: role,
             requiredLabels: requiredLabels,
           );
           sections.add(spec);
@@ -1382,6 +1810,65 @@ class _WorkflowCompiler {
           }
         }
 
+        final designProfileId = _optString(fmap, 'designProfile');
+        if (designProfileId != null) {
+          if (!designProfilesById.containsKey(designProfileId)) {
+            _fail(
+              fmap['designProfile']!,
+              'Unknown designProfile "$designProfileId" in format "$fid".',
+            );
+          }
+          if (levels.isEmpty || triageTriggers.isEmpty) {
+            _fail(
+              fmap['designProfile']!,
+              'Format "$fid" declares designProfile "$designProfileId" without workflow levels and triageTriggers.',
+            );
+          }
+        }
+
+        final hasTriageChecklist = sections.any(
+          (s) => s.shape == SectionShape.triageChecklist,
+        );
+        final hasDesignDetail = sections.any(
+          (s) => s.shape == SectionShape.designDetail,
+        );
+        if (hasTriageChecklist && designProfileId == null) {
+          _fail(
+            fmap,
+            'Format "$fid" has a triageChecklist section without a designProfile.',
+          );
+        }
+        if (hasDesignDetail &&
+            (designProfileId == null || !hasTriageChecklist)) {
+          _fail(
+            fmap,
+            'Format "$fid" has a designDetail section without a designProfile and triageChecklist section.',
+          );
+        }
+
+        final ratingFieldId = _optString(fmap, 'ratingField');
+        if (ratingFieldId != null) {
+          CustomFieldSpec? matched;
+          for (final cf in customFields) {
+            if (cf.id == ratingFieldId) {
+              matched = cf;
+              break;
+            }
+          }
+          if (matched == null) {
+            _fail(
+              fmap['ratingField']!,
+              'Format "$fid" ratingField "$ratingFieldId" is not declared in fields.',
+            );
+          }
+          if (matched.ratingScale == null) {
+            _fail(
+              fmap['ratingField']!,
+              'Format "$fid" ratingField "$ratingFieldId" must declare a ratingScale.',
+            );
+          }
+        }
+
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -1397,6 +1884,8 @@ class _WorkflowCompiler {
           allowsDesignRefs: allowsDesignRefs,
           descriptionSectionId: descriptionSectionId,
           lockedSectionIds: lockedSectionIds,
+          designProfileId: designProfileId,
+          ratingFieldId: ratingFieldId,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -1511,6 +2000,46 @@ class _WorkflowCompiler {
           );
         }
       }
+      final skillId = _optString(smap, 'skill');
+      if (skillId != null && !skillsById.containsKey(skillId)) {
+        _fail(
+          smap['skill']!,
+          'Step "$id" references unknown skill "$skillId".',
+        );
+      }
+      final selection = _optString(smap, 'selection');
+      if (selection != null &&
+          selection != 'default' &&
+          selection != 'explicit' &&
+          selection != 'auto') {
+        _fail(
+          smap['selection']!,
+          'Step "$id" selection "$selection" must be "default", "explicit", or "auto".',
+        );
+      }
+      final choices = <String>[];
+      final seenChoices = <String>{};
+      final choicesNode = _optList(smap, 'choices');
+      if (choicesNode != null) {
+        for (final cItem in choicesNode.items) {
+          final cmap = _asMap(cItem, 'step "$id" choice');
+          _checkClosedKeys(cmap, _stepChoiceKeys, 'step "$id" choice');
+          final cid = _reqId(cmap, 'id', 'step "$id" choice');
+          if (!seenChoices.add(cid)) {
+            _fail(cmap, 'Duplicate choice "$cid" on step "$id".');
+          }
+          choices.add(cid);
+        }
+      }
+      final roundLimitNode = smap['roundLimit'];
+      final roundLimit = _optInt(smap, 'roundLimit');
+      if (roundLimit != null && roundLimit <= 0) {
+        _fail(
+          roundLimitNode!,
+          'Step "$id" roundLimit must be a positive integer.',
+        );
+      }
+      final release = _optString(smap, 'release');
       final parsedTriggers = _parseTriggers(
         smap,
         allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
@@ -1522,6 +2051,11 @@ class _WorkflowCompiler {
         status: status,
         terminal: terminal,
         role: role,
+        skill: skillId,
+        selection: selection,
+        choices: List<String>.unmodifiable(choices),
+        roundLimit: roundLimit,
+        release: release,
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
@@ -1533,6 +2067,294 @@ class _WorkflowCompiler {
       );
       stepsById[id] = ps;
       stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
+    }
+
+    // Validate step release references and parse reviewers + raiseRules.
+    for (final ps in stepsById.values) {
+      final releaseId = ps.spec.release;
+      if (releaseId != null) {
+        final target = stepsById[releaseId];
+        if (target == null || target.spec.formatRef != ps.spec.formatRef) {
+          _fail(
+            ps.node['release']!,
+            'Step "${ps.spec.id}" release "$releaseId" must reference a step in format "${ps.spec.formatRef}".',
+          );
+        }
+      }
+    }
+
+    final validLevelRanks = {for (final l in levels) l.rank};
+    final reviewers = <ReviewerSpec>[];
+    final reviewersById = <String, ReviewerSpec>{};
+    final attachmentsByStep =
+        <
+          String,
+          List<({String reviewerId, ReviewerAttachmentSpec attachment})>
+        >{};
+    final reviewersNode = _optList(root, 'reviewers');
+    if (reviewersNode != null) {
+      for (final item in reviewersNode.items) {
+        final rmap = _asMap(item, 'reviewer');
+        _checkClosedKeys(rmap, _reviewerKeys, 'reviewer');
+        final id = _reqId(rmap, 'id', 'reviewer');
+        if (reviewersById.containsKey(id)) {
+          _fail(rmap, 'Duplicate reviewer ID "$id".');
+        }
+        final skillNode = rmap['skill'];
+        final skillId = _reqString(rmap, 'skill');
+        if (!skillsById.containsKey(skillId)) {
+          _fail(
+            skillNode!,
+            'Reviewer "$id" references unknown skill "$skillId".',
+          );
+        }
+        final attListNode = _reqList(rmap, 'attachments');
+        if (attListNode.items.isEmpty) {
+          _fail(
+            attListNode,
+            'Reviewer "$id" must declare at least one attachment.',
+          );
+        }
+        final attachments = <ReviewerAttachmentSpec>[];
+        final seenAttIds = <String>{};
+        final seenAttSteps = <String>{};
+        for (final aItem in attListNode.items) {
+          final amap = _asMap(aItem, 'reviewer "$id" attachment');
+          _checkClosedKeys(
+            amap,
+            _reviewerAttachmentKeys,
+            'reviewer "$id" attachment',
+          );
+          final aid = _reqId(amap, 'id', 'reviewer "$id" attachment');
+          if (!seenAttIds.add(aid)) {
+            _fail(amap, 'Duplicate attachment ID "$aid" on reviewer "$id".');
+          }
+          final stepNode = amap['step'];
+          final stepId = _reqString(amap, 'step');
+          if (!stepsById.containsKey(stepId)) {
+            _fail(
+              stepNode!,
+              'Reviewer "$id" attachment "$aid" references unknown step "$stepId".',
+            );
+          }
+          if (!seenAttSteps.add(stepId)) {
+            _fail(
+              stepNode!,
+              'Reviewer "$id" cannot attach to step "$stepId" more than once.',
+            );
+          }
+          final whenNode = amap['when'];
+          final when = _reqString(amap, 'when');
+          if (when != 'always' && when != 'minimum') {
+            _fail(
+              whenNode!,
+              'Reviewer "$id" attachment "$aid" when "$when" must be "always" or "minimum".',
+            );
+          }
+          final rankNode = amap['rank'];
+          final rank = _optInt(amap, 'rank');
+          if (when == 'minimum') {
+            if (rank == null) {
+              _fail(
+                amap,
+                'Reviewer "$id" attachment "$aid" with when "minimum" requires a rank.',
+              );
+            }
+            if (!validLevelRanks.contains(rank)) {
+              _fail(
+                rankNode!,
+                'Reviewer "$id" attachment "$aid" rank $rank does not match any declared level rank.',
+              );
+            }
+          } else if (rank != null) {
+            _fail(
+              rankNode!,
+              'Reviewer "$id" attachment "$aid" with when "$when" cannot declare a rank.',
+            );
+          }
+          final att = ReviewerAttachmentSpec(
+            id: aid,
+            step: stepId,
+            when: when,
+            rank: rank,
+          );
+          attachments.add(att);
+          attachmentsByStep.putIfAbsent(stepId, () => []).add((
+            reviewerId: id,
+            attachment: att,
+          ));
+        }
+        final spec = ReviewerSpec(
+          id: id,
+          skill: skillId,
+          attachments: List<ReviewerAttachmentSpec>.unmodifiable(attachments),
+        );
+        reviewers.add(spec);
+        reviewersById[id] = spec;
+      }
+    }
+
+    for (final ps in stepsById.values) {
+      final attached = attachmentsByStep[ps.spec.id] ?? const [];
+      final hasReviewPolicy =
+          ps.spec.selection != null ||
+          ps.spec.choices.isNotEmpty ||
+          ps.spec.roundLimit != null ||
+          ps.spec.release != null ||
+          attached.isNotEmpty;
+      if (hasReviewPolicy) {
+        final hasAlways = attached.any((e) => e.attachment.when == 'always');
+        if (!hasAlways) {
+          _fail(
+            ps.node,
+            'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
+          );
+        }
+        if (ps.spec.roundLimit == null) {
+          _fail(
+            ps.node,
+            'Review step "${ps.spec.id}" must declare a positive integer roundLimit.',
+          );
+        }
+        if (ps.spec.release == null) {
+          _fail(
+            ps.node,
+            'Review step "${ps.spec.id}" must declare a release step.',
+          );
+        }
+      }
+      final attachedIds = {for (final e in attached) e.reviewerId};
+      for (final cid in ps.spec.choices) {
+        if (!reviewersById.containsKey(cid)) {
+          _fail(
+            ps.node['choices']!,
+            'Step "${ps.spec.id}" choice "$cid" references unknown reviewer.',
+          );
+        }
+        if (!attachedIds.contains(cid)) {
+          _fail(
+            ps.node['choices']!,
+            'Step "${ps.spec.id}" choice "$cid" is not attached to step "${ps.spec.id}".',
+          );
+        }
+      }
+    }
+
+    final raiseRules = <RaiseRuleSpec>[];
+    final seenRaiseRuleIds = <String>{};
+    final raiseRulesNode = _optList(root, 'raiseRules');
+    if (raiseRulesNode != null) {
+      for (final item in raiseRulesNode.items) {
+        final rmap = _asMap(item, 'raiseRule');
+        _checkClosedKeys(rmap, _raiseRuleKeys, 'raiseRule');
+        final id = _reqId(rmap, 'id', 'raiseRule');
+        if (!seenRaiseRuleIds.add(id)) {
+          _fail(rmap, 'Duplicate raiseRule ID "$id".');
+        }
+        final kindNode = rmap['kind'];
+        final kind = _reqString(rmap, 'kind');
+        if (kind != 'changedLines' &&
+            kind != 'pathSegment' &&
+            kind != 'exactPath' &&
+            kind != 'addedText' &&
+            kind != 'pluginBinding') {
+          _fail(kindNode!, 'raiseRule "$id" has unsupported kind "$kind".');
+        }
+        final levelNode = rmap['level'];
+        final level = _reqString(rmap, 'level');
+        if (!levelsById.containsKey(level)) {
+          _fail(
+            levelNode!,
+            'raiseRule "$id" references unknown level "$level".',
+          );
+        }
+        final thresholdNode = rmap['threshold'];
+        final threshold = _optInt(rmap, 'threshold');
+        if (kind == 'changedLines') {
+          if (threshold == null || threshold <= 0) {
+            _fail(
+              thresholdNode ?? rmap,
+              'raiseRule "$id" of kind "changedLines" requires a positive integer threshold.',
+            );
+          }
+        } else if (threshold != null) {
+          _fail(
+            thresholdNode!,
+            'raiseRule "$id" of kind "$kind" cannot declare threshold.',
+          );
+        }
+        final segmentsNode = _optList(rmap, 'segments');
+        var segments = const <String>[];
+        if (kind == 'pathSegment') {
+          if (segmentsNode == null || segmentsNode.items.isEmpty) {
+            _fail(
+              segmentsNode ?? rmap,
+              'raiseRule "$id" of kind "pathSegment" requires a non-empty segments list.',
+            );
+          }
+          segments = List<String>.unmodifiable(
+            _stringList(segmentsNode, 'raiseRule "$id" segments', unique: true),
+          );
+        } else if (segmentsNode != null) {
+          _fail(
+            segmentsNode,
+            'raiseRule "$id" of kind "$kind" cannot declare segments.',
+          );
+        }
+        final pathsNode = _optList(rmap, 'paths');
+        var paths = const <String>[];
+        if (kind == 'exactPath') {
+          if (pathsNode == null || pathsNode.items.isEmpty) {
+            _fail(
+              pathsNode ?? rmap,
+              'raiseRule "$id" of kind "exactPath" requires a non-empty paths list.',
+            );
+          }
+          paths = List<String>.unmodifiable(
+            _stringList(pathsNode, 'raiseRule "$id" paths', unique: true),
+          );
+        } else if (pathsNode != null) {
+          _fail(
+            pathsNode,
+            'raiseRule "$id" of kind "$kind" cannot declare paths.',
+          );
+        }
+        final literalNode = rmap['literal'];
+        final literal = _optString(rmap, 'literal');
+        if (kind == 'addedText') {
+          if (literal == null) {
+            _fail(
+              rmap,
+              'raiseRule "$id" of kind "addedText" requires a literal.',
+            );
+          }
+        } else if (literal != null) {
+          _fail(
+            literalNode!,
+            'raiseRule "$id" of kind "$kind" cannot declare literal.',
+          );
+        }
+        final triggerNode = rmap['trigger'];
+        final trigger = _optString(rmap, 'trigger');
+        if (trigger != null && !seenTriageTriggers.contains(trigger)) {
+          _fail(
+            triggerNode!,
+            'raiseRule "$id" references unknown triageTrigger "$trigger".',
+          );
+        }
+        raiseRules.add(
+          RaiseRuleSpec(
+            id: id,
+            kind: kind,
+            threshold: threshold,
+            segments: segments,
+            paths: paths,
+            literal: literal,
+            trigger: trigger,
+            level: level,
+          ),
+        );
+      }
     }
 
     // Validate format step references (initial, bootstrapInitials, canHaveChildrenIn, import, editRules, readSteps).
@@ -1950,13 +2772,89 @@ class _WorkflowCompiler {
       final suggest = _optBool(tmap, 'suggest', true);
       final successNote = _optString(tmap, 'successNote');
 
+      // Parse optional approvals allowlist.
+      final approvals = <ApprovalChannelSpec>[];
+      final approvalsNode = _optList(tmap, 'approvals');
+      if (approvalsNode != null) {
+        if (approvalsNode.items.isEmpty) {
+          _fail(
+            approvalsNode,
+            'Transition "$tid" approvals list must not be empty when declared.',
+          );
+        }
+        final seenApprovalIds = <String>{};
+        var sawTerminalProvider = false;
+        for (final aItem in approvalsNode.items) {
+          final amap = _asMap(aItem, 'transition "$tid" approval');
+          _checkClosedKeys(
+            amap,
+            _approvalBindingKeys,
+            'transition "$tid" approval',
+          );
+          final aid = _reqId(amap, 'id', 'transition "$tid" approval');
+          if (aid == cliChannel || aid == bootstrapChannel) {
+            _fail(
+              amap['id']!,
+              'Transition "$tid" approval channel "$aid" is reserved for CLI/bootstrap events.',
+            );
+          }
+          if (!seenApprovalIds.add(aid)) {
+            _fail(
+              amap,
+              'Duplicate approval channel ID "$aid" on transition "$tid".',
+            );
+          }
+          final providerNode = amap['provider'];
+          final provider = _reqString(amap, 'provider');
+          if (provider == terminalApprovalProvider) {
+            if (sawTerminalProvider) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" declares more than one "$terminalApprovalProvider" approval channel.',
+              );
+            }
+            sawTerminalProvider = true;
+          } else {
+            if (aid == terminalApprovalProvider) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" channel ID "$terminalApprovalProvider" is reserved for the built-in "$terminalApprovalProvider" provider.',
+              );
+            }
+            final dot = provider.indexOf('.');
+            if (dot <= 0 ||
+                dot != provider.lastIndexOf('.') ||
+                dot == provider.length - 1) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" approval provider "$provider" must be "$terminalApprovalProvider" or "<providerId>.<name>".',
+              );
+            }
+            final providerId = provider.substring(0, dot);
+            if (!seenProviders.contains(providerId)) {
+              _fail(
+                providerNode!,
+                'Transition "$tid" approval provider "$provider" references undeclared provider "$providerId".',
+              );
+            }
+          }
+          approvals.add(ApprovalChannelSpec(id: aid, provider: provider));
+        }
+      }
+
       // Any transition that records an engine constant attestation field must
-      // pair it with the terminalConfirm guard so patches cannot drop the
-      // interactive confirmation while keeping the attestation claim.
+      // pair it with either an explicit approvals allowlist or the
+      // terminalConfirm guard. If the built-in terminal provider is in
+      // approvals, terminalConfirm remains required so patches cannot drop
+      // interactive confirmation.
       final requiresAttestation = requiredFields.any(
         (f) => evidenceFields[f]?.kind == EvidenceKind.constantString,
       );
+      final hasTerminalApproval = approvals.any(
+        (a) => a.provider == terminalApprovalProvider,
+      );
       if (requiresAttestation &&
+          (approvals.isEmpty || hasTerminalApproval) &&
           !guards.any((g) => g.name == 'terminalConfirm')) {
         _fail(
           tmap,
@@ -2013,6 +2911,7 @@ class _WorkflowCompiler {
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
+        approvals: List<ApprovalChannelSpec>.unmodifiable(approvals),
       );
 
       parsedTransitions.add(
@@ -2150,26 +3049,9 @@ class _WorkflowCompiler {
 
       // 3-color DFS: 0 = unvisited, 1 = visiting, 2 = done.
       final color = <String, int>{};
-      void dfs(String u) {
-        color[u] = 1;
-        for (final edge in unmarkedAdj[u] ?? const []) {
-          final c = color[edge.to] ?? 0;
-          if (c == 1) {
-            _fail(
-              edge.node,
-              'Unbounded cycle detected reaching step "${edge.to}" without a loop limit.',
-            );
-          }
-          if (c == 0) {
-            dfs(edge.to);
-          }
-        }
-        color[u] = 2;
-      }
-
       for (final ps in formatSteps) {
         if ((color[ps.spec.id] ?? 0) == 0) {
-          dfs(ps.spec.id);
+          _dfsCheckUnboundedCycles(ps.spec.id, color, unmarkedAdj);
         }
       }
     }
@@ -2327,6 +3209,8 @@ class _WorkflowCompiler {
           transitions: fTransitions,
           readStepStatuses: readStepStatuses,
           createFormat: pk.createFormat,
+          designProfile: pf.designProfileId,
+          ratingField: pf.ratingFieldId,
         );
       }
 
@@ -2371,6 +3255,8 @@ class _WorkflowCompiler {
         readStepStatuses: primary.readStepStatuses,
         versions: unmodifiableVersions,
         createFormat: pk.createFormat,
+        designProfile: primary.designProfile,
+        ratingField: primary.ratingField,
       );
     }
 
@@ -2382,6 +3268,7 @@ class _WorkflowCompiler {
       fieldOrder: fieldOrder,
       cliChannel: cliChannel,
       bootstrapChannel: bootstrapChannel,
+      terminalApprovalProvider: terminalApprovalProvider,
       createAction: createAction,
       editAction: editAction,
       editSectionField: editSectionField,
@@ -2395,12 +3282,22 @@ class _WorkflowCompiler {
       ),
       kinds: Map<String, KindSpec>.unmodifiable(kindsMap),
       readCommands: Map<String, String>.unmodifiable(readCommands),
+      readCommandOptions: Map<String, List<String>>.unmodifiable(
+        readCommandOptions,
+      ),
       gates: Map<String, GateSpec>.unmodifiable(gates),
       loops: Map<String, LoopSpec>.unmodifiable(loops),
       steps: Map<String, StepSpec>.unmodifiable({
         for (final entry in stepsById.entries) entry.key: entry.value.spec,
       }),
       providers: List<String>.unmodifiable(providers),
+      skills: List<SkillSpec>.unmodifiable(skills),
+      levels: List<LevelSpec>.unmodifiable(levels),
+      triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
+      designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
+      ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
+      reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
+      raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
       fromYaml: true,
     );
 
@@ -2411,6 +3308,30 @@ class _WorkflowCompiler {
       gateNodesById: gateNodes,
       transitions: parsedTransitions,
     );
+  }
+
+  void _dfsCheckUnboundedCycles(
+    String start,
+    Map<String, int> color,
+    Map<String, List<({String to, YamlNode node})>> unmarkedAdj,
+  ) {
+    color[start] = 1;
+    final outgoing = unmarkedAdj[start];
+    if (outgoing != null) {
+      for (final edge in outgoing) {
+        final c = color[edge.to] ?? 0;
+        if (c == 1) {
+          _fail(
+            edge.node,
+            'Unbounded cycle detected reaching step "${edge.to}" without a loop limit.',
+          );
+        }
+        if (c == 0) {
+          _dfsCheckUnboundedCycles(edge.to, color, unmarkedAdj);
+        }
+      }
+    }
+    color[start] = 2;
   }
 
   void validateHandlersAndContracts(
@@ -2512,6 +3433,29 @@ class _WorkflowCompiler {
         allowedEvidenceIds: const {},
         context: 'step "${ps.spec.id}"',
       );
+    }
+    // 4. Validate transition approval providers against registered approval handlers.
+    for (final kind in workflow.allKindSpecs) {
+      for (final transition in kind.transitions.values) {
+        for (final binding in transition.approvals) {
+          if (binding.provider == workflow.terminalApprovalProvider) continue;
+          final handler = registry.handler(binding.provider);
+          if (handler == null) {
+            _fail(
+              root,
+              'Transition "${transition.id ?? transition.action}" approval channel "${binding.id}" '
+              'references unknown approval provider "${binding.provider}".',
+            );
+          }
+          if (handler.kind != 'approval') {
+            _fail(
+              root,
+              'Transition "${transition.id ?? transition.action}" approval channel "${binding.id}" '
+              'references handler "${binding.provider}" with kind "${handler.kind}", expected "approval".',
+            );
+          }
+        }
+      }
     }
   }
 

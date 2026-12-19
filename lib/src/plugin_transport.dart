@@ -309,7 +309,7 @@ List<HandlerSpec> _parseProviderDescription({
   String? projectRoot,
   Directory? tempDir,
 }) {
-  const allowedKeys = {'id', 'checks', 'actions'};
+  const allowedKeys = {'id', 'checks', 'actions', 'approvals'};
   for (final key in described.keys) {
     if (!allowedKeys.contains(key)) {
       throw FormatException(
@@ -467,6 +467,58 @@ List<HandlerSpec> _parseProviderDescription({
               'params': callParams,
               'context': context,
             },
+            timeout: timeout,
+            projectRoot: projectRoot,
+            tempDir: tempDir,
+          ),
+        ),
+      );
+    }
+  }
+
+  final rawApprovals = described['approvals'];
+  if (rawApprovals != null) {
+    if (rawApprovals is! List) {
+      throw FormatException(
+        'Plugin "$providerId" describe "approvals" must be a list.',
+      );
+    }
+    for (final entry in rawApprovals) {
+      if (entry is! Map<String, Object?>) {
+        throw FormatException(
+          'Plugin "$providerId" approval descriptor must be an object.',
+        );
+      }
+      for (final key in entry.keys) {
+        if (key != 'name') {
+          throw FormatException(
+            'Plugin "$providerId" approval descriptor contains unknown key "$key".',
+          );
+        }
+      }
+      final localName = entry['name'];
+      if (localName is! String ||
+          !_localHandlerNamePattern.hasMatch(localName)) {
+        throw FormatException(
+          'Plugin "$providerId" approval has invalid local name "$localName".',
+        );
+      }
+      if (!seenLocalNames.add(localName)) {
+        throw FormatException(
+          'Plugin "$providerId" declares duplicate handler "$localName".',
+        );
+      }
+      handlers.add(
+        HandlerSpec(
+          name: '$providerId.$localName',
+          kind: 'approval',
+          isExternal: true,
+          invoke: (callParams, context) => callPlugin(
+            host: host,
+            providerId: providerId,
+            executable: executable,
+            method: 'approve',
+            request: {'method': 'approve', 'name': localName, ...callParams},
             timeout: timeout,
             projectRoot: projectRoot,
             tempDir: tempDir,

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 
+import 'support/legacy_formats.dart';
 import 'support/publishing.dart';
 import 'support/review_round.dart';
 
@@ -31,9 +32,14 @@ void main() {
         expect(compiled.codec.encode(compiled.codec.decode(text).item), text);
         expect(encodeMarkdown(decodeMarkdown(text).item), text);
       }
+      final legacy = await loadWorkflow(
+        project: (name: 'default.yaml', bytes: bytes),
+        patches: [legacyFormats],
+      );
+      final lb = Book(legacy, session: Session(records));
       final id =
           data(
-                await b.run([
+                await lb.run([
                   'create',
                   '--kind',
                   'plan',
@@ -46,8 +52,8 @@ void main() {
                 ], text: body(reviewPlan(status: 'draft'))),
               )['id']
               as String;
-      expect(b.s.item(id).fields['format'], 2);
-      expect(defaultWorkflow.creationFormatFor('task'), 1);
+      expect(lb.s.item(id).fields['format'], 2);
+      expect(legacy.codec.workflow.creationFormatFor('task'), 1);
     },
   );
 

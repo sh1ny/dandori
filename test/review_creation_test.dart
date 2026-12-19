@@ -1,9 +1,10 @@
+import 'support/legacy_formats.dart';
 import 'support/native.dart';
 import 'support/review_round.dart';
 
 void main() {
   test('only new plans switch formats and Risk cannot be omitted', () async {
-    final s = Session();
+    final s = await legacyProject();
     final draft = reviewPlan(status: 'draft');
     await s.create(draft, text: body(plan(status: 'draft')), code: 1);
     await s.create(
