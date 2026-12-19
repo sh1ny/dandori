@@ -309,6 +309,7 @@ class CheckRegistry {
     'show',
     'next',
     'replace',
+    'setup',
   };
 
   /// Verifies that every check and read step referenced by [workflow] is

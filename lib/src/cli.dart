@@ -7,6 +7,7 @@ import 'checks.dart' show defaultCheckRegistry;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
 import 'integrity.dart';
+import 'setup.dart';
 import 'store.dart' show MarkdownStore, StorageException;
 import 'workflow_loader.dart' show ConfiguredWorkflowRunner;
 
@@ -72,7 +73,9 @@ Future<int> runCli(
     final patchArgs = extracted.patches;
     final pluginGrants = extracted.plugins;
 
-    final helpRequested = isHelpRequested(forwarded, defaultWorkflow);
+    final isSetup = forwarded.isNotEmpty && forwarded.first == 'setup';
+    final helpRequested =
+        !isSetup && isHelpRequested(forwarded, defaultWorkflow);
 
     String? rootPath;
     if (extracted.root != null) {
@@ -112,7 +115,7 @@ Future<int> runCli(
       );
     }
 
-    if (!helpRequested && rootPath == null) {
+    if (!helpRequested && !isSetup && rootPath == null) {
       return await emit(
         _cliError(
           code: 1,
@@ -130,9 +133,14 @@ Future<int> runCli(
 
     // Read optional project configuration (.dandori/workflow.yaml) without
     // ever following a symbolic link or junction.
+    final configRoot = rootPath ?? cwd.path;
     WorkflowSource? projectSource;
-    if (rootPath != null) {
-      projectSource = await _readProjectWorkflow(rootPath);
+    String? projectDiskPath;
+    if (rootPath != null || isSetup) {
+      projectSource = await _readProjectWorkflow(configRoot);
+      if (projectSource != null) {
+        projectDiskPath = projectSource.name;
+      }
     }
 
     // Read explicit --patch layers in command-line order relative to cwd.
@@ -145,12 +153,27 @@ Future<int> runCli(
       patchSources.add((name: rawPatch, bytes: bytes));
     }
 
+    if (isSetup) {
+      final result = await runSetupCommand(
+        arguments: forwarded,
+        projectRoot: configRoot,
+        projectSource: projectSource,
+        projectDiskPath: projectDiskPath,
+        patches: [
+          for (var i = 0; i < patchSources.length; i++)
+            (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
+        ],
+      );
+      return await emit(result);
+    }
+
     final capturedRootPath = rootPath;
     final hadProjectSource = projectSource != null;
     Future<List<WorkflowSource>> rereadSources() async {
       final list = <WorkflowSource>[];
+      WorkflowSource? currentProject;
       if (capturedRootPath != null) {
-        final currentProject = await _readProjectWorkflow(capturedRootPath);
+        currentProject = await _readProjectWorkflow(capturedRootPath);
         if (currentProject != null) {
           list.add(currentProject);
         } else if (hadProjectSource) {
@@ -163,17 +186,35 @@ Future<int> runCli(
           );
         }
       }
+      final currentPatches = <({WorkflowSource source, String fullPath})>[];
       for (final p in resolvedPatches) {
         final bytes = await _readExplicitPatch(p.displayName, p.fullPath);
-        list.add((name: p.displayName, bytes: bytes));
+        final src = (name: p.displayName, bytes: bytes);
+        list.add(src);
+        currentPatches.add((source: src, fullPath: p.fullPath));
       }
+      final currentSkills = await collectDiskSkillResources(
+        project: currentProject,
+        projectDiskPath: currentProject?.name,
+        patches: currentPatches,
+      );
+      list.addAll(currentSkills);
       return list;
     }
 
     final ConfiguredWorkflow configured;
     try {
+      final diskSkillResources = await collectDiskSkillResources(
+        project: projectSource,
+        projectDiskPath: projectDiskPath,
+        patches: [
+          for (var i = 0; i < patchSources.length; i++)
+            (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
+        ],
+      );
       configured = await loadWorkflow(
         project: projectSource,
+        resources: diskSkillResources,
         patches: patchSources,
         plugins: pluginGrants,
         projectRoot: rootPath,
