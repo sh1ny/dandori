@@ -1,8 +1,11 @@
 import 'checks.dart';
+import 'code_review.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'skills.dart' show setupInstallHint;
+import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -324,6 +327,17 @@ bool isTaskReady(GraphSnapshot graph, String id) {
   return true;
 }
 
+Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final step = kindSpec.stepsByStatus[status];
+  final skillId = step?.skill;
+  if (skillId == null) return null;
+  final skill = graph.workflow.skillById(skillId);
+  if (skill == null) return null;
+  return {'id': skill.id, 'version': skill.version, 'hint': setupInstallHint};
+}
+
 Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final item = stored.item;
@@ -387,11 +401,28 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   };
 
   final guidance = computeNextGuidanceDetails(graph, id);
+  final triage = evaluateItemTriage(item, graph.codec);
+  final skill = buildStepSkillPayload(graph, id);
 
   return {
     'id': id,
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
+    if (graph.workflow.skills.isNotEmpty) 'skill': skill,
+    if (triage != null) ...{
+      'tier': triage.tier,
+      'risk': triage.effectiveLevel.id,
+      'triage': [
+        for (final row in triage.entries)
+          {
+            'trigger': row.triggerId,
+            'answer': row.answer,
+            'location': row.location,
+            'reason': row.reason,
+            'minimum': row.minimumLevel,
+          },
+      ],
+    },
     'text': text,
     'context': context,
     'next': guidance.text,
@@ -494,13 +525,39 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
       needsTerminal: needsTerminal,
     );
     if (unmet == null) {
-      return (text: formatted, command: command);
+      final readHint = _activeReadStepHint(graph, id);
+      final text = readHint == null ? formatted : '$readHint; then $formatted';
+      return (text: text, command: command);
     }
 
     firstBlocked ??= (text: '${unmet.reason} ($formatted)', command: command);
   }
 
   return (text: firstBlocked!.text, command: firstBlocked.command);
+}
+
+String? _activeReadStepHint(GraphSnapshot graph, String id) {
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final state = codeReviewStateOf(graph, id);
+  final submission = state?.latestSubmission;
+  if (submission == null) return null;
+  for (final entry in graph.workflow.readCommands.entries) {
+    final allowed = kindSpec.readStepStatuses[entry.value];
+    if (allowed != null && allowed.contains(status)) {
+      final reviewers = (submission['reviewers'] as List?)
+          ?.whereType<Fields>()
+          .map((r) => r['id'] as String)
+          .toList();
+      final opts =
+          graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
+      if (reviewers != null && reviewers.isNotEmpty && opts.isNotEmpty) {
+        return 'dandori ${entry.key} $id --${opts.first} <role> (reviewers: ${reviewers.join(', ')})';
+      }
+      return 'dandori ${entry.key} $id';
+    }
+  }
+  return null;
 }
 
 /// Computes the suggested next command or unmet prerequisite purely from the
@@ -603,6 +660,22 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
+  if (payload['tier'] != null) {
+    buffer.writeln('Tier: ${payload['tier']}');
+  }
+  if (payload['risk'] != null) {
+    buffer.writeln('Risk: ${payload['risk']}');
+  }
+  if (payload.containsKey('skill')) {
+    final skill = payload['skill'] as Map<String, Object?>?;
+    if (skill != null) {
+      buffer.writeln(
+        'Skill: ${skill['id']}@${skill['version']} (${skill['hint']})',
+      );
+    } else {
+      buffer.writeln('Skill: none');
+    }
+  }
   final customFields = payload['fields'] as Map<String, Object?>?;
   if (customFields != null && customFields.isNotEmpty) {
     for (final entry in customFields.entries) {
@@ -741,29 +814,36 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   );
   if (hasLiveChild) return null;
 
-  final completion = _completionTransitionOf(kindSpec);
-  if (completion == null) return null;
+  final targetTransition = (status == kindSpec.blockedStatus)
+      ? _completionTransitionOf(kindSpec)
+      : (_nextSuggestedTransitionFrom(kindSpec, status) ??
+            _completionTransitionOf(kindSpec));
+  if (targetTransition == null) return null;
 
   final stored = graph.byId[id]!;
-  final responsible = suggestedPersonForRole(graph, id, completion.actor);
+  final responsible = suggestedPersonForRole(graph, id, targetTransition.actor);
   final command = formatTransitionCommand(
     graph: graph,
     id: id,
-    transition: completion,
+    transition: targetTransition,
     revision: stored.revision,
   );
 
   String? prerequisite;
-  if (!completion.from.contains(status)) {
+  if (!targetTransition.from.contains(status)) {
     prerequisite =
-        '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
+        '"${kindSpec.name}" "$id" is "$status"; "${targetTransition.action}" is unavailable until it resumes to ${targetTransition.from.join(' or ')}.';
   } else {
-    for (final checkName in completion.checks) {
+    for (final checkName in targetTransition.checks) {
       final reg = graph.registry.lookup(checkName);
       if (reg.requiresInteractiveTerminal) continue;
       if (reg.snapshot != null) {
         final diag = reg.snapshot!(
-          SnapshotCheckContext(graph: graph, id: id, action: completion.action),
+          SnapshotCheckContext(
+            graph: graph,
+            id: id,
+            action: targetTransition.action,
+          ),
         );
         if (diag != null) {
           prerequisite = diag.reason;
@@ -771,8 +851,8 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
         }
       }
     }
-    if (prerequisite == null && completion.edges.isNotEmpty) {
-      final matchingEdges = completion.edgesFromStatus(status);
+    if (prerequisite == null && targetTransition.edges.isNotEmpty) {
+      final matchingEdges = targetTransition.edgesFromStatus(status);
       if (matchingEdges.length == 1) {
         for (final gateId in matchingEdges.single.gates) {
           final gate = graph.workflow.gates[gateId];
@@ -786,7 +866,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
                   SnapshotCheckContext(
                     graph: graph,
                     id: id,
-                    action: completion.action,
+                    action: targetTransition.action,
                   ),
                 );
                 if (diag != null) {
@@ -802,6 +882,33 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     }
   }
 
+  final parentSkill = buildStepSkillPayload(graph, id);
+  final reviewState = codeReviewStateOf(graph, id);
+  final readHint = _activeReadStepHint(graph, id);
+  final selectedReviewers =
+      (reviewState?.latestSubmission?['reviewers'] as List?)
+          ?.whereType<Fields>()
+          .map((r) => r['id'] as String)
+          .toList();
+  final isCompletionStep =
+      kindSpec.doneStatus != null &&
+      targetTransition.targetStatuses.contains(kindSpec.doneStatus);
+  final ciInfo = (isCompletionStep && reviewState?.latestPassCandidate != null)
+      ? <String, Object?>{
+          'candidate': reviewState!.latestPassCandidate,
+          'runBeforeNextStory': true,
+          'dispatchAtPassHead': true,
+          'conclusion': null,
+        }
+      : null;
+  final openBlockerIds = <String>[
+    if (reviewState != null)
+      for (final list in reviewState.openBlockersByRole.values)
+        for (final b in list)
+          if (b['id'] is String) b['id'] as String,
+  ];
+  final roundLimit = reviewState?.pinnedPolicy?['roundLimit'] as int?;
+
   return (
     data: {
       'id': id,
@@ -809,11 +916,22 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       'kind': kindSpec.name,
       'revision': stored.revision,
       'person': responsible,
-      'role': actorRoleLabel(completion.actor),
+      'role': actorRoleLabel(targetTransition.actor),
       'command': command,
       'prerequisite': prerequisite,
+      if (readHint != null) 'review': readHint,
+      if (readHint != null &&
+          selectedReviewers != null &&
+          selectedReviewers.isNotEmpty)
+        'reviewers': selectedReviewers,
+      if (ciInfo != null) 'ci': ciInfo,
+      if (openBlockerIds.isNotEmpty) 'openBlockers': openBlockerIds,
+      if (reviewState != null && reviewState.currentRound > 0)
+        'round': reviewState.currentRound,
+      if (roundLimit != null) 'roundLimit': roundLimit,
+      if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
     },
-    actorRole: completion.actor,
+    actorRole: targetTransition.actor,
   );
 }
 
@@ -880,6 +998,29 @@ String renderParentGuidancePlain(
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
+  if (parent.containsKey('skill')) {
+    final parentSkill = parent['skill'] as Map<String, Object?>?;
+    if (parentSkill != null) {
+      buffer.writeln(
+        '$indent  Skill: ${parentSkill['id']}@${parentSkill['version']} (${parentSkill['hint']})',
+      );
+    } else {
+      buffer.writeln('$indent  Skill: none');
+    }
+  }
+  if (parent['review'] is String) {
+    buffer.writeln('$indent  Review: ${parent['review']}');
+  }
+  if (parent['openBlockers'] is List) {
+    final blockers = (parent['openBlockers'] as List).join(', ');
+    buffer.writeln(
+      '$indent  Open blockers: $blockers (round ${parent['round']}/${parent['roundLimit']})',
+    );
+  }
+  if (parent['ci'] is Map<String, Object?>) {
+    final ci = parent['ci'] as Map<String, Object?>;
+    buffer.writeln('$indent  CI candidate: ${ci['candidate']}');
+  }
   if (prereq != null) {
     buffer.writeln('$indent  Prerequisite: $prereq');
     buffer.writeln('$indent  Command (unavailable until cleared): $command');
@@ -903,6 +1044,15 @@ String renderNoReadyPlain(
     }
   }
   return buffer.toString();
+}
+
+TransitionSpec? _nextSuggestedTransitionFrom(KindSpec kindSpec, String status) {
+  for (final transition in kindSpec.transitions.values) {
+    if (transition.suggest && transition.from.contains(status)) {
+      return transition;
+    }
+  }
+  return null;
 }
 
 TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {

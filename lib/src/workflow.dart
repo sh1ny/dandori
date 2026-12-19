@@ -13,6 +13,8 @@ enum SectionShape {
   bulletList,
   openQuestions,
   labeledFields,
+  triageChecklist,
+  designDetail,
 }
 
 enum ActorRole {
@@ -59,11 +61,70 @@ class CustomFieldSpec {
     required this.id,
     required this.type,
     required this.required,
+    this.ratingScale,
   });
 
   final String id;
   final CustomFieldType type;
   final bool required;
+  final String? ratingScale;
+}
+
+class LevelSpec {
+  const LevelSpec({required this.id, required this.rank});
+
+  final String id;
+  final int rank;
+}
+
+class TriageTriggerSpec {
+  const TriageTriggerSpec({required this.id, required this.minimumLevel});
+
+  final String id;
+  final String minimumLevel;
+}
+
+class DesignProfileSpec {
+  const DesignProfileSpec({
+    required this.id,
+    required this.triageBlock,
+    required this.lightBlocks,
+    required this.fullBlocks,
+    required this.lightTier,
+    required this.fullTier,
+    required this.hitAnswers,
+    required this.clearAnswers,
+  });
+
+  final String id;
+  final String triageBlock;
+  final List<String> lightBlocks;
+  final List<String> fullBlocks;
+  final String lightTier;
+  final String fullTier;
+  final List<String> hitAnswers;
+  final List<String> clearAnswers;
+}
+
+class RatingOptionSpec {
+  const RatingOptionSpec({required this.id, required this.level});
+
+  final String id;
+  final String level;
+}
+
+class RatingScaleSpec {
+  const RatingScaleSpec({required this.id, required this.values});
+
+  final String id;
+  final List<RatingOptionSpec> values;
+
+  RatingOptionSpec? optionById(String id) {
+    for (final v in values) {
+      if (v.id == id) return v;
+    }
+    return null;
+  }
 }
 
 enum StepRole { active, blocked, done, dropped }
@@ -165,6 +226,91 @@ class LoopSpec {
   final int limit;
 }
 
+class SkillSpec {
+  const SkillSpec({
+    required this.id,
+    required this.version,
+    required this.directory,
+    required this.sha256,
+    this.sourceLayer,
+    this.resourcePath,
+    this.instructions,
+  });
+
+  final String id;
+  final String version;
+  final String directory;
+  final String sha256;
+  final String? sourceLayer;
+  final String? resourcePath;
+  final String? instructions;
+
+  SkillSpec withInstructions(String normalizedInstructions) => SkillSpec(
+    id: id,
+    version: version,
+    directory: directory,
+    sha256: sha256,
+    sourceLayer: sourceLayer,
+    resourcePath: resourcePath,
+    instructions: normalizedInstructions,
+  );
+}
+
+class ReviewerAttachmentSpec {
+  const ReviewerAttachmentSpec({
+    required this.id,
+    required this.step,
+    required this.when,
+    this.rank,
+  });
+
+  final String id;
+  final String step;
+  final String when; // 'always' or 'minimum'
+  final int? rank;
+}
+
+class ReviewerSpec {
+  const ReviewerSpec({
+    required this.id,
+    required this.skill,
+    required this.attachments,
+  });
+
+  final String id;
+  final String skill;
+  final List<ReviewerAttachmentSpec> attachments;
+
+  ReviewerAttachmentSpec? attachmentForStep(String stepId) {
+    for (final a in attachments) {
+      if (a.step == stepId) return a;
+    }
+    return null;
+  }
+}
+
+class RaiseRuleSpec {
+  const RaiseRuleSpec({
+    required this.id,
+    required this.kind,
+    this.threshold,
+    this.segments = const [],
+    this.paths = const [],
+    this.literal,
+    this.trigger,
+    required this.level,
+  });
+
+  final String id;
+  final String kind;
+  final int? threshold;
+  final List<String> segments;
+  final List<String> paths;
+  final String? literal;
+  final String? trigger;
+  final String level;
+}
+
 class StepSpec {
   const StepSpec({
     required this.id,
@@ -172,6 +318,11 @@ class StepSpec {
     required this.status,
     this.terminal = false,
     this.role,
+    this.skill,
+    this.selection,
+    this.choices = const [],
+    this.roundLimit,
+    this.release,
     this.triggers = const [],
   });
 
@@ -180,6 +331,11 @@ class StepSpec {
   final String status;
   final bool terminal;
   final StepRole? role;
+  final String? skill;
+  final String? selection;
+  final List<String> choices;
+  final int? roundLimit;
+  final String? release;
   final List<TriggerSpec> triggers;
 }
 
@@ -188,12 +344,14 @@ class SectionSpec {
     this.name,
     this.shape, {
     this.id,
+    this.role,
     this.requiredLabels = const [],
   });
 
   final String? id;
   final String name;
   final SectionShape shape;
+  final String? role;
   final List<String> requiredLabels;
 }
 
@@ -213,6 +371,13 @@ class EditRule {
   final bool allowAnySection;
   final bool allowDesignBlock;
   final bool allowSummary;
+}
+
+class ApprovalChannelSpec {
+  const ApprovalChannelSpec({required this.id, required this.provider});
+
+  final String id;
+  final String provider;
 }
 
 class TransitionSpec {
@@ -238,6 +403,7 @@ class TransitionSpec {
     this.edges = const [],
     this.guards = const [],
     this.triggers = const [],
+    this.approvals = const [],
   });
 
   final String? id;
@@ -261,6 +427,21 @@ class TransitionSpec {
   final List<EdgeSpec> edges;
   final List<GuardSpec> guards;
   final List<TriggerSpec> triggers;
+  final List<ApprovalChannelSpec> approvals;
+
+  ApprovalChannelSpec? approvalById(String id) {
+    for (final a in approvals) {
+      if (a.id == id) return a;
+    }
+    return null;
+  }
+
+  ApprovalChannelSpec? approvalByProvider(String provider) {
+    for (final a in approvals) {
+      if (a.provider == provider) return a;
+    }
+    return null;
+  }
 
   Set<String> get targetStatuses => edges.isNotEmpty
       ? {
@@ -311,6 +492,8 @@ class KindSpec {
     this.readStepStatuses = const {},
     this.versions = const {},
     this.createFormat,
+    this.designProfile,
+    this.ratingField,
   });
 
   final String name;
@@ -347,6 +530,8 @@ class KindSpec {
   final Map<String, Set<String>> readStepStatuses;
   final Map<int, KindSpec> versions;
   final int? createFormat;
+  final String? designProfile;
+  final String? ratingField;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 
@@ -373,6 +558,13 @@ class KindSpec {
     return null;
   }
 
+  SectionSpec? sectionByRole(String role) {
+    for (final s in sections) {
+      if (s.role == role) return s;
+    }
+    return null;
+  }
+
   SectionSpec? get designSection {
     for (final s in sections) {
       if (s.shape == SectionShape.designBlocks) return s;
@@ -383,6 +575,20 @@ class KindSpec {
   SectionSpec? get openQuestionsSection {
     for (final s in sections) {
       if (s.shape == SectionShape.openQuestions) return s;
+    }
+    return null;
+  }
+
+  SectionSpec? get triageChecklistSection {
+    for (final s in sections) {
+      if (s.shape == SectionShape.triageChecklist) return s;
+    }
+    return null;
+  }
+
+  SectionSpec? get designDetailSection {
+    for (final s in sections) {
+      if (s.shape == SectionShape.designDetail) return s;
     }
     return null;
   }
@@ -410,6 +616,7 @@ class Workflow {
     required this.fieldOrder,
     required this.cliChannel,
     required this.bootstrapChannel,
+    this.terminalApprovalProvider,
     required this.createAction,
     required this.editAction,
     required this.editSectionField,
@@ -421,10 +628,18 @@ class Workflow {
     required this.evidenceFields,
     required this.kinds,
     this.readCommands = const {},
+    this.readCommandOptions = const {},
     this.gates = const {},
     this.loops = const {},
     this.steps = const {},
     this.providers = const [],
+    this.skills = const [],
+    this.reviewers = const [],
+    this.raiseRules = const [],
+    this.levels = const [],
+    this.triageTriggers = const [],
+    this.designProfiles = const [],
+    this.ratingScales = const [],
     this.fromYaml = false,
   });
 
@@ -435,6 +650,7 @@ class Workflow {
   final List<String> fieldOrder;
   final String cliChannel;
   final String bootstrapChannel;
+  final String? terminalApprovalProvider;
   final String createAction;
   final String editAction;
   final String editSectionField;
@@ -446,11 +662,59 @@ class Workflow {
   final Map<String, EvidenceFieldSpec> evidenceFields;
   final Map<String, KindSpec> kinds;
   final Map<String, String> readCommands;
+  final Map<String, List<String>> readCommandOptions;
   final Map<String, GateSpec> gates;
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
   final List<String> providers;
+  final List<SkillSpec> skills;
+  final List<ReviewerSpec> reviewers;
+  final List<RaiseRuleSpec> raiseRules;
+  final List<LevelSpec> levels;
+  final List<TriageTriggerSpec> triageTriggers;
+  final List<DesignProfileSpec> designProfiles;
+  final List<RatingScaleSpec> ratingScales;
   final bool fromYaml;
+
+  ReviewerSpec? reviewerById(String id) {
+    for (final r in reviewers) {
+      if (r.id == id) return r;
+    }
+    return null;
+  }
+
+  List<ReviewerSpec> reviewersForStep(String stepId) => [
+    for (final r in reviewers)
+      if (r.attachmentForStep(stepId) != null) r,
+  ];
+
+  SkillSpec? skillById(String id) {
+    for (final s in skills) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  LevelSpec? levelById(String id) {
+    for (final l in levels) {
+      if (l.id == id) return l;
+    }
+    return null;
+  }
+
+  DesignProfileSpec? designProfileById(String id) {
+    for (final p in designProfiles) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  RatingScaleSpec? ratingScaleById(String id) {
+    for (final s in ratingScales) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
 
   Set<String> get allowedChannels => {cliChannel, bootstrapChannel};
 
@@ -549,9 +813,17 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       evidenceFields: workflow.evidenceFields,
       kinds: workflow.kinds,
       readCommands: Map<String, String>.unmodifiable(commands),
+      readCommandOptions: workflow.readCommandOptions,
       gates: workflow.gates,
       loops: workflow.loops,
       steps: workflow.steps,
       providers: workflow.providers,
+      skills: workflow.skills,
+      reviewers: workflow.reviewers,
+      raiseRules: workflow.raiseRules,
+      levels: workflow.levels,
+      triageTriggers: workflow.triageTriggers,
+      designProfiles: workflow.designProfiles,
+      ratingScales: workflow.ratingScales,
       fromYaml: workflow.fromYaml,
     );

@@ -6,8 +6,10 @@ import 'package:crypto/crypto.dart';
 import 'checks.dart';
 import 'codec.dart';
 import 'default_workflow_bundle.dart';
+import 'git_comparison.dart';
 import 'integrity.dart';
 import 'plugin_transport.dart';
+import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'workflow_loader.dart';
@@ -15,6 +17,19 @@ import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
 typedef WorkflowSource = ({String name, List<int> bytes});
+
+typedef TreeEntry = ({String mode, String object});
+
+abstract interface class ComparisonSource {
+  Future<String> head();
+  Future<List<String>> parents(String commit);
+  Future<bool> isAncestor(String ancestor, String descendant);
+  Future<Map<String, TreeEntry>> tree(String commit);
+  Future<List<int>> blob(String object);
+}
+
+ComparisonSource gitComparison(String root) => LocalGitComparisonSource(root);
+
 typedef WorkflowHandler = ({
   String name,
   String kind,
@@ -62,6 +77,8 @@ List<int> get bundledWorkflowBytes =>
 
 Future<ConfiguredWorkflow> loadWorkflow({
   WorkflowSource? project,
+  ComparisonSource? comparison,
+  List<WorkflowSource> resources = const [],
   List<WorkflowSource> patches = const [],
   List<WorkflowHandler> handlers = const [],
   Map<String, String> plugins = const {},
@@ -69,6 +86,18 @@ Future<ConfiguredWorkflow> loadWorkflow({
   Future<List<WorkflowSource>> Function()? rereadSources,
   String? projectRoot,
 }) async {
+  final copiedResources = <String, WorkflowSource>{};
+  for (final res in resources) {
+    final copy = copyWorkflowSource(res);
+    final normalizedName = normalizeResourcePath(copy.name);
+    if (copiedResources.containsKey(normalizedName)) {
+      throw FormatException('Duplicate workflow resource "$normalizedName".');
+    }
+    copiedResources[normalizedName] = (name: normalizedName, bytes: copy.bytes);
+  }
+  final resourceBytes = <String, List<int>>{
+    for (final entry in copiedResources.entries) entry.key: entry.value.bytes,
+  };
   yaml_subset.YamlMapNode baseNode;
   final patchNodes = <yaml_subset.YamlMapNode>[];
 
@@ -115,11 +144,17 @@ Future<ConfiguredWorkflow> loadWorkflow({
     effectiveNode = patchSummary.document;
   }
 
-  final ({Workflow workflow, CheckRegistry registry}) compiled;
+  final ({
+    Workflow workflow,
+    CheckRegistry registry,
+    List<String> referencedResourcePaths,
+  })
+  compiled;
   try {
     compiled = await compileWorkflowNodeAsync(
       effectiveNode,
       handlers: handlers,
+      resources: resourceBytes,
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
@@ -135,6 +170,13 @@ Future<ConfiguredWorkflow> loadWorkflow({
       );
     }
     rethrow;
+  }
+
+  for (final resPath in compiled.referencedResourcePaths) {
+    final resSource = copiedResources[resPath];
+    if (resSource != null) {
+      initialSources.add(resSource);
+    }
   }
 
   final initialDigests = List<({String name, String digest})>.unmodifiable([
@@ -166,6 +208,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
   return ConfiguredWorkflowRunner(
     codec: codec,
     registry: compiled.registry,
+    comparison: comparison,
     initialSourceDigests: initialDigests,
     rereadSources: rereadSources,
     warnings: List<Fields>.unmodifiable(warnings),

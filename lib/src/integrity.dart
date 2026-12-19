@@ -1,3 +1,4 @@
+import 'approval.dart';
 import 'checks.dart';
 import 'codec.dart';
 import 'graph_eval.dart' show matchEdgeForHistoryEvent;
@@ -268,11 +269,19 @@ ReplayResult replayRecordHistory(
       );
       break;
     }
-    if (channel is! String || !workflow.allowedChannels.contains(channel)) {
+    final actionTransition = kindSpec.transitions[action];
+    final allowedChannelsForEvent =
+        actionTransition != null && actionTransition.approvals.isNotEmpty
+        ? <String>{
+            ...workflow.allowedChannels,
+            for (final a in actionTransition.approvals) a.id,
+          }
+        : workflow.allowedChannels;
+    if (channel is! String || !allowedChannelsForEvent.contains(channel)) {
       fail(
         'evidence.channel',
         'Event $pos has invalid channel "$channel".',
-        'Use one of: ${workflow.allowedChannels.join(', ')}.',
+        'Use one of: ${allowedChannelsForEvent.join(', ')}.',
         field: fieldLabel,
       );
       break;
@@ -508,7 +517,15 @@ ReplayResult replayRecordHistory(
       if (channel == workflow.bootstrapChannel)
         ...transition.bootstrapExtraFields,
     };
-    final expectedKeys = <String>{...baseKeys, ...requiredForEvent};
+    final isApprovalChannelEvent =
+        transition.approvals.isNotEmpty &&
+        channel != workflow.cliChannel &&
+        channel != workflow.bootstrapChannel;
+    final expectedKeys = <String>{
+      ...baseKeys,
+      ...requiredForEvent,
+      if (isApprovalChannelEvent) 'approval',
+    };
     if (!_hasExactKeys(event, expectedKeys)) {
       fail(
         'evidence.fields',
@@ -644,6 +661,24 @@ ReplayResult replayRecordHistory(
 
     // Run every registered replay check named on the transition.
     var checkFailed = false;
+    if (transition.approvals.isNotEmpty) {
+      final approvalDiag = validateApprovalReplay(
+        workflow: workflow,
+        codec: codec,
+        transition: transition,
+        item: item,
+        id: id,
+        event: event,
+        latestPassPosition: latestPassPosition,
+        latestPassLocks: latestPassLocks,
+        position: pos,
+      );
+      if (approvalDiag != null) {
+        diagnostics.add(approvalDiag);
+        break;
+      }
+    }
+
     for (final checkName in transition.checks) {
       final registered = effectiveRegistry.lookup(checkName);
       if (registered.replay != null) {

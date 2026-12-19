@@ -19,6 +19,7 @@ defaults:
     - locks
   cliChannel: cli
   bootstrapChannel: bootstrap
+  terminalApprovalProvider: terminal
   createAction: create
   editAction: edit
   editSectionField: section

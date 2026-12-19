@@ -38,9 +38,15 @@ Future<void> main(List<String> args) async {
   }
   final request = jsonDecode(input) as Map<String, dynamic>;
   final method = request['method'];
+  final press = mode.startsWith('press');
   final result = switch (method) {
     'describe' => {
       'id': 'editorial',
+      if (press)
+        'approvals': [
+          {'name': 'answer'},
+          {'name': 'review'},
+        ],
       'checks': [
         {
           'name': 'dirty',
@@ -50,6 +56,15 @@ Future<void> main(List<String> args) async {
         },
       ],
       'actions': [
+        if (press)
+          {
+            'name': 'imprint',
+            'params': {},
+            'outputs': {
+              'sections': [],
+              'evidence': ['assurance'],
+            },
+          },
         {
           'name': 'stamp',
           'params': {
@@ -67,6 +82,11 @@ Future<void> main(List<String> args) async {
         request['params']['marker'] as String,
       ),
     },
+    'approve' when press => await lookup(request),
+    'action' when press && request['name'] == 'imprint' => {
+      'sections': {},
+      'evidence': {'assurance': 'press-copy'},
+    },
     'action' => {
       'sections': {'notes': 'Receipt: ${request['params']['label']}'},
       'evidence': {},
@@ -76,4 +96,21 @@ Future<void> main(List<String> args) async {
   stdout.writeln(jsonEncode({'ok': true, 'result': result}));
   await stdout.flush();
   if (mode.startsWith('fail') && method == 'action') exitCode = 4;
+}
+
+Future<Map<String, dynamic>> lookup(Map<String, dynamic> request) async {
+  final file = File('${Platform.resolvedExecutable}.json');
+  final decision =
+      jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+  final expected = switch (request['name']) {
+    'answer' => 'orca-item',
+    'review' => 'github-review',
+    _ => throw StateError('Unknown approval source'),
+  };
+  if (request['channel'] != expected ||
+      request['reference'] != decision['reference'] ||
+      request['channel'] != decision['channel']) {
+    throw StateError('No matching decision');
+  }
+  return decision;
 }

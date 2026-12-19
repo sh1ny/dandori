@@ -1,0 +1,4 @@
+schema: 1
+type: patch
+operations:
+  - {op: set, path: "loops[id=revisions].limit", value: 2}

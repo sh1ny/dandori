@@ -7,6 +7,10 @@ import 'integrity.dart';
 import 'types.dart';
 import 'workflow.dart';
 
+const String storeDirName = '.dandori';
+const String storePlansDirName = 'plans';
+const String storeLockFileName = '.lock';
+
 final RegExp _tempFilePattern = RegExp(r'^\.dandori-tmp-[0-9a-f]{16}\.tmp$');
 
 /// Storage-level failure mapped to exit code 3 by the engine.

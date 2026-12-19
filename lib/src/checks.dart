@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'codec.dart';
+import 'code_review.dart';
+import 'configuration.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'review.dart';
@@ -52,6 +54,7 @@ class SnapshotCheckContext {
     required this.action,
     this.actor,
     this.terminal,
+    this.edgeDestinationStepId,
   });
 
   final GraphSnapshot graph;
@@ -59,6 +62,7 @@ class SnapshotCheckContext {
   final String action;
   final ActorPair? actor;
   final Terminal? terminal;
+  final String? edgeDestinationStepId;
 }
 
 class TransitionPrepareContext {
@@ -108,6 +112,30 @@ typedef SnapshotCheckFn = Diagnostic? Function(SnapshotCheckContext ctx);
 typedef TransitionPrepareFn = TransitionPrepareResult Function(
   TransitionPrepareContext ctx,
 );
+
+class TransitionAsyncPrepareContext {
+  const TransitionAsyncPrepareContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+    required this.actor,
+    required this.cliOptions,
+    required this.rawInput,
+    required this.comparison,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+  final ActorPair actor;
+  final Map<String, String> cliOptions;
+  final String? rawInput;
+  final ComparisonSource? comparison;
+}
+
+typedef TransitionAsyncPrepareFn = Future<TransitionPrepareResult> Function(
+  TransitionAsyncPrepareContext ctx,
+);
 typedef PromptAugmentFn = PromptAugmentResult Function(
   PromptAugmentContext ctx,
 );
@@ -156,6 +184,7 @@ const Set<String> engineEnvelopeOutputFields = {
   'seal',
   'title',
   'revision',
+  'approval',
 };
 
 /// Returns true when [fieldName] is protected from custom action output writes
@@ -196,6 +225,7 @@ class RegisteredCheck {
     this.replay,
     this.snapshot,
     this.prepare,
+    this.prepareAsync,
     this.augmentPrompt,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
@@ -205,6 +235,7 @@ class RegisteredCheck {
   final ReplayCheckFn? replay;
   final SnapshotCheckFn? snapshot;
   final TransitionPrepareFn? prepare;
+  final TransitionAsyncPrepareFn? prepareAsync;
   final PromptAugmentFn? augmentPrompt;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
@@ -217,12 +248,16 @@ class ReadStepContext {
     required this.id,
     required this.command,
     required this.stepName,
+    this.options = const {},
+    this.comparison,
   });
 
   final GraphSnapshot graph;
   final String id;
   final String command;
   final String stepName;
+  final Map<String, String> options;
+  final ComparisonSource? comparison;
 }
 
 typedef ReadStepResult = ({
@@ -231,7 +266,7 @@ typedef ReadStepResult = ({
   List<Diagnostic> diagnostics,
 });
 
-typedef ReadStepFn = ReadStepResult Function(ReadStepContext ctx);
+typedef ReadStepFn = FutureOr<ReadStepResult> Function(ReadStepContext ctx);
 
 class RegisteredReadStep {
   const RegisteredReadStep({required this.run, this.description});
@@ -309,6 +344,8 @@ class CheckRegistry {
     'show',
     'next',
     'replace',
+    'setup',
+    'approval-request',
   };
 
   /// Verifies that every check and read step referenced by [workflow] is
@@ -767,11 +804,44 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       nonNegatable: true,
       augmentPrompt: augmentAcceptWithReviewAdvice,
     ),
+    'codeReviewSubmit': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewSubmit,
+      prepareAsync: prepareCodeReviewSubmitAsync,
+    ),
+    'codeReviewVerdict': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewVerdict,
+      prepareAsync: prepareCodeReviewVerdictAsync,
+    ),
+    'codeReviewReassign': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewReassign,
+      prepare: prepareCodeReviewReassign,
+    ),
+    'codeReviewAuthorize': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewAuthorize,
+    ),
+    'codeReviewRevise': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewRevise,
+    ),
+    'codeReviewFinish': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewFinish,
+      prepareAsync: prepareCodeReviewFinishAsync,
+    ),
+    'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(
       run: runReviewPacketReadStep,
       description: 'Generate the review packet for a submitted item.',
+    ),
+    'codeReviewPacket': RegisteredReadStep(
+      run: runCodeReviewPacketReadStep,
+      description: 'Generate the code review packet for a submitted item.',
     ),
   },
 );
