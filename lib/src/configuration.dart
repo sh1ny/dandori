@@ -15,6 +15,19 @@ import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
 typedef WorkflowSource = ({String name, List<int> bytes});
+
+typedef TreeEntry = ({String mode, String object});
+
+abstract interface class ComparisonSource {
+  Future<String> head();
+  Future<List<String>> parents(String commit);
+  Future<bool> isAncestor(String ancestor, String descendant);
+  Future<Map<String, TreeEntry>> tree(String commit);
+  Future<List<int>> blob(String object);
+}
+
+ComparisonSource gitComparison(String root) => throw UnimplementedError();
+
 typedef WorkflowHandler = ({
   String name,
   String kind,
@@ -62,6 +75,8 @@ List<int> get bundledWorkflowBytes =>
 
 Future<ConfiguredWorkflow> loadWorkflow({
   WorkflowSource? project,
+  ComparisonSource? comparison,
+  List<WorkflowSource> resources = const [],
   List<WorkflowSource> patches = const [],
   List<WorkflowHandler> handlers = const [],
   Map<String, String> plugins = const {},
@@ -69,6 +84,9 @@ Future<ConfiguredWorkflow> loadWorkflow({
   Future<List<WorkflowSource>> Function()? rereadSources,
   String? projectRoot,
 }) async {
+  if (comparison != null || resources.isNotEmpty) {
+    throw UnimplementedError();
+  }
   yaml_subset.YamlMapNode baseNode;
   final patchNodes = <yaml_subset.YamlMapNode>[];
 
