@@ -1,6 +1,7 @@
 import 'checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
+import 'release.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -542,7 +543,66 @@ GraphSnapshot analyzeGraph(
     }
   }
 
-  // Canonical tree order: roots sorted by ID, then DFS preorder sorted by full ID.
+  // Validate generated-child release receipts and sort released children in
+  // declared bullet order.
+  for (final id in sortedIds) {
+    final stored = byId[id]!;
+    final kindName = stored.item.fields['kind'];
+    if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
+    final kindSpec =
+        workflow.resolveKindForItem(stored.item.fields) ??
+        workflow.kinds[kindName]!;
+    if (kindSpec.generatedChildKind == null) continue;
+    final releasedIds = releasedChildIdsOf(stored.item);
+    final actualChildren = childrenByParent[id];
+    final status = stored.item.fields['status'];
+    final requiresRelease =
+        (status is String && kindSpec.canHaveChildrenIn.contains(status)) ||
+        (actualChildren != null && actualChildren.isNotEmpty);
+    if (requiresRelease && releasedIds == null) {
+      diagnostics.add(
+        Diagnostic(
+          location: id,
+          field: 'history',
+          rule: 'release.missing_receipt',
+          reason:
+              '"${kindSpec.name}" "$id" has released scope without a sealed release receipt in history.',
+          repair: 'Restore the release event that generated the child tasks.',
+        ),
+      );
+      continue;
+    }
+    if (releasedIds != null && actualChildren != null) {
+      final orderMap = <String, int>{
+        for (var i = 0; i < releasedIds.length; i++) releasedIds[i]: i,
+      };
+      for (final cid in actualChildren) {
+        if (!orderMap.containsKey(cid)) {
+          diagnostics.add(
+            Diagnostic(
+              location: cid,
+              field: 'parent',
+              rule: 'release.unexpected_child',
+              reason:
+                  'Child "$cid" under "$id" is not listed in the sealed release receipt.',
+              repair: 'Remove manual children under a generated-task root.',
+            ),
+          );
+        }
+      }
+      actualChildren.sort((a, b) {
+        final ia = orderMap[a];
+        final ib = orderMap[b];
+        if (ia != null && ib != null) return ia.compareTo(ib);
+        if (ia != null) return -1;
+        if (ib != null) return 1;
+        return a.compareTo(b);
+      });
+    }
+  }
+
+  // Canonical tree order: roots sorted by ID, then DFS preorder sorted by full ID
+  // (or release bullet order for generated children).
   final orderedIds = <String>[];
   final visitedTree = <String>{};
 

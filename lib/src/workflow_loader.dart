@@ -116,6 +116,8 @@ const Set<String> _formatKeys = {
   'acceptanceMinimum',
   'minWork',
   'maxWork',
+  'generatedChildKind',
+  'generatedChildFormat',
   'fields',
   'sections',
   'import',
@@ -522,6 +524,8 @@ class _ParsedFormat {
     required this.acceptanceMinimum,
     required this.minWork,
     required this.maxWork,
+    required this.generatedChildKind,
+    required this.generatedChildFormat,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -550,6 +554,8 @@ class _ParsedFormat {
   final String? acceptanceMinimum;
   final int? minWork;
   final int? maxWork;
+  final String? generatedChildKind;
+  final int? generatedChildFormat;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -2000,6 +2006,29 @@ class _WorkflowCompiler {
           );
         }
 
+        final generatedChildKind = _optString(fmap, 'generatedChildKind');
+        final generatedChildFormat = _optInt(fmap, 'generatedChildFormat');
+        if ((generatedChildKind == null) != (generatedChildFormat == null)) {
+          _fail(
+            fmap['generatedChildKind'] ?? fmap['generatedChildFormat']!,
+            'Format "$fid" must declare both generatedChildKind and generatedChildFormat together.',
+          );
+        }
+        if (generatedChildKind != null) {
+          if (!children.contains(generatedChildKind)) {
+            _fail(
+              fmap['generatedChildKind']!,
+              'Format "$fid" generatedChildKind "$generatedChildKind" is not in kind "$id" children.',
+            );
+          }
+          if (!hasRatedWork) {
+            _fail(
+              fmap['generatedChildKind']!,
+              'Format "$fid" declares generatedChildKind without a ratedBulletList section.',
+            );
+          }
+        }
+
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -2021,6 +2050,8 @@ class _WorkflowCompiler {
           acceptanceMinimum: acceptanceMinimum,
           minWork: minWork,
           maxWork: maxWork,
+          generatedChildKind: generatedChildKind,
+          generatedChildFormat: generatedChildFormat,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -2074,6 +2105,22 @@ class _WorkflowCompiler {
             pk.node['children']!,
             'Kind "${pk.id}" cannot declare root kind "$childId" as a child.',
           );
+        }
+      }
+      for (final pf in pk.formats) {
+        if (pf.generatedChildKind != null && pf.generatedChildFormat != null) {
+          final targetKind = kindsById[pf.generatedChildKind!];
+          final hasFormat =
+              targetKind != null &&
+              targetKind.formats.any(
+                (f) => f.formatNumber == pf.generatedChildFormat,
+              );
+          if (!hasFormat) {
+            _fail(
+              pf.node['generatedChildFormat']!,
+              'Format "${pf.id}" generatedChildFormat ${pf.generatedChildFormat} is not declared on kind "${pf.generatedChildKind}".',
+            );
+          }
         }
       }
     }
@@ -3408,6 +3455,8 @@ class _WorkflowCompiler {
           acceptanceMinimum: pf.acceptanceMinimum,
           minWork: pf.minWork,
           maxWork: pf.maxWork,
+          generatedChildKind: pf.generatedChildKind,
+          generatedChildFormat: pf.generatedChildFormat,
         );
       }
 
@@ -3458,6 +3507,8 @@ class _WorkflowCompiler {
         acceptanceMinimum: primary.acceptanceMinimum,
         minWork: primary.minWork,
         maxWork: primary.maxWork,
+        generatedChildKind: primary.generatedChildKind,
+        generatedChildFormat: primary.generatedChildFormat,
       );
     }
 

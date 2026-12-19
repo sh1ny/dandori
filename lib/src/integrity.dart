@@ -525,10 +525,15 @@ ReplayResult replayRecordHistory(
         transition.approvals.isNotEmpty &&
         channel != workflow.cliChannel &&
         channel != workflow.bootstrapChannel;
+    final isReleaseEvent =
+        kindSpec.generatedChildKind != null &&
+        kindSpec.canHaveChildrenIn.contains(to) &&
+        !kindSpec.canHaveChildrenIn.contains(currentStatus);
     final expectedKeys = <String>{
       ...baseKeys,
       ...requiredForEvent,
       if (isApprovalChannelEvent) 'approval',
+      if (isReleaseEvent) 'release',
     };
     if (!_hasExactKeys(event, expectedKeys)) {
       fail(

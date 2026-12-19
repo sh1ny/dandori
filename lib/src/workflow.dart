@@ -520,6 +520,8 @@ class KindSpec {
     this.acceptanceMinimum,
     this.minWork,
     this.maxWork,
+    this.generatedChildKind,
+    this.generatedChildFormat,
   });
 
   final String name;
@@ -562,6 +564,8 @@ class KindSpec {
   final String? acceptanceMinimum;
   final int? minWork;
   final int? maxWork;
+  final String? generatedChildKind;
+  final int? generatedChildFormat;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 

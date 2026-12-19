@@ -1694,6 +1694,8 @@ Map<String, String> _computeSnapshotLocks({
   final byName = {for (final pair in snapshot) pair['name']!: pair['text']!};
   final identityValues = [
     for (final key in workflow.identityLockFields) '${item.fields[key]}',
+    if (kindSpec.allowsAssignee && item.fields.containsKey('assignee'))
+      'assignee=${item.fields['assignee']}',
   ].join('\n');
 
   final result = <String, String>{

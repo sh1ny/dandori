@@ -248,6 +248,8 @@ kinds:
         acceptanceMinimum: medium
         minWork: 1
         maxWork: 3
+        generatedChildKind: task
+        generatedChildFormat: 3
         descriptionSection: scenario
         lockedSections: [scenario, risk, work, design, acceptance, open-questions]
         readSteps:
@@ -434,6 +436,29 @@ kinds:
           - {id: work, name: Work, shape: prose}
           - {id: acceptance, name: Acceptance, shape: bulletList}
           - {id: notes, name: Notes, shape: prose}
+      - id: task-v3
+        format: 3
+        initial: task-v3-open
+        allowsAssignee: true
+        allowsDepends: true
+        allowsDependencyTarget: true
+        allowsDesignRefs: true
+        descriptionSection: work
+        designProfile: standard
+        ratingField: complexity
+        fields:
+          - {id: complexity, type: string, required: true, ratingScale: complexity}
+        editRules:
+          - id: task-v3-notes-edit
+            steps: [task-v3-open, task-v3-active, task-v3-blocked]
+            actor: assignee
+            sections: [notes]
+        sections:
+          - {id: triage, name: Triage, shape: triageChecklist}
+          - {id: design-detail, name: Design detail, shape: designDetail}
+          - {id: work, name: Work, shape: prose}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: notes, name: Notes, shape: prose}
 steps:
   - {id: plan-v1-draft, formatRef: plan-v1, status: draft, skill: dandori-plan}
   - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review}
@@ -496,10 +521,18 @@ steps:
   - {id: task-v2-blocked, formatRef: task-v2, status: blocked, role: blocked}
   - {id: task-v2-done, formatRef: task-v2, status: done, terminal: true, role: done}
   - {id: task-v2-dropped, formatRef: task-v2, status: dropped, terminal: true, role: dropped}
+  - {id: task-v3-open, formatRef: task-v3, status: open, skill: dandori-task-work}
+  - {id: task-v3-active, formatRef: task-v3, status: active, role: active, skill: dandori-task-work}
+  - {id: task-v3-blocked, formatRef: task-v3, status: blocked, role: blocked}
+  - {id: task-v3-done, formatRef: task-v3, status: done, terminal: true, role: done}
+  - {id: task-v3-dropped, formatRef: task-v3, status: dropped, terminal: true, role: dropped}
 gates:
   - id: code-review-release
     checks:
       - {id: release, name: codeReviewRelease}
+  - id: below-acceptance-minimum
+    checks:
+      - {id: below-min, name: belowAcceptanceMinimum}
 transitions:
   - id: plan-v1-submit
     command: submit
@@ -789,6 +822,7 @@ transitions:
       - {id: review-verdict, name: reviewVerdict}
       - {id: no-blocking-questions, name: noBlockingQuestions}
     edges:
+      - {id: release-direct, from: change-v1-review, to: change-v1-open, gates: [below-acceptance-minimum]}
       - {id: to-passed, from: change-v1-review, to: change-v1-passed}
   - id: change-v1-revise
     command: revise
@@ -811,6 +845,7 @@ transitions:
       - {id: immediately-after-pass, name: immediatelyAfterPass}
       - {id: terminal-confirm, name: terminalConfirm}
       - {id: review-advice, name: reviewAdvice}
+      - {id: proposal-acceptance-policy, name: proposalAcceptancePolicy}
     edges:
       - {id: to-open, from: change-v1-passed, to: change-v1-open}
   - id: change-v1-block
@@ -1255,6 +1290,51 @@ transitions:
       - {id: from-open, from: task-v2-open, to: task-v2-dropped}
       - {id: from-active, from: task-v2-active, to: task-v2-dropped}
       - {id: from-blocked, from: task-v2-blocked, to: task-v2-dropped}
+  - id: task-v3-start
+    command: start
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
+      - {id: all-dependencies-done, name: allDependenciesDone}
+    edges:
+      - {id: to-active, from: task-v3-open, to: task-v3-active}
+  - id: task-v3-block
+    command: block
+    actor: assignee
+    setsBlocked: true
+    suggest: false
+    requiredFields: [reason]
+    edges:
+      - {id: from-open, from: task-v3-open, to: task-v3-blocked}
+      - {id: from-active, from: task-v3-active, to: task-v3-blocked}
+  - id: task-v3-resume
+    command: resume
+    actor: assignee
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+    edges:
+      - {id: restore, from: task-v3-blocked, restoreBeforeBlock: true, loop: work-blocks}
+  - id: task-v3-finish
+    command: finish
+    actor: assignee
+    requiredFields: [reason]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: ancestor-test-locked, name: ancestorTestLocked}
+    edges:
+      - {id: to-done, from: task-v3-active, to: task-v3-done}
+  - id: task-v3-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    guards:
+      - {id: no-live-dependants, name: noLiveDependants}
+    edges:
+      - {id: from-open, from: task-v3-open, to: task-v3-dropped}
+      - {id: from-active, from: task-v3-active, to: task-v3-dropped}
+      - {id: from-blocked, from: task-v3-blocked, to: task-v3-dropped}
 loops:
   - {id: plan-returns, limit: 100}
   - {id: work-blocks, limit: 100}

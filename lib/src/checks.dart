@@ -5,6 +5,7 @@ import 'code_review.dart';
 import 'configuration.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'release.dart';
 import 'review.dart';
 import 'test_lock.dart';
 import 'types.dart';
@@ -827,6 +828,13 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       nonNegatable: true,
       replay: replayProposalPolicy,
       prepare: prepareProposalPolicy,
+    ),
+    'belowAcceptanceMinimum': RegisteredCheck(
+      snapshot: checkBelowAcceptanceMinimum,
+    ),
+    'proposalAcceptancePolicy': RegisteredCheck(
+      nonNegatable: true,
+      augmentPrompt: augmentAcceptWithProposalPolicy,
     ),
     'codeReviewSubmit': RegisteredCheck(
       nonNegatable: true,
