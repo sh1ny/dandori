@@ -807,10 +807,19 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       replay: replayCodeReviewSubmit,
       prepareAsync: prepareCodeReviewSubmitAsync,
     ),
-    'codeReviewRoundPassed': RegisteredCheck(snapshot: (_) => null),
-    'codeReviewRoundFailed': RegisteredCheck(snapshot: (_) => null),
-    'codeReviewReleaseHandoff': RegisteredCheck(snapshot: (_) => null),
-    'codeReviewReleaseDecision': RegisteredCheck(snapshot: (_) => null),
+    'codeReviewVerdict': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewVerdict,
+      prepareAsync: prepareCodeReviewVerdictAsync,
+    ),
+    'codeReviewReleaseHandoff': RegisteredCheck(
+      snapshot: (ctx) =>
+          checkCodeReviewReleaseGate(ctx, targetStepId: 'story-v2-handoff'),
+    ),
+    'codeReviewReleaseDecision': RegisteredCheck(
+      snapshot: (ctx) =>
+          checkCodeReviewReleaseGate(ctx, targetStepId: 'owner-decision'),
+    ),
   },
   readSteps: {
     'reviewPacket': RegisteredReadStep(

@@ -1,4 +1,3 @@
-@Tags(['pending'])
 library;
 
 import 'package:dandori/src/store.dart' show StorageException;

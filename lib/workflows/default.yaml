@@ -402,12 +402,6 @@ steps:
   - {id: task-v2-done, formatRef: task-v2, status: done, terminal: true, role: done}
   - {id: task-v2-dropped, formatRef: task-v2, status: dropped, terminal: true, role: dropped}
 gates:
-  - id: code-review-round-passed
-    checks:
-      - {id: passed, name: codeReviewRoundPassed}
-  - id: code-review-round-failed
-    checks:
-      - {id: failed, name: codeReviewRoundFailed}
   - id: code-review-release-handoff
     checks:
       - {id: handoff, name: codeReviewReleaseHandoff}
@@ -751,20 +745,23 @@ transitions:
     command: request-code
     actor: reviewer
     suggest: false
+    requiredFields: [report]
+    writesSections: [notes]
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
     edges:
       - {id: to-handoff, from: story-review, to: story-v2-handoff, gates: [code-review-release-handoff]}
       - {id: to-decision, from: story-review, to: owner-decision, gates: [code-review-release-decision]}
-      - {id: to-fixing, from: story-review, to: story-v2-fixing, gates: [code-review-round-failed], loop: code-returns}
-      - {id: stay-in-review, from: story-review, to: story-review, loop: code-returns}
+      - {id: to-fixing, from: story-review, to: story-v2-fixing, loop: code-returns}
   - id: story-v2-pass-code
     command: pass-code
     actor: reviewer
+    requiredFields: [report]
+    writesSections: [notes]
+    guards:
+      - {id: code-review-verdict, name: codeReviewVerdict}
     edges:
-      - {id: to-reviewed, from: story-review, to: story-v2-reviewed, gates: [code-review-round-passed]}
-      - {id: to-handoff, from: story-review, to: story-v2-handoff, gates: [code-review-release-handoff]}
-      - {id: to-decision, from: story-review, to: owner-decision, gates: [code-review-release-decision]}
-      - {id: to-fixing, from: story-review, to: story-v2-fixing, gates: [code-review-round-failed], loop: code-returns}
-      - {id: stay-in-review, from: story-review, to: story-review, loop: code-returns}
+      - {id: to-reviewed, from: story-review, to: story-v2-reviewed}
   - id: story-v2-revise-code
     command: revise-code
     actor: assignee
