@@ -89,10 +89,13 @@ typedef RecordValidator = void Function(
 });
 
 class MarkdownCodec implements DocumentCodec {
-  const MarkdownCodec({this.workflow = defaultWorkflow, this.validateRecord});
+  const MarkdownCodec({Workflow? workflow, this.validateRecord})
+    : _workflow = workflow;
+
+  final Workflow? _workflow;
 
   @override
-  final Workflow workflow;
+  Workflow get workflow => _workflow ?? defaultWorkflow;
 
   final RecordValidator? validateRecord;
 

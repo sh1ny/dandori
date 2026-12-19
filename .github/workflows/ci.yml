@@ -36,6 +36,8 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
       - name: Setup dependencies and dev skills
         run: mise run setup
+      - name: Check bundled default workflow
+        run: dart run tool/bundle_default_workflow.dart --check
       - name: Static analysis
         run: mise run analyze
       - name: Format check

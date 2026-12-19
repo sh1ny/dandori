@@ -188,9 +188,9 @@ Directory? findNearestStoreRoot(Directory start) {
 /// option defined by [engineValueOptions].
 ({String? root, List<String>? forwarded, Diagnostic? error}) extractRootFlag(
   List<String> args, {
-  Workflow workflow = defaultWorkflow,
+  Workflow? workflow,
 }) {
-  final valueOptions = engineValueOptions(workflow);
+  final valueOptions = engineValueOptions(workflow ?? defaultWorkflow);
 
   String? root;
   final forwarded = <String>[];

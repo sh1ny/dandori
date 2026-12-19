@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'codec.dart';
+import 'default_workflow_bundle.dart';
 import 'integrity.dart';
 import 'types.dart';
 import 'workflow_loader.dart';
@@ -49,7 +50,8 @@ abstract interface class ConfiguredWorkflow {
 Fields parseWorkflowYaml(WorkflowSource source) =>
     yaml_subset.parseWorkflowYaml(source);
 
-List<int> get bundledWorkflowBytes => throw UnimplementedError();
+List<int> get bundledWorkflowBytes =>
+    List<int>.unmodifiable(bundledDefaultWorkflowBytes);
 
 Future<ConfiguredWorkflow> loadWorkflow({
   WorkflowSource? project,
