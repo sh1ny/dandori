@@ -14,7 +14,12 @@ void main() {
     ('unknown key', 'prefix: c', 'prefix: c\n    mystery: true'),
     ('type', 'required: true', 'required: "true"'),
     ('duplicate section', 'id: notes', 'id: story'),
-    ('duplicate edge', 'id: send', 'id: send, id: send'),
+    ('duplicate edge key', 'id: send', 'id: send, id: send'),
+    (
+      'duplicate edge ID across different sources',
+      'to: checking}',
+      'to: checking}\n      - {id: send, from: checking, to: printed}',
+    ),
     ('missing root', 'root: true', 'root: false'),
     ('bad prefix', 'prefix: c', 'prefix: cc'),
     ('unsafe path', 'prefix: c', 'prefix: c\n    directory: ../outside'),

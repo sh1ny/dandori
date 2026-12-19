@@ -127,6 +127,69 @@ void main() {
     },
   );
 
+  test(
+    'next surfaces a readiness error rather than skipping a candidate',
+    () async {
+      final yaml = nested
+          .replaceFirst('gates:', '''gates:
+  - id: available
+    checks: [{id: supply, name: local.stock}]''')
+          .replaceFirst('to: inking}', 'to: inking, gates: [available]}');
+      var fail = false;
+      var calls = 0;
+      final b = Book(
+        await compileBook(
+          yaml: yaml,
+          handlers: [
+            (
+              name: 'local.stock',
+              kind: 'check',
+              params: {},
+              outputs: {},
+              invoke: (p, c) {
+                calls++;
+                if (fail) throw StateError('Inventory unavailable');
+                return {'value': true};
+              },
+            ),
+          ],
+        ),
+      );
+      await b.run([
+        'create',
+        '--kind',
+        'volume',
+        '--person',
+        owner,
+        '--summary',
+        'Volume',
+        '--text-file',
+        '-',
+      ], text: '# Book\n\n## Outline\n\nInk.\n');
+      final child = data(
+        await b.run([
+          'create',
+          '--kind',
+          'leaf',
+          '--parent',
+          b.id,
+          '--person',
+          owner,
+          '--summary',
+          'Leaf',
+          '--text-file',
+          '-',
+        ], text: '# Page\n\n## Copy\n\nInk.\n'),
+      )['id'];
+      expect(data(await b.run(['next']))['id'], child);
+      fail = true;
+      final previous = calls;
+      final failure = await b.run(['next'], code: 1);
+      expect(calls, greaterThan(previous));
+      expect(jsonDecode(failure.out)['errors'], isNotEmpty);
+      expect(b.s.store.writes, 2);
+    },
+  );
   test('renamed activation, completion and actors drive the handoff', () async {
     final b = Book(await compileBook(yaml: nested));
     Future<String> create(

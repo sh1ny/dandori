@@ -9,6 +9,20 @@ Future<void> main(List<String> args) async {
     return;
   }
   final mode = File(Platform.resolvedExecutable).uri.pathSegments.last;
+  // The successful copy lives at the project root. Compare resolved ancestors
+  // so a nested working directory or a link into the checkout also fails.
+  if (mode.startsWith('good')) {
+    final root = File(Platform.resolvedExecutable).parent;
+    var current = Directory(await Directory('.').resolveSymbolicLinks());
+    while (true) {
+      if (await FileSystemEntity.identical(current.path, root.path)) {
+        exitCode = 10;
+        return;
+      }
+      if (current.parent.path == current.path) break;
+      current = current.parent;
+    }
+  }
   stdout.writeln(
     jsonEncode({
       'magic': 'dandori',

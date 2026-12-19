@@ -73,6 +73,70 @@ WorkflowHandler action(List<String> log, {String fault = ''}) => (
 );
 
 void main() {
+  test('transition permissions cannot override a locked section', () async {
+    final log = <String>[];
+    final yaml = triggered.replaceFirst(
+      '        sections:',
+      '        lockedSections: [notes]\n        sections:',
+    );
+    await expectLater(
+      compileBook(yaml: yaml, handlers: [action(log)]),
+      throwsA(invalidDefinition),
+    );
+    expect(log, isEmpty);
+  });
+
+  for (final receipt in <Object>['printed', 17, '   ']) {
+    test(
+      'declared nonblank evidence is validated before commit: "$receipt"',
+      () async {
+        final yaml =
+            chapter.replaceFirst('    command: submit', '''    command: submit
+    requiredFields: [receipt]
+    triggers:
+      - id: issue
+        on: transition
+        actions:
+          - {id: sign, name: local.issue, outputs: {evidence: [receipt]}}''') +
+            'evidenceFields:\n  - {id: receipt, kind: nonblankText}\n';
+        var calls = 0;
+        final b = Book(
+          await compileBook(
+            yaml: yaml,
+            handlers: [
+              (
+                name: 'local.issue',
+                kind: 'action',
+                params: {},
+                outputs: {
+                  'sections': [],
+                  'evidence': ['receipt'],
+                },
+                invoke: (p, c) {
+                  calls++;
+                  return {
+                    'sections': {},
+                    'evidence': {'receipt': receipt},
+                  };
+                },
+              ),
+            ],
+          ),
+        );
+        await b.run(createChapter());
+        final before = b.s.snapshot();
+        final valid = receipt == 'printed';
+        await b.move('submit', agent: author, code: valid ? 0 : 1);
+        expect(calls, 1);
+        if (valid) {
+          expect(history(b.item).last['receipt'], receipt);
+          await b.run(['check']);
+        } else {
+          expect(b.s.snapshot(), before);
+        }
+      },
+    );
+  }
   test(
     'creation, leave, transition and entry stage one write; reads are inert',
     () async {

@@ -65,6 +65,14 @@ void main() {
       '--patch',
       'post.yaml',
     ];
+    final help = await standalone(dir, [...args, '--help']);
+    final verbs = help.out
+        .split('\n')
+        .map((line) => line.trim().split(RegExp(r'\s+')).first);
+    expect(verbs, containsAll(['post', 'return', 'publish']));
+    for (final other in ['submit', 'send', 'review', 'accept']) {
+      expect(verbs, isNot(contains(other)));
+    }
     final result = await standalone(dir, [
       ...args,
       'post',
@@ -120,20 +128,32 @@ void main() {
     );
   });
 
-  test(
-    'linked workflow is never followed',
-    () async {
-      final root = await sandbox();
-      final file = await configure(root, chapter);
+  test('linked workflow is never followed', () async {
+    final root = await sandbox();
+    final file = await configure(root, chapter);
+    final Link link;
+    if (Platform.isWindows) {
+      final other = await file.parent.rename(
+        root.uri.resolve('outside').toFilePath(),
+      );
+      link = Link(file.parent.path);
+      await link.create(other.path);
+    } else {
       final other = await file.rename(
         root.uri.resolve('outside.yaml').toFilePath(),
       );
-      await Link(file.path).create(other.path);
-      final result = await standalone(root, ['check'], code: 3);
-      expect(result.err, contains('workflow.yaml'));
-    },
-    skip: Platform.isWindows
-        ? 'File symlink creation requires Windows privileges'
-        : false,
-  );
+      link = Link(file.path);
+      await link.create(other.path);
+    }
+    addTearDown(link.delete);
+    final result = await standalone(root, [
+      '--root',
+      root.path,
+      'check',
+    ], code: 3);
+    expect(
+      result.err,
+      contains(Platform.isWindows ? '.dandori' : 'workflow.yaml'),
+    );
+  });
 }

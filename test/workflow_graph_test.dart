@@ -11,6 +11,41 @@ final branches =
 ''';
 
 void main() {
+  test('restoration expands every source before checking for cycles', () async {
+    final marked =
+        chapter.replaceFirst(
+          'transitions:',
+          '''  - {id: held, formatRef: chapter-v1, status: held, role: blocked}
+transitions:
+  - id: pause
+    command: pause
+    actor: author
+    edges:
+      - {id: delay, from: writing, to: held}
+      - {id: interrupt, from: checking, to: held}
+  - id: continue
+    command: continue
+    actor: author
+    edges:
+      - {id: resume, from: held, restoreBeforeBlock: true, loop: holds}''',
+        ) +
+        '  - {id: holds, limit: 2}\n';
+    final b = Book(await compileBook(yaml: marked));
+    await b.run(createChapter());
+    for (final state in ['draft', 'checking']) {
+      if (state == 'checking') await b.move('submit', agent: author);
+      await b.move('pause', agent: author);
+      expect(b.item.fields['status'], 'held');
+      await b.move('continue', agent: author);
+      expect(b.item.fields['status'], state);
+    }
+    await b.run(['check']);
+    // Remove the declaration too: an unused loop must not mask this cycle.
+    final unmarked = marked
+        .replaceFirst(', loop: holds', '')
+        .replaceFirst('  - {id: holds, limit: 2}\n', '');
+    await expectLater(compileBook(yaml: unmarked), throwsA(invalidDefinition));
+  });
   for (final (readable, dirty, status) in [
     (true, false, 'checking'),
     (false, true, 'published'),
@@ -113,8 +148,12 @@ loops:''');
       await (await open(b.s, 2)).run(['check'], code: 1);
       await b.move('submit', agent: author);
       final denied = await b.move('recall', agent: author, code: 1);
-      expect(denied.out, contains('revisions'));
-      expect(denied.out, contains('3'));
+      final error = (jsonDecode(denied.out)['errors'] as List)
+          .cast<Fields>()
+          .singleWhere((e) => e['rule'] == 'workflow.loop_limit');
+      expect(error['loop'], 'revisions');
+      expect(error['count'], 3);
+      expect(error['limit'], 3);
       expect(b.item.fields['status'], 'checking');
       await b.move('publish');
       expect(b.item.fields['status'], 'published');

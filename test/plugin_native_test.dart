@@ -56,7 +56,13 @@ void main() {
         'editorial=${copy.path}',
       ], code: mode == 'good' ? 0 : 1);
       if (mode == 'good') {
-        expect(result.err.toLowerCase(), contains('trust'));
+        final warnings = (jsonDecode(result.out)['warnings'] as List)
+            .cast<Fields>();
+        final warning = warnings.singleWhere(
+          (w) => w['rule'] == 'plugin.project_grant',
+        );
+        expect(warning['provider'], 'editorial');
+        expect(warning['path'], copy.absolute.path);
         expect(data(result)['status'], 'checking');
         expect(await file.readAsString(), contains('Receipt: sent'));
       } else {

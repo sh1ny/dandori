@@ -26,8 +26,14 @@ void main() {
       expect(host.children, hasLength(2));
       expect(host.children.last.exit.isCompleted, isTrue);
       expect(host.expire, isNull);
-      expect(failure.out, contains('editorial'));
-      expect(failure.out, contains('check'));
+      final error = (jsonDecode(failure.out)['errors'] as List)
+          .cast<Fields>()
+          .singleWhere((e) => e['provider'] == 'editorial');
+      expect(error['method'], 'check');
+      expect(
+        error['stage'],
+        isA<String>().having((s) => s.trim(), 'stage', isNotEmpty),
+      );
       expect(failure.out, isNot(contains('Leave town.')));
       expect(
         jsonDecode(failure.out)['errors'].toString(),
