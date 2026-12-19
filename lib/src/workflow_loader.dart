@@ -2668,26 +2668,9 @@ class _WorkflowCompiler {
 
       // 3-color DFS: 0 = unvisited, 1 = visiting, 2 = done.
       final color = <String, int>{};
-      void dfs(String u) {
-        color[u] = 1;
-        for (final edge in unmarkedAdj[u] ?? const []) {
-          final c = color[edge.to] ?? 0;
-          if (c == 1) {
-            _fail(
-              edge.node,
-              'Unbounded cycle detected reaching step "${edge.to}" without a loop limit.',
-            );
-          }
-          if (c == 0) {
-            dfs(edge.to);
-          }
-        }
-        color[u] = 2;
-      }
-
       for (final ps in formatSteps) {
         if ((color[ps.spec.id] ?? 0) == 0) {
-          dfs(ps.spec.id);
+          _dfsCheckUnboundedCycles(ps.spec.id, color, unmarkedAdj);
         }
       }
     }
@@ -2938,6 +2921,30 @@ class _WorkflowCompiler {
       gateNodesById: gateNodes,
       transitions: parsedTransitions,
     );
+  }
+
+  void _dfsCheckUnboundedCycles(
+    String start,
+    Map<String, int> color,
+    Map<String, List<({String to, YamlNode node})>> unmarkedAdj,
+  ) {
+    color[start] = 1;
+    final outgoing = unmarkedAdj[start];
+    if (outgoing != null) {
+      for (final edge in outgoing) {
+        final c = color[edge.to] ?? 0;
+        if (c == 1) {
+          _fail(
+            edge.node,
+            'Unbounded cycle detected reaching step "${edge.to}" without a loop limit.',
+          );
+        }
+        if (c == 0) {
+          _dfsCheckUnboundedCycles(edge.to, color, unmarkedAdj);
+        }
+      }
+    }
+    color[start] = 2;
   }
 
   void validateHandlersAndContracts(
