@@ -88,11 +88,16 @@ class MarkdownStore implements Store {
         );
       }
 
+      final lockPath = _join(dandoriDir.path, '.lock');
+      final lockExistedBefore =
+          FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+          FileSystemEntityType.notFound;
       final canonical = _acquireLock(rootDir, dandoriDir, lockHandle);
       final snapshot = _MarkdownSnapshot.load(
         rootDir: canonical.rootDir,
         dandoriDir: canonical.dandoriDir,
         codec: codec,
+        needsFirstInitGitignore: !lockExistedBefore,
       );
       return await use(snapshot);
     } finally {
@@ -100,7 +105,8 @@ class MarkdownStore implements Store {
     }
   }
 
-  ({Directory rootDir, Directory dandoriDir}) _ensureAndLock(
+  ({Directory rootDir, Directory dandoriDir, bool lockExistedBefore})
+  _ensureAndLock(
     Directory rootDir,
     Directory dandoriDir,
     _LockHandle lockHandle,
@@ -109,13 +115,16 @@ class MarkdownStore implements Store {
       return (
         rootDir: Directory(rootDir.resolveSymbolicLinksSync()),
         dandoriDir: Directory(dandoriDir.resolveSymbolicLinksSync()),
+        lockExistedBefore: true,
       );
     }
-    var createdStoreDir = false;
+    final lockPath = _join(dandoriDir.path, '.lock');
+    final lockExistedBefore =
+        FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+        FileSystemEntityType.notFound;
     try {
       if (!dandoriDir.existsSync()) {
         dandoriDir.createSync(recursive: true);
-        createdStoreDir = true;
       }
     } on FileSystemException catch (error) {
       throw StorageException(
@@ -123,10 +132,11 @@ class MarkdownStore implements Store {
       );
     }
     final canonical = _acquireLock(rootDir, dandoriDir, lockHandle);
-    if (createdStoreDir) {
-      _initializeStoreGitignore(canonical.rootDir, canonical.dandoriDir);
-    }
-    return canonical;
+    return (
+      rootDir: canonical.rootDir,
+      dandoriDir: canonical.dandoriDir,
+      lockExistedBefore: lockExistedBefore,
+    );
   }
 
   static void _initializeStoreGitignore(
@@ -284,16 +294,20 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     required this.pathsById,
     required this.storeDiagnostics,
     required bool storeExists,
+    bool needsFirstInitGitignore = false,
     this.ensureLockedStore,
   }) : _plansDir = plansDir,
-       _storeExists = storeExists;
+       _storeExists = storeExists,
+       _needsFirstInitGitignore = needsFirstInitGitignore;
 
   @override
   final String storeRoot;
 
   Directory? _plansDir;
   bool _storeExists;
-  final ({Directory rootDir, Directory dandoriDir}) Function()?
+  bool _needsFirstInitGitignore;
+  final ({Directory rootDir, Directory dandoriDir, bool lockExistedBefore})
+  Function()?
   ensureLockedStore;
 
   final DocumentCodec codec;
@@ -312,7 +326,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     required String rootPath,
     required Directory dandoriDir,
     required DocumentCodec codec,
-    required ({Directory rootDir, Directory dandoriDir}) Function()
+    required ({Directory rootDir, Directory dandoriDir, bool lockExistedBefore})
+    Function()
     ensureLockedStore,
   }) => _MarkdownSnapshot(
     storeRoot: rootPath,
@@ -322,6 +337,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     pathsById: <String, String>{},
     storeDiagnostics: <Diagnostic>[],
     storeExists: false,
+    needsFirstInitGitignore: true,
     ensureLockedStore: ensureLockedStore,
   );
 
@@ -329,6 +345,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
     required Directory rootDir,
     required Directory dandoriDir,
     required DocumentCodec codec,
+    bool needsFirstInitGitignore = false,
   }) {
     final workflow = codec.workflow;
     final rootKind = workflow.rootKind;
@@ -367,6 +384,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         pathsById: pathsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
+        needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
       );
     }
     if (plansType == FileSystemEntityType.notFound) {
@@ -378,6 +396,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         pathsById: pathsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
+        needsFirstInitGitignore: needsFirstInitGitignore,
       );
     }
     if (plansType != FileSystemEntityType.directory) {
@@ -640,6 +659,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
       pathsById: pathsById,
       storeDiagnostics: diagnostics,
       storeExists: true,
+      needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
     );
   }
 
@@ -784,6 +804,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         rootDir: initialized.rootDir,
         dandoriDir: initialized.dandoriDir,
         codec: codec,
+        needsFirstInitGitignore: !initialized.lockExistedBefore,
       );
       rows
         ..clear()
@@ -795,12 +816,21 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
         ..clear()
         ..addAll(fresh.storeDiagnostics);
       _storeExists = true;
+      _needsFirstInitGitignore = fresh._needsFirstInitGitignore;
       if (storeDiagnostics.isNotEmpty) {
         throw StorageException(
           'Store became invalid before first create completed: ${storeDiagnostics.first.reason}',
           location: storeDiagnostics.first.location,
         );
       }
+    }
+
+    if (_needsFirstInitGitignore) {
+      _needsFirstInitGitignore = false;
+      MarkdownStore._initializeStoreGitignore(
+        Directory(storeRoot),
+        _plansDir!.parent,
+      );
     }
 
     final id = item.fields['id'] as String;

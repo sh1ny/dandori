@@ -834,22 +834,40 @@ Map<String, Object?> buildNoReadyPayload(
   return {'item': null, 'reason': reason, 'parents': parents};
 }
 
+ActorRole? _actorRoleFromLabel(String label) => switch (label) {
+  'author' => ActorRole.author,
+  'reviewer' => ActorRole.reviewer,
+  'owner' => ActorRole.owner,
+  'assignee' => ActorRole.assignee,
+  'author or owner' => ActorRole.authorOrOwner,
+  'person' => ActorRole.directPerson,
+  _ => null,
+};
+
+String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
+  ActorRole.owner => 'owner-only ($person; --agent is forbidden)',
+  ActorRole.directPerson =>
+    'direct person only ($person; --agent is forbidden)',
+  ActorRole.assignee =>
+    'assignee ($person acting directly, or with optional [--agent AGENT])',
+  ActorRole.author || ActorRole.reviewer || ActorRole.authorOrOwner =>
+    '${actorRoleLabel(role)} ($person; optional [--agent AGENT])',
+};
+
 String renderParentGuidancePlain(
   Map<String, Object?> parent, {
+  ActorRole? actorRole,
   String indent = '',
 }) {
   final buffer = StringBuffer();
-  final role = parent['role'] as String;
+  final roleLabel = parent['role'] as String;
+  final resolvedRole = actorRole ?? _actorRoleFromLabel(roleLabel);
   final person = parent['person'] as String;
   final command = parent['command'] as String;
   final prereq = parent['prerequisite'] as String?;
-  final roleNote = switch (role) {
-    'owner' => 'owner-only ($person; --agent is forbidden)',
-    'person' => 'direct person only ($person; --agent is forbidden)',
-    'assignee' =>
-      'assignee ($person acting directly, or with optional [--agent AGENT])',
-    _ => '$role ($person; optional [--agent AGENT])',
-  };
+  final roleNote = resolvedRole != null
+      ? _formatActorRoleSummary(resolvedRole, person)
+      : '$roleLabel ($person)';
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
