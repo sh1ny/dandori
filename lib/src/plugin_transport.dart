@@ -36,13 +36,32 @@ final RegExp _windowsAbsolutePathPattern = RegExp(
 );
 final RegExp _localHandlerNamePattern = RegExp(r'^[A-Za-z][A-Za-z0-9_-]*$');
 
+/// Returns true when [path] targets a Windows command-shell batch script
+/// (`.bat` or `.cmd`, case-insensitive, ignoring trailing dots/spaces), which
+/// Windows executes through `cmd.exe` even when `runInShell: false`.
+bool isWindowsBatchScriptPath(String path) {
+  var end = path.length;
+  while (end > 0) {
+    final code = path.codeUnitAt(end - 1);
+    if (code == 0x20 || code == 0x2E) {
+      end--;
+    } else {
+      break;
+    }
+  }
+  final normalized = path.substring(0, end).toLowerCase();
+  return normalized.endsWith('.bat') || normalized.endsWith('.cmd');
+}
+
 /// Returns true when [path] is a valid, nonblank absolute executable path for
-/// the current OS (no relative paths, no control characters).
+/// the current OS (no relative paths, no control characters, and no `.bat` or
+/// `.cmd` batch scripts that implicitly run through `cmd.exe` on Windows).
 bool isValidAbsolutePluginPath(String path) {
   if (path.isEmpty || path.trim().isEmpty) return false;
   for (final unit in path.codeUnits) {
     if (unit < 0x20 || unit == 0x7F) return false;
   }
+  if (isWindowsBatchScriptPath(path)) return false;
   if (Platform.isWindows) {
     return _windowsAbsolutePathPattern.hasMatch(path);
   }
@@ -58,7 +77,10 @@ Map<String, String> buildPluginEnvironment() => {
 
 /// Returns an explicit working directory that resolves outside [projectRoot]
 /// (if provided) and outside any project checkout.
-String defaultPluginWorkingDirectory({String? projectRoot}) {
+String defaultPluginWorkingDirectory({
+  String? projectRoot,
+  Directory? tempDir,
+}) {
   String resolveDir(Directory dir) {
     try {
       return dir.resolveSymbolicLinksSync();
@@ -67,7 +89,7 @@ String defaultPluginWorkingDirectory({String? projectRoot}) {
     }
   }
 
-  final candidate = resolveDir(Directory.systemTemp);
+  final candidate = resolveDir(tempDir ?? Directory.systemTemp);
   if (projectRoot == null) return candidate;
 
   final resolvedRoot = resolveDir(Directory(projectRoot));
@@ -92,6 +114,39 @@ bool _isSameOrWithinPath(String path, String root) {
   return normPath.startsWith(prefix);
 }
 
+/// Resolves symlinks on [rawPath] (or its nearest existing ancestor) and
+/// returns true when it resolves to [rootPath] or inside [rootPath].
+bool isPathWithinDirectory(String rawPath, String rootPath) {
+  String resolveBest(String p) {
+    final abs = File(p).absolute.path;
+    try {
+      return File(abs).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      try {
+        return Directory(abs).resolveSymbolicLinksSync();
+      } on FileSystemException {
+        final parent = File(abs).parent;
+        try {
+          final resolvedParent = parent.resolveSymbolicLinksSync();
+          final base = abs.substring(parent.path.length);
+          if (base.isEmpty) return resolvedParent;
+          final sep = Platform.pathSeparator;
+          final cleanBase = (base.startsWith('/') || base.startsWith(r'\'))
+              ? base.substring(1)
+              : base;
+          return resolvedParent.endsWith(sep)
+              ? '$resolvedParent$cleanBase'
+              : '$resolvedParent$sep$cleanBase';
+        } on FileSystemException {
+          return abs;
+        }
+      }
+    }
+  }
+
+  return _isSameOrWithinPath(resolveBest(rawPath), resolveBest(rootPath));
+}
+
 /// Sanitizes control characters (including ANSI escapes) from untrusted plugin
 /// error strings before surfacing them in diagnostics.
 String sanitizePluginMessage(String input) {
@@ -109,7 +164,9 @@ String sanitizePluginMessage(String input) {
 /// Native OS [PluginHost] backed by `Process.start` with `runInShell: false`
 /// and `includeParentEnvironment: false`.
 class NativePluginHost implements PluginHost {
-  const NativePluginHost();
+  const NativePluginHost({this.projectRoot});
+
+  final String? projectRoot;
 
   @override
   Future<PluginProcess> start(
@@ -117,10 +174,13 @@ class NativePluginHost implements PluginHost {
     required String workingDirectory,
     required Map<String, String> environment,
   }) async {
+    final effectiveCwd = projectRoot == null
+        ? workingDirectory
+        : defaultPluginWorkingDirectory(projectRoot: projectRoot);
     final process = await Process.start(
       executable,
       const [],
-      workingDirectory: workingDirectory,
+      workingDirectory: effectiveCwd,
       environment: environment,
       includeParentEnvironment: false,
       runInShell: false,
@@ -178,6 +238,7 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
   required Map<String, String> grants,
   required PluginHost host,
   Duration timeout = defaultPluginTimeout,
+  String? projectRoot,
 }) async {
   if (requiredProviders.isEmpty) return const [];
 
@@ -191,6 +252,11 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
     if (executable == null) {
       throw FormatException(
         'Missing required plugin grant for provider "$providerId". Pass --plugin $providerId=<ABSOLUTE_PATH>.',
+      );
+    }
+    if (isWindowsBatchScriptPath(executable)) {
+      throw FormatException(
+        'Plugin grant for "$providerId" cannot be a shell batch script (.bat/.cmd): "$executable".',
       );
     }
     if (!isValidAbsolutePluginPath(executable)) {
@@ -213,6 +279,7 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
         method: 'describe',
         request: const {'method': 'describe'},
         timeout: timeout,
+        projectRoot: projectRoot,
       );
     } on PluginCallException catch (error) {
       throw FormatException(
@@ -227,6 +294,7 @@ Future<List<HandlerSpec>> resolveAndDescribePlugins({
         described: described,
         host: host,
         timeout: timeout,
+        projectRoot: projectRoot,
       ),
     );
   }
@@ -240,6 +308,7 @@ List<HandlerSpec> _parseProviderDescription({
   required Fields described,
   required PluginHost host,
   required Duration timeout,
+  String? projectRoot,
 }) {
   const allowedKeys = {'id', 'checks', 'actions'};
   for (final key in described.keys) {
@@ -319,6 +388,7 @@ List<HandlerSpec> _parseProviderDescription({
               'context': context,
             },
             timeout: timeout,
+            projectRoot: projectRoot,
           ),
         ),
       );
@@ -398,6 +468,7 @@ List<HandlerSpec> _parseProviderDescription({
               'context': context,
             },
             timeout: timeout,
+            projectRoot: projectRoot,
           ),
         ),
       );
@@ -417,6 +488,7 @@ Future<Fields> callPlugin({
   required String method,
   required Fields request,
   Duration timeout = defaultPluginTimeout,
+  String? projectRoot,
 }) async {
   // Enforce request size limit BEFORE launching any executable.
   final Uint8List requestBytes;
@@ -517,7 +589,9 @@ Future<Fields> callPlugin({
     try {
       process = await host.start(
         executable,
-        workingDirectory: defaultPluginWorkingDirectory(),
+        workingDirectory: defaultPluginWorkingDirectory(
+          projectRoot: projectRoot,
+        ),
         environment: buildPluginEnvironment(),
       );
     } catch (error) {

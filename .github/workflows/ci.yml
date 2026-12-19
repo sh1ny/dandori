@@ -42,5 +42,7 @@ jobs:
         run: mise run analyze
       - name: Format check
         run: mise run format -- --output=none --set-exit-if-changed
+      - name: Build native CLI and fixture plugins
+        run: mise run build-native
       - name: Run full test suite
         run: mise run test-all

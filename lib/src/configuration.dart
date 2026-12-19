@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:crypto/crypto.dart';
 
@@ -66,6 +67,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
   Map<String, String> plugins = const {},
   PluginHost? host,
   Future<List<WorkflowSource>> Function()? rereadSources,
+  String? projectRoot,
 }) async {
   yaml_subset.YamlMapNode baseNode;
   final patchNodes = <yaml_subset.YamlMapNode>[];
@@ -121,7 +123,8 @@ Future<ConfiguredWorkflow> loadWorkflow({
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
-        host: host ?? const NativePluginHost(),
+        host: host ?? NativePluginHost(projectRoot: projectRoot),
+        projectRoot: projectRoot,
       ),
     );
   } on FormatException catch (error) {
@@ -139,6 +142,23 @@ Future<ConfiguredWorkflow> loadWorkflow({
       (name: s.name, digest: sha256.convert(s.bytes).toString()),
   ]);
 
+  final warnings = <Fields>[];
+  if (projectRoot != null) {
+    for (final providerId in compiled.workflow.providers) {
+      final execPath = plugins[providerId];
+      if (execPath != null && isPathWithinDirectory(execPath, projectRoot)) {
+        final absolutePath = File(execPath).absolute.path;
+        warnings.add({
+          'rule': 'plugin.project_grant',
+          'provider': providerId,
+          'path': absolutePath,
+          'reason':
+              'Plugin "$providerId" executable "$absolutePath" is located inside project root "$projectRoot".',
+        });
+      }
+    }
+  }
+
   final codec = MarkdownCodec(
     workflow: compiled.workflow,
     validateRecord: assertRecordIntegrity,
@@ -148,5 +168,6 @@ Future<ConfiguredWorkflow> loadWorkflow({
     registry: compiled.registry,
     initialSourceDigests: initialDigests,
     rereadSources: rereadSources,
+    warnings: List<Fields>.unmodifiable(warnings),
   );
 }

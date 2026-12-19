@@ -2,7 +2,7 @@
 format: 1
 id: "t-3ad3c1e111b5fb2ca687fbd877c5bc7f"
 kind: "task"
-status: "open"
+status: "active"
 summary: "CI verifies source and bundle byte equality. Standalone and package create the same layouts outside the checkout. Project chapter roots use plan.md and --plan."
 parent: "s-9f7290a6ae1884e601765db4f4807559"
 depends: ["t-267775b4d2530b1d882b4558b051acbb"]
@@ -11,7 +11,8 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T09:23:16Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T09:40:26Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-19T09:46:02Z","section":"Acceptance"}
-seal: {"metadata":"5ff6108f90742d419350a7190d9a1b0770f77f4e7857d7003fefbb420abf6128","structure":"1e35180101159fb8037d5a809be2b7769c0dbb3f762516d23f3528361263d102","Work":"e6c8473dc84d43da1dce4044cda247303ba024bb412f5bd742a5a5fd3212134d","Acceptance":"510f5eb179e73a86686e64db42b24482ca2e04748cf3645578a121b0edb8d9fa","Notes":"97f69e73192a559537d0ef4eac1fb930b7ebec0b2ec9e6c41556ba7a2a0a709c"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-19T10:47:00Z"}
+seal: {"metadata":"36f2dbf2066b163b87b2d86dfc10891b8868bda6a827344f9992ab2f246ec7a0","structure":"1e35180101159fb8037d5a809be2b7769c0dbb3f762516d23f3528361263d102","Work":"e6c8473dc84d43da1dce4044cda247303ba024bb412f5bd742a5a5fd3212134d","Acceptance":"510f5eb179e73a86686e64db42b24482ca2e04748cf3645578a121b0edb8d9fa","Notes":"97f69e73192a559537d0ef4eac1fb930b7ebec0b2ec9e6c41556ba7a2a0a709c"}
 ---
 # Bundle the default and resolve CLI project layers
 

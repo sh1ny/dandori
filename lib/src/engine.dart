@@ -93,10 +93,14 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
     ..writeln('Usage: dandori [--root <DIR>] <command> [options]')
     ..writeln()
     ..writeln('Global options:')
-    ..writeln('  --root <DIR>   Store directory')
-    ..writeln('  --json         Emit JSON output')
-    ..writeln('  --dry-run      Validate without writing')
-    ..writeln('  --help         Show this help')
+    ..writeln('  --root <DIR>        Store directory')
+    ..writeln('  --patch <FILE>      Apply a workflow patch file (repeatable)')
+    ..writeln(
+      '  --plugin <ID=PATH>  Grant an external plugin executable (repeatable)',
+    )
+    ..writeln('  --json              Emit JSON output')
+    ..writeln('  --dry-run           Validate without writing')
+    ..writeln('  --help              Show this help')
     ..writeln()
     ..writeln('Kinds:');
 
@@ -470,7 +474,7 @@ class DandoriEngine {
       for (final entry in graph.kindCounts.entries)
         '${entry.key}: ${entry.value}',
     ].join(', ');
-    return (code: 0, out: 'OK ($summary)\n', err: '');
+    return (code: 0, out: 'OK ($summary)\n', err: _plainWarnings());
   }
 
   Future<Result> _runList(_ParsedArgs args, Store store) async {
@@ -604,11 +608,12 @@ class DandoriEngine {
                 'ok': false,
                 'data': {'items': items},
                 'errors': [for (final d in graph.diagnostics) d.toJson()],
+                if (warnings.isNotEmpty) 'warnings': warnings,
               })}\n',
           err: '',
         );
       }
-      final errBuf = StringBuffer();
+      final errBuf = StringBuffer(_plainWarnings());
       for (final d in graph.diagnostics) {
         errBuf.writeln(d.toPlainLine());
       }
@@ -618,7 +623,7 @@ class DandoriEngine {
     if (args.json) {
       return _okJson({'items': items});
     }
-    return (code: 0, out: renderListPlain(items), err: '');
+    return (code: 0, out: renderListPlain(items), err: _plainWarnings());
   }
 
   Future<Result> _runShow(_ParsedArgs args, Store store) async {
