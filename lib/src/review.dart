@@ -22,6 +22,12 @@ class ProposalPolicyReplayState {
   String? maxLevel;
   List<String> levelSources = const [];
   Fields? pinnedPolicy;
+  bool ownerAccepted = false;
+}
+
+Diagnostic? replayProposalAcceptancePolicy(ReplayCheckContext ctx) {
+  _proposalPolicyStateFor(ctx.state).ownerAccepted = true;
+  return null;
 }
 
 ProposalPolicyReplayState _proposalPolicyStateFor(Map<String, Object?> state) =>
@@ -1750,7 +1756,7 @@ String? _siblingReviewAction(
   VerdictRole targetRole,
 ) {
   final fromStatuses = current.from;
-  for (final t in kindSpec.transitions.values) {
+  for (final t in kindSpec.effectiveTransitions) {
     if (t.verdictRole != targetRole) continue;
     if (fromStatuses.isEmpty || t.from.any(fromStatuses.contains)) {
       return t.action;

@@ -12,6 +12,7 @@ import 'configuration.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
+import 'release.dart';
 import 'review.dart';
 import 'store.dart' show storeDirName, storeLockFileName, storePlansDirName;
 import 'test_lock.dart';
@@ -127,6 +128,7 @@ class CodeReviewReplayState {
   int currentRound = 0;
   int batchRound = 0;
   bool hasSubmitted = false;
+  bool codeAccepted = false;
 }
 
 CodeReviewReplayState _stateFor(Map<String, Object?> state) =>
@@ -149,6 +151,7 @@ class TreeComparisonResult {
     required this.base,
     required this.candidate,
     required this.changedLines,
+    required this.rawChangedLines,
     required this.diffLines,
     required this.changedPaths,
     required this.opaqueChanges,
@@ -163,6 +166,7 @@ class TreeComparisonResult {
   final String base;
   final String candidate;
   final int changedLines;
+  final int rawChangedLines;
   final List<DiffLineEntry> diffLines;
   final List<String> changedPaths;
   final List<({String path, String kind})> opaqueChanges;
@@ -313,6 +317,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
   required String candidate,
   List<RaiseRuleSpec>? raiseRules,
   Map<String, int>? levelRanks,
+  Set<String> sizeExcludedPaths = const {},
   bool verifyHead = true,
 }) async {
   Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
@@ -370,7 +375,8 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
     final opaqueChanges = <({String path, String kind})>[];
     final eofChanges = <({String path, String kind})>[];
     final manifestEntries = <Map<String, Object?>>[];
-    var totalChangedLines = 0;
+    var rawChangedLines = 0;
+    var countedChangedLines = 0;
 
     for (final path in allPaths) {
       final oldEntry = baseTree[path];
@@ -436,7 +442,10 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
         ));
       }
       final fileEdits = rawEdits;
-      totalChangedLines += fileEdits.length;
+      rawChangedLines += fileEdits.length;
+      if (!sizeExcludedPaths.contains(path)) {
+        countedChangedLines += fileEdits.length;
+      }
       final added = <String>[];
       for (final edit in fileEdits) {
         diffLines.add((
@@ -493,13 +502,13 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
       final ruleRank = rankOfLevel(rule.level);
       switch (rule.kind) {
         case 'changedLines':
-          if (totalChangedLines >= rule.threshold!) {
+          if (countedChangedLines >= rule.threshold!) {
             if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
             signals.add({
               'rule': rule.id,
               'kind': rule.kind,
               'level': rule.level,
-              'lines': totalChangedLines,
+              'lines': countedChangedLines,
             });
             if (rule.trigger != null) triggeredIds.add(rule.trigger!);
           }
@@ -585,7 +594,8 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
       result: TreeComparisonResult(
         base: base,
         candidate: candidate,
-        changedLines: totalChangedLines,
+        changedLines: countedChangedLines,
+        rawChangedLines: rawChangedLines,
         diffLines: List<DiffLineEntry>.unmodifiable(diffLines),
         changedPaths: List<String>.unmodifiable(changedPaths),
         opaqueChanges: List<({String path, String kind})>.unmodifiable(
@@ -692,11 +702,14 @@ StepSpec? _reviewStepForTransition(
     for (final e in transition.edges)
       if (e.toStatus != null) e.toStatus!,
   };
+  StepSpec? fallback;
   for (final st in destStatuses) {
     final step = kindSpec.stepsByStatus[st];
-    if (step != null) return step;
+    if (step == null) continue;
+    if (step.roundLimit != null) return step;
+    fallback ??= step;
   }
-  return null;
+  return fallback;
 }
 
 /// Async prepare handler for `submit-code` (runs strictly outside the store lock).
@@ -969,6 +982,46 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     }
   }
 
+  // Verify locked test manifest before diffing so only verified locked paths
+  // can be excluded from size raise rules when declared by the format.
+  Fields? testLockProof;
+  final sizeExcludedPaths = <String>{};
+  if (kindSpec.testLock != null) {
+    final lockState = testLockStateOf(ctx.graph, ctx.id);
+    if (lockState?.manifest == null ||
+        lockState?.manifestPosition == null ||
+        lockState?.manifestDigest == null) {
+      return fail(
+        'test_lock.required',
+        '"${kindSpec.name}" "${ctx.id}" must lock tests before submitting code.',
+        'Lock the test manifest before running "${ctx.transition.action}".',
+      );
+    }
+    final verified = await verifyLockedTree(
+      id: ctx.id,
+      comparison: comparison,
+      commit: candidate,
+      lockState: lockState!,
+      requirePendingRemoved: false,
+    );
+    if (verified.diagnostics.isNotEmpty) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: verified.diagnostics,
+      );
+    }
+    testLockProof = verified.proof;
+    if (kindSpec.testLock!.excludeLockedFromSize) {
+      final lockedFiles = (lockState.manifest!['files'] as List).cast<Fields>();
+      for (final f in lockedFiles) {
+        final p = f['path'];
+        if (p is String) sizeExcludedPaths.add(p);
+      }
+    }
+  }
+
   // Run read-only Git comparison outside the store lock using pinned raiseRules
   // and level ranks on resubmission so later workflow patches cannot change
   // in-flight thresholds.
@@ -988,6 +1041,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     candidate: candidate,
     raiseRules: activeRaiseRules,
     levelRanks: activeLevelRanks,
+    sizeExcludedPaths: sizeExcludedPaths,
   );
   if (cmp.error != null) {
     return (
@@ -1231,36 +1285,6 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       ? 1
       : (prev.batchRound == 0 ? 1 : prev.batchRound);
 
-  Fields? testLockProof;
-  if (kindSpec.testLock != null) {
-    final lockState = testLockStateOf(ctx.graph, ctx.id);
-    if (lockState?.manifest == null ||
-        lockState?.manifestPosition == null ||
-        lockState?.manifestDigest == null) {
-      return fail(
-        'test_lock.required',
-        '"${kindSpec.name}" "${ctx.id}" must lock tests before submitting code.',
-        'Lock the test manifest before running "${ctx.transition.action}".',
-      );
-    }
-    final verified = await verifyLockedTree(
-      id: ctx.id,
-      comparison: comparison,
-      commit: candidate,
-      lockState: lockState!,
-      requirePendingRemoved: false,
-    );
-    if (verified.diagnostics.isNotEmpty) {
-      return (
-        eventFields: const <String, Object?>{},
-        sectionEdits: const <String, String>{},
-        extraResultData: const <String, Object?>{},
-        diagnostics: verified.diagnostics,
-      );
-    }
-    testLockProof = verified.proof;
-  }
-
   final report = <String, Object?>{
     'base': base,
     'candidate': candidate,
@@ -1269,6 +1293,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
     'roundBase': roundBase,
     'roundTreeDigest': roundTreeDigest,
     'changedLines': diffResult.changedLines,
+    'rawChangedLines': diffResult.rawChangedLines,
     'rank': effectiveRank,
     'round': nextRound,
     'batchRound': nextBatchRound,
@@ -1468,6 +1493,41 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
   st.pinnedReviewers
     ..clear()
     ..addAll(reviewers.whereType<Fields>());
+
+  // Offline check: if this transition declares a needsCodeAcceptance gate edge
+  // and the submission reaches the pinned acceptance minimum without prior
+  // owner acceptance, the event must route to that gate edge's destination.
+  final rawProposalState = ctx.state[proposalPolicyStateKey];
+  if (rawProposalState is ProposalPolicyReplayState &&
+      rawProposalState.pinnedPolicy != null &&
+      !rawProposalState.ownerAccepted &&
+      !st.codeAccepted) {
+    final minRank = rawProposalState.pinnedPolicy!['acceptanceMinimumRank'];
+    if (minRank is int && rank >= minRank) {
+      String? expectedHoldStatus;
+      for (final edge in ctx.transition.edges) {
+        final usesGate = edge.gates.any((gid) {
+          final gate = ctx.workflow.gates[gid];
+          return gate != null &&
+              gate.checks.any((c) => c.name == 'needsCodeAcceptance');
+        });
+        if (usesGate && edge.toStatus != null) {
+          expectedHoldStatus = edge.toStatus;
+          break;
+        }
+      }
+      if (expectedHoldStatus != null && ctx.event['to'] != expectedHoldStatus) {
+        return Diagnostic(
+          location: ctx.id,
+          field: '${ctx.fieldLabel}.to',
+          rule: 'code_review.acceptance_required',
+          reason:
+              'submit-code at rank $rank reached acceptance minimum $minRank without prior owner acceptance and must route to "$expectedHoldStatus".',
+          repair: 'Hold the raised submission for owner acceptance.',
+        );
+      }
+    }
+  }
 
   return null;
 }
@@ -3268,5 +3328,321 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
     );
     if (testedProofErr != null) return testedProofErr;
   }
+  return null;
+}
+
+Object? _canonicalizeForDigest(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((k) => k.toString()).toList()..sort();
+    return <String, Object?>{
+      for (final k in keys) k: _canonicalizeForDigest(value[k]),
+    };
+  }
+  if (value is List) {
+    return [for (final item in value) _canonicalizeForDigest(item)];
+  }
+  return value;
+}
+
+String _canonicalJsonDigest(Object? value) => sha256
+    .convert(utf8.encode(jsonEncode(_canonicalizeForDigest(value))))
+    .toString();
+
+String? _levelIdForRank(Workflow workflow, int rank, Fields? pinnedPolicy) {
+  final levels = pinnedPolicy?['levels'];
+  if (levels is Map<String, Object?>) {
+    for (final e in levels.entries) {
+      if (e.value == rank) return e.key;
+    }
+  }
+  for (final l in workflow.levels) {
+    if (l.rank == rank) return l.id;
+  }
+  return null;
+}
+
+/// Gate check `needsCodeAcceptance`: holds when a submitted change reaches or
+/// exceeds its pinned acceptanceMinimum rank without prior owner acceptance.
+Diagnostic? checkNeedsCodeAcceptance(SnapshotCheckContext ctx) {
+  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
+  final pinnedPolicy = policyState?.pinnedPolicy;
+  if (policyState == null || pinnedPolicy == null) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'code_review.no_proposal_policy',
+      reason: 'Item "${ctx.id}" has no pinned proposal policy.',
+      repair: 'Proceed directly to code review.',
+    );
+  }
+  final minRank = pinnedPolicy['acceptanceMinimumRank'];
+  if (minRank is! int) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'code_review.no_acceptance_minimum',
+      reason: 'Item "${ctx.id}" has no acceptanceMinimumRank.',
+      repair: 'Proceed directly to code review.',
+    );
+  }
+  final replay = ctx.graph.replays[ctx.id];
+  final codeState = codeReviewStateOf(ctx.graph, ctx.id);
+  final alreadyAccepted =
+      (replay?.hasProposalAcceptance ?? false) ||
+      policyState.ownerAccepted ||
+      (codeState?.codeAccepted ?? false);
+  if (alreadyAccepted) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'code_review.already_accepted',
+      reason: 'Item "${ctx.id}" has already been accepted by the owner.',
+      repair: 'Proceed directly to code review.',
+    );
+  }
+  int effectiveRank = codeState?.pinnedRank ?? policyState.maxRank;
+  final rawReport = ctx.inputEvidence['report'];
+  if (rawReport is Map<String, Object?> && rawReport['rank'] is int) {
+    effectiveRank = rawReport['rank'] as int;
+  }
+  if (effectiveRank >= minRank) {
+    return null;
+  }
+  return Diagnostic(
+    location: ctx.id,
+    rule: 'code_review.below_acceptance_minimum',
+    reason:
+        'Submission rank $effectiveRank is below pinned acceptance minimum $minRank.',
+    repair: 'Proceed directly to code review.',
+  );
+}
+
+/// Async approval prepare handler for late owner acceptance of a raised code
+/// submission (`codeReviewAcceptance`).
+Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
+  TransitionAsyncPrepareContext ctx,
+) async {
+  ApprovalPrepareResult fail(String rule, String reason, String repair) => (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    approvalSubject: null,
+    promptSection: null,
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: 'report',
+        rule: rule,
+        reason: reason,
+        repair: repair,
+      ),
+    ],
+  );
+
+  final comparison = ctx.comparison;
+  if (comparison == null) {
+    return fail(
+      'code_review.no_comparison',
+      'No Git comparison source is configured for "${ctx.transition.action}".',
+      'Provide a ComparisonSource when loading the workflow.',
+    );
+  }
+
+  final state = codeReviewStateOf(ctx.graph, ctx.id);
+  final submission = state?.latestSubmission;
+  final submitPos = state?.latestSubmitPosition;
+  if (state == null || submission == null || submitPos == null) {
+    return fail(
+      'code_review.no_submission',
+      'Item "${ctx.id}" has no pending code submission to accept.',
+      'Submit code before recording code acceptance.',
+    );
+  }
+
+  final candidate = submission['candidate'];
+  final candidateTreeDigest = submission['candidateTreeDigest'];
+  final rank = submission['rank'];
+  if (candidate is! String || candidateTreeDigest is! String || rank is! int) {
+    return fail(
+      'code_review.invalid_submission',
+      'Pending submission for "${ctx.id}" is missing candidate or rank.',
+      'Withdraw and resubmit code.',
+    );
+  }
+
+  try {
+    final currentHead = await comparison.head();
+    if (currentHead != candidate) {
+      return fail(
+        'code_review.head_mismatch',
+        'Repository HEAD "$currentHead" does not match candidate "$candidate".',
+        'Check out "$candidate" or withdraw and resubmit before accepting.',
+      );
+    }
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.git_error',
+      error.message,
+      'Ensure repository HEAD is readable and retry.',
+    );
+  }
+
+  final stored = ctx.graph.byId[ctx.id]!;
+  final replay = ctx.graph.replays[ctx.id]!;
+  final proposalState = proposalPolicyStateOf(ctx.graph, ctx.id);
+  final pinnedPolicy = proposalState?.pinnedPolicy;
+  final level = _levelIdForRank(ctx.graph.workflow, rank, state.pinnedPolicy);
+  final submissionDigest = _canonicalJsonDigest(submission);
+  final generatedChildren = releasedChildIdsOf(stored.item);
+  final rawLocks = stored.item.fields['locks'];
+  final locks = rawLocks is Map<String, Object?> ? rawLocks : null;
+
+  final report = <String, Object?>{
+    'submit': submitPos,
+    'candidate': candidate,
+    'candidateTreeDigest': candidateTreeDigest,
+    'submissionDigest': submissionDigest,
+    'rank': rank,
+    if (level != null) 'level': level,
+    if (replay.latestPassPosition != null)
+      'proposalPass': replay.latestPassPosition,
+    if (locks != null) 'locks': locks,
+    if (generatedChildren != null) 'generatedChildren': generatedChildren,
+    if (pinnedPolicy != null) 'policy': pinnedPolicy,
+  };
+
+  final purpose = ctx.transition.approvalPurpose ?? 'code-acceptance';
+  final subject = <String, Object?>{
+    'workflow': ctx.graph.workflow.id ?? 'default',
+    'transition': ctx.transition.id ?? ctx.transition.action,
+    'purpose': purpose,
+    'id': ctx.id,
+    'owner': ctx.graph.effectiveOwnerOf(ctx.id),
+    'revision': stored.revision,
+    ...report,
+  };
+
+  final prompt = StringBuffer()
+    ..writeln('Purpose: $purpose')
+    ..writeln('Candidate: $candidate')
+    ..writeln('Submission: #$submitPos ($submissionDigest)')
+    ..writeln('Risk rank: $rank${level != null ? ' ($level)' : ''}');
+  if (pinnedPolicy != null) {
+    prompt.writeln(
+      'Pinned acceptance minimum: ${pinnedPolicy['acceptanceMinimum']} (rank ${pinnedPolicy['acceptanceMinimumRank']})',
+    );
+    final sources = (pinnedPolicy['sources'] as List?)
+        ?.whereType<Fields>()
+        .toList();
+    if (sources != null && sources.isNotEmpty) {
+      prompt.writeln('Policy sources:');
+      for (final s in sources) {
+        prompt.writeln('  - ${s['name']} (${s['sha256']})');
+      }
+    }
+  }
+  if (generatedChildren != null && generatedChildren.isNotEmpty) {
+    prompt.writeln('Generated tasks: ${generatedChildren.join(', ')}');
+  }
+
+  String? structuredFieldName;
+  for (final f in ctx.transition.requiredFields) {
+    if (ctx.graph.workflow.evidenceFields[f]?.kind ==
+        EvidenceKind.structuredJson) {
+      structuredFieldName = f;
+      break;
+    }
+  }
+  if (structuredFieldName == null) {
+    return fail(
+      'code_review.missing_field',
+      'Transition "${ctx.transition.action}" declares no structuredJson field for code acceptance.',
+      'Declare a structuredJson evidence field on "${ctx.transition.action}".',
+    );
+  }
+
+  return (
+    eventFields: <String, Object?>{structuredFieldName: report},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{'codeAcceptance': report},
+    approvalSubject: subject,
+    promptSection: prompt.toString(),
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Offline replay invariant for late owner code acceptance (`codeReviewAcceptance`).
+Diagnostic? replayCodeReviewAcceptance(ReplayCheckContext ctx) {
+  String? structuredFieldName;
+  for (final f in ctx.transition.requiredFields) {
+    if (ctx.workflow.evidenceFields[f]?.kind == EvidenceKind.structuredJson) {
+      structuredFieldName = f;
+      break;
+    }
+  }
+  final report = structuredFieldName == null
+      ? null
+      : ctx.event[structuredFieldName];
+  if (report is! Map<String, Object?>) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.${structuredFieldName ?? 'acceptance'}',
+      rule: 'code_review.missing_report',
+      reason: 'code acceptance event is missing its bound report.',
+      repair: 'Restore the protected code acceptance report.',
+    );
+  }
+  final st = _stateFor(ctx.state);
+  final submission = st.latestSubmission;
+  final submitPos = st.latestSubmitPosition;
+  if (submission == null || submitPos == null) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.no_submission',
+      reason: 'code acceptance has no preceding code submission.',
+      repair: 'Restore the preceding submit-code event.',
+    );
+  }
+  final expectedDigest = _canonicalJsonDigest(submission);
+  if (report['submit'] != submitPos ||
+      report['candidate'] != submission['candidate'] ||
+      report['candidateTreeDigest'] != submission['candidateTreeDigest'] ||
+      report['submissionDigest'] != expectedDigest ||
+      report['rank'] != submission['rank']) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report',
+      rule: 'code_review.acceptance_mismatch',
+      reason: 'code acceptance report does not match the pending submission.',
+      repair: 'Restore a code acceptance bound to the pending submission.',
+    );
+  }
+  if (ctx.latestPassPosition != null &&
+      report['proposalPass'] != ctx.latestPassPosition) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report.proposalPass',
+      rule: 'code_review.acceptance_mismatch',
+      reason: 'code acceptance proposalPass does not match latest pass.',
+      repair: 'Restore the bound proposal pass position.',
+    );
+  }
+  final expectedChildren = releasedChildIdsOf(ctx.item);
+  if (expectedChildren != null) {
+    final recorded = report['generatedChildren'];
+    if (recorded is! List ||
+        recorded.length != expectedChildren.length ||
+        !List.generate(
+          expectedChildren.length,
+          (i) => recorded[i] == expectedChildren[i],
+        ).every((v) => v)) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report.generatedChildren',
+        rule: 'code_review.acceptance_mismatch',
+        reason: 'code acceptance generatedChildren does not match released task IDs.',
+        repair: 'Restore the bound generated task IDs.',
+      );
+    }
+  }
+  st.codeAccepted = true;
   return null;
 }

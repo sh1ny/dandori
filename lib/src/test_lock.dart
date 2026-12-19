@@ -122,7 +122,7 @@ bool isTestLocked(GraphSnapshot graph, String id) =>
 
 /// Finds the transition on [kindSpec] that seals a test-lock manifest, if any.
 TransitionSpec? findTestLockTransition(KindSpec kindSpec) {
-  for (final transition in kindSpec.transitions.values) {
+  for (final transition in kindSpec.effectiveTransitions) {
     if (transition.checks.contains(testLockManifestCheckName)) {
       return transition;
     }

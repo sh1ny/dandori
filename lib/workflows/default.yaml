@@ -47,6 +47,7 @@ evidenceFields:
   - {id: section, kind: editSectionTarget}
   - {id: sections, kind: orderedSectionList}
   - {id: policy, kind: structuredJson}
+  - {id: acceptance, kind: structuredJson}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
 skills:
   - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
@@ -262,6 +263,7 @@ kinds:
           maxFiles: 128
           maxFileBytes: 2097152
           maxTotalBytes: 16777216
+          excludeLockedFromSize: true
         lockedSections: [scenario, risk, work, design, acceptance, open-questions]
         readSteps:
           - {id: change-v1-review-packet, step: reviewPacket, steps: [change-v1-review]}
@@ -378,6 +380,7 @@ kinds:
           maxFiles: 128
           maxFileBytes: 2097152
           maxTotalBytes: 16777216
+          excludeLockedFromSize: true
         readSteps:
           - {id: story-v3-code-review-packet, step: codeReviewPacket, steps: [story-v3-review]}
         editRules:
@@ -495,6 +498,7 @@ steps:
   - {id: change-v1-passed, formatRef: change-v1, status: passed}
   - {id: change-v1-open, formatRef: change-v1, status: open, skill: dandori-code-submit}
   - {id: change-v1-blocked, formatRef: change-v1, status: blocked, role: blocked}
+  - {id: change-v1-awaiting-code-acceptance, formatRef: change-v1, status: awaiting-code-acceptance}
   - {id: change-v1-code-review, formatRef: change-v1, status: code-review, skill: dandori-code-review, selection: default, roundLimit: 3, release: change-v1-handoff}
   - {id: change-v1-fixing, formatRef: change-v1, status: fixing, skill: dandori-code-submit}
   - {id: change-v1-reviewed, formatRef: change-v1, status: reviewed, skill: dandori-closure}
@@ -550,6 +554,9 @@ gates:
   - id: below-acceptance-minimum
     checks:
       - {id: below-min, name: belowAcceptanceMinimum}
+  - id: needs-code-acceptance
+    checks:
+      - {id: needs-accept, name: needsCodeAcceptance}
 transitions:
   - id: plan-v1-submit
     command: submit
@@ -899,8 +906,24 @@ transitions:
       - {id: parent-children-complete, name: parentChildrenComplete}
       - {id: code-review-submit, name: codeReviewSubmit}
     edges:
+      - {id: from-open-accept, from: change-v1-open, to: change-v1-awaiting-code-acceptance, gates: [needs-code-acceptance]}
       - {id: from-open, from: change-v1-open, to: change-v1-code-review}
+      - {id: from-fixing-accept, from: change-v1-fixing, to: change-v1-awaiting-code-acceptance, gates: [needs-code-acceptance]}
       - {id: from-fixing, from: change-v1-fixing, to: change-v1-code-review}
+  - id: change-v1-accept-code
+    command: accept
+    actor: owner
+    approvalPurpose: code-acceptance
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [acceptance, assurance]
+    approvals:
+      - {id: terminal, provider: terminal}
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: code-review-acceptance, name: codeReviewAcceptance}
+    edges:
+      - {id: to-code-review, from: change-v1-awaiting-code-acceptance, to: change-v1-code-review}
   - id: change-v1-withdraw-code
     command: withdraw-code
     actor: assignee
@@ -908,6 +931,7 @@ transitions:
     requiredFields: [reason]
     edges:
       - {id: to-fixing, from: change-v1-code-review, to: change-v1-fixing, loop: code-returns}
+      - {id: from-awaiting-code-acceptance, from: change-v1-awaiting-code-acceptance, to: change-v1-fixing, loop: code-returns}
   - id: change-v1-request-code
     command: request-code
     actor: reviewer
@@ -1001,6 +1025,7 @@ transitions:
       - {id: from-passed, from: change-v1-passed, to: change-v1-dropped}
       - {id: from-open, from: change-v1-open, to: change-v1-dropped}
       - {id: from-blocked, from: change-v1-blocked, to: change-v1-dropped}
+      - {id: from-awaiting-code-acceptance, from: change-v1-awaiting-code-acceptance, to: change-v1-dropped}
       - {id: from-code-review, from: change-v1-code-review, to: change-v1-dropped}
       - {id: from-fixing, from: change-v1-fixing, to: change-v1-dropped}
       - {id: from-reviewed, from: change-v1-reviewed, to: change-v1-dropped}

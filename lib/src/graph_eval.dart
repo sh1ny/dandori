@@ -106,7 +106,11 @@ Map<String, int> countCommittedLoopCrossings(
     if (action == workflow.editAction || action == workflow.importAction) {
       continue;
     }
-    final transition = kindSpec.transitions[action];
+    final transition =
+        (currentStatus != null
+            ? kindSpec.transitionFor(action, currentStatus)
+            : null) ??
+        kindSpec.transitions[action];
     if (transition != null && currentStatus != null) {
       final matched = matchEdgeForHistoryEvent(
         transition: transition,
@@ -174,6 +178,7 @@ Future<GateEvalResult> evaluateGate({
             actor: actor,
             terminal: terminal,
             edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
+            inputEvidence: inputEvidence,
           ),
         );
         final rawBool = diag == null;

@@ -658,7 +658,7 @@ GraphSnapshot analyzeGraph(
         workflow.resolveKindForItem(stored.item.fields) ??
         workflow.kinds[kindName]!;
     final ranChecks = <String>{};
-    for (final transition in kindSpec.transitions.values) {
+    for (final transition in kindSpec.effectiveTransitions) {
       final matchesTarget = transition.edges.isNotEmpty
           ? transition.edges.any((e) => e.toStatus == status)
           : transition.to == status;

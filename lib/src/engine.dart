@@ -230,7 +230,7 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
     final actionOrder = <String>[];
     final transitionsByAction = <String, List<TransitionSpec>>{};
     for (final spec in versions) {
-      for (final transition in spec.transitions.values) {
+      for (final transition in spec.effectiveTransitions) {
         if (!transitionsByAction.containsKey(transition.action)) {
           actionOrder.add(transition.action);
           transitionsByAction[transition.action] = <TransitionSpec>[];
@@ -820,7 +820,7 @@ class DandoriEngine {
     final kindSpec = graph.kindOf(id);
     final status = graph.statusOf(id);
     final matching = [
-      for (final t in kindSpec.transitions.values)
+      for (final t in kindSpec.effectiveTransitions)
         if (t.from.contains(status) && t.approvals.isNotEmpty) t,
     ];
     if (matching.length != 1) {
@@ -2629,7 +2629,7 @@ class DandoriEngine {
     // defines this action.
     final matchingTransitions = [
       for (final kind in workflow.allKindSpecs)
-        if (kind.transitions.containsKey(action)) kind.transitions[action]!,
+        ...kind.transitionsForAction(action),
     ];
     for (final entry in workflow.evidenceFields.entries) {
       final optionName = entry.value.cliOption;
@@ -2693,7 +2693,10 @@ class DandoriEngine {
       final id = resolved.id!;
       final stored = graph.byId[id]!;
       final kindSpec = graph.kindOf(id);
-      final transition = kindSpec.transitions[action];
+      final currentStatus = graph.statusOf(id);
+      final transition =
+          kindSpec.transitionFor(action, currentStatus) ??
+          kindSpec.transitions[action];
       if (transition == null) {
         return (
           done: _errorResult(
@@ -2879,7 +2882,6 @@ class DandoriEngine {
               (approvalBinding != null &&
                   approvalBinding.provider ==
                       workflow.terminalApprovalProvider));
-      final currentStatus = graph.statusOf(id);
       final replay = graph.replays[id]!;
       final hasAsyncHandlers = _transitionHasAsyncHandlers(
         kindSpec,
@@ -3260,7 +3262,9 @@ class DandoriEngine {
         currentStatus: currentStatus,
         actor: actor,
         terminal: terminal,
-        inputEvidence: inputEvidence,
+        inputEvidence: eventFields.isEmpty
+            ? inputEvidence
+            : <String, Object?>{...inputEvidence, ...eventFields},
         preview: args.dryRun,
       );
       if (selection.error != null) {
@@ -3558,6 +3562,48 @@ class DandoriEngine {
       }
     }
 
+    // Recheck bound Git candidate HEAD after interactive confirmation or
+    // external approval so a commit move during the wait cannot be accepted.
+    final activeComparison = comparison;
+    if (activeComparison != null &&
+        approvalSubject != null &&
+        approvalSubject['candidate'] is String) {
+      final boundCandidate = approvalSubject['candidate'] as String;
+      try {
+        final headAfterConfirm = await activeComparison.head();
+        if (headAfterConfirm != boundCandidate) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: [
+              Diagnostic(
+                location: id,
+                field: 'candidate',
+                rule: 'code_review.head_mismatch',
+                reason:
+                    'Repository HEAD "$headAfterConfirm" does not match candidate "$boundCandidate".',
+                repair: 'Keep HEAD at the submitted candidate or withdraw and resubmit.',
+              ),
+            ],
+          );
+        }
+      } on FormatException catch (error) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: [
+            Diagnostic(
+              location: id,
+              field: 'candidate',
+              rule: 'code_review.git_error',
+              reason: error.message,
+              repair: 'Ensure repository HEAD is readable and retry.',
+            ),
+          ],
+        );
+      }
+    }
+
     // Phase 3: reacquire lock, verify configuration & snapshot unchanged, and
     // commit one atomic replacement without retrying or rerunning handlers.
     return await store.locked((snapshot) async {
@@ -3632,7 +3678,9 @@ class DandoriEngine {
       var finalSectionEdits = sectionEdits;
       var finalExtraResultData = extraResultData;
       final freshKindSpec = graph.kindOf(id);
-      final freshTransition = freshKindSpec.transitions[action]!;
+      final freshTransition =
+          freshKindSpec.transitionFor(action, graph.statusOf(id)) ??
+          freshKindSpec.transitions[action]!;
       if (!staged.hasAsyncHandlers && !staged.hasAsyncPrepare) {
         final recheckError = await _checkTransitionSyncPreconditions(
           graph: graph,

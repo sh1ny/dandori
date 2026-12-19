@@ -460,7 +460,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     kindSpec,
   );
   final candidates = [
-    for (final t in kindSpec.transitions.values)
+    for (final t in kindSpec.effectiveTransitions)
       if (t.from.contains(status) &&
           t.suggest &&
           !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
@@ -1119,7 +1119,7 @@ TransitionSpec? _nextSuggestedTransitionFrom(
   String status,
   Map<String, int> loopCounts,
 ) {
-  for (final transition in kindSpec.transitions.values) {
+  for (final transition in kindSpec.effectiveTransitions) {
     if (transition.suggest &&
         transition.from.contains(status) &&
         !_isTransitionLoopExhausted(workflow, transition, status, loopCounts)) {
@@ -1132,7 +1132,7 @@ TransitionSpec? _nextSuggestedTransitionFrom(
 TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
   final done = kindSpec.doneStatus;
   if (done == null) return null;
-  for (final transition in kindSpec.transitions.values) {
+  for (final transition in kindSpec.effectiveTransitions) {
     if (transition.targetStatuses.contains(done)) return transition;
   }
   return null;

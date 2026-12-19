@@ -469,6 +469,7 @@ class TestLockSpec {
     required this.maxFiles,
     required this.maxFileBytes,
     required this.maxTotalBytes,
+    this.excludeLockedFromSize = false,
   });
 
   final String directory;
@@ -476,6 +477,7 @@ class TestLockSpec {
   final int maxFiles;
   final int maxFileBytes;
   final int maxTotalBytes;
+  final bool excludeLockedFromSize;
 }
 
 class KindSpec {
@@ -511,6 +513,7 @@ class KindSpec {
     this.importRequiredFields = const {},
     required this.editRules,
     required this.transitions,
+    this.allTransitions = const [],
     this.readStepStatuses = const {},
     this.versions = const {},
     this.createFormat,
@@ -555,6 +558,7 @@ class KindSpec {
   final Set<String> importRequiredFields;
   final List<EditRule> editRules;
   final Map<String, TransitionSpec> transitions;
+  final List<TransitionSpec> allTransitions;
   final Map<String, Set<String>> readStepStatuses;
   final Map<int, KindSpec> versions;
   final int? createFormat;
@@ -568,6 +572,21 @@ class KindSpec {
   final int? generatedChildFormat;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
+
+  Iterable<TransitionSpec> get effectiveTransitions =>
+      allTransitions.isNotEmpty ? allTransitions : transitions.values;
+
+  List<TransitionSpec> transitionsForAction(String action) => [
+    for (final t in effectiveTransitions)
+      if (t.action == action) t,
+  ];
+
+  TransitionSpec? transitionFor(String action, String fromStatus) {
+    for (final t in effectiveTransitions) {
+      if (t.action == action && t.from.contains(fromStatus)) return t;
+    }
+    return null;
+  }
 
   Set<String> get allStatuses => {...liveStatuses, ...closedStatuses};
 
@@ -851,7 +870,8 @@ class Workflow {
   /// Returns all distinct transition action names defined across all kinds and
   /// format versions.
   Set<String> get transitionActions => {
-    for (final spec in allKindSpecs) ...spec.transitions.keys,
+    for (final spec in allKindSpecs)
+      for (final t in spec.effectiveTransitions) t.action,
   };
 }
 

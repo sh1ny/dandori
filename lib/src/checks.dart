@@ -57,6 +57,7 @@ class SnapshotCheckContext {
     this.actor,
     this.terminal,
     this.edgeDestinationStepId,
+    this.inputEvidence = const {},
   });
 
   final GraphSnapshot graph;
@@ -65,6 +66,7 @@ class SnapshotCheckContext {
   final ActorPair? actor;
   final Terminal? terminal;
   final String? edgeDestinationStepId;
+  final Map<String, Object?> inputEvidence;
 }
 
 class TransitionPrepareContext {
@@ -392,7 +394,7 @@ class CheckRegistry {
     final allTransitions = <String>{};
     for (final kind in workflow.allKindSpecs) {
       final seenVerdictRoles = <(String, VerdictRole)>{};
-      for (final transition in kind.transitions.values) {
+      for (final transition in kind.effectiveTransitions) {
         if (reservedCommands.contains(transition.action)) {
           throw FormatException(
             'Workflow kind "${kind.name}" transition "${transition.action}" '
@@ -840,7 +842,14 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     ),
     'proposalAcceptancePolicy': RegisteredCheck(
       nonNegatable: true,
+      replay: replayProposalAcceptancePolicy,
       augmentPrompt: augmentAcceptWithProposalPolicy,
+    ),
+    'needsCodeAcceptance': RegisteredCheck(snapshot: checkNeedsCodeAcceptance),
+    'codeReviewAcceptance': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewAcceptance,
+      prepareApprovalAsync: prepareCodeReviewAcceptanceAsync,
     ),
     'codeReviewSubmit': RegisteredCheck(
       nonNegatable: true,

@@ -131,6 +131,7 @@ const Set<String> _testLockKeys = {
   'maxFiles',
   'maxFileBytes',
   'maxTotalBytes',
+  'excludeLockedFromSize',
 };
 
 const Set<String> _stepKeys = {
@@ -1965,12 +1966,18 @@ class _WorkflowCompiler {
               'Format "$fid" testLock maxTotalBytes must be >= maxFileBytes.',
             );
           }
+          final excludeLockedFromSize = _optBool(
+            tmap,
+            'excludeLockedFromSize',
+            false,
+          );
           testLock = TestLockSpec(
             directory: directory,
             marker: marker,
             maxFiles: maxFiles,
             maxFileBytes: maxFileBytes,
             maxTotalBytes: maxTotalBytes,
+            excludeLockedFromSize: excludeLockedFromSize,
           );
         }
 
@@ -3298,21 +3305,24 @@ class _WorkflowCompiler {
 
     // Build immutable KindSpecs per format and assemble Workflow.
     final transitionsByFormat = <String, Map<String, TransitionSpec>>{};
+    final allTransitionsByFormat = <String, List<TransitionSpec>>{};
     for (final pt in parsedTransitions) {
       final fmtMap = transitionsByFormat.putIfAbsent(pt.formatRef, () => {});
-      // If two transitions in the same format share a command (different source
-      // steps), merge their edges/metadata cleanly? Wait: in dandori each
-      // command per format has one transition or distinct sources. Let's check:
-      // if two transitions in the same format share a command name, reject or
-      // merge? If they have the same command name and different from-steps,
-      // reject unless same actor/fields or store per (format, command) cleanly.
-      if (fmtMap.containsKey(pt.command)) {
-        _fail(
-          pt.node,
-          'Format "${pt.formatRef}" declares duplicate transition command "${pt.command}".',
-        );
+      final fmtList = allTransitionsByFormat.putIfAbsent(
+        pt.formatRef,
+        () => <TransitionSpec>[],
+      );
+      for (final existing in fmtList) {
+        if (existing.action != pt.command) continue;
+        if (existing.from.any(pt.spec.from.contains)) {
+          _fail(
+            pt.node,
+            'Format "${pt.formatRef}" declares overlapping transitions for command "${pt.command}".',
+          );
+        }
       }
-      fmtMap[pt.command] = pt.spec;
+      fmtList.add(pt.spec);
+      fmtMap.putIfAbsent(pt.command, () => pt.spec);
     }
 
     final kindsMap = <String, KindSpec>{};
@@ -3447,6 +3457,9 @@ class _WorkflowCompiler {
           importRequiredFields: importReqFields,
           editRules: editRules,
           transitions: fTransitions,
+          allTransitions: List<TransitionSpec>.unmodifiable(
+            allTransitionsByFormat[pf.id] ?? const <TransitionSpec>[],
+          ),
           readStepStatuses: readStepStatuses,
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
@@ -3498,6 +3511,7 @@ class _WorkflowCompiler {
         importRequiredFields: primary.importRequiredFields,
         editRules: primary.editRules,
         transitions: primary.transitions,
+        allTransitions: primary.allTransitions,
         readStepStatuses: primary.readStepStatuses,
         versions: unmodifiableVersions,
         createFormat: pk.createFormat,
@@ -3691,7 +3705,7 @@ class _WorkflowCompiler {
     }
     // 4. Validate transition approval providers against registered approval handlers.
     for (final kind in workflow.allKindSpecs) {
-      for (final transition in kind.transitions.values) {
+      for (final transition in kind.effectiveTransitions) {
         for (final binding in transition.approvals) {
           if (binding.provider == workflow.terminalApprovalProvider) continue;
           final handler = registry.handler(binding.provider);
