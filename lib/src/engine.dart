@@ -29,6 +29,7 @@ const Set<String> _engineResultBaseKeys = {
   'revision',
   'preview',
   'note',
+  'parent',
 };
 
 /// Single-value CLI options accepted by [DandoriEngine].
@@ -150,7 +151,7 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
   if (importableKinds.isNotEmpty) {
     final importRoles = <String>{
       for (final kind in importableKinds)
-        if (kind.importActor != null) _actorRoleLabel(kind.importActor!),
+        if (kind.importActor != null) actorRoleLabel(kind.importActor!),
     };
     final importOptions = <String>[];
     final seenOpt = <String>{};
@@ -211,7 +212,7 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
       final target = first.restoreBeforeBlock
           ? 'previous status'
           : (first.to ?? '');
-      final roles = <String>{for (final t in group) _actorRoleLabel(t.actor)}
+      final roles = <String>{for (final t in group) actorRoleLabel(t.actor)}
           .join(', ');
       final optionFlags = <String>[];
       final seenOpt = <String>{};
@@ -237,15 +238,6 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
 
   return buffer.toString();
 }
-
-String _actorRoleLabel(ActorRole role) => switch (role) {
-  ActorRole.author => 'author',
-  ActorRole.reviewer => 'reviewer',
-  ActorRole.owner => 'owner',
-  ActorRole.assignee => 'assignee',
-  ActorRole.authorOrOwner => 'author or owner',
-  ActorRole.directPerson => 'person',
-};
 
 class _ParsedArgs {
   const _ParsedArgs({
@@ -2235,10 +2227,18 @@ class DandoriEngine {
         );
       }
 
+      final previousStatus = graph.statusOf(id);
       final saved = await snapshot.replace(
         id,
         expectedRevision,
         candidate.item,
+      );
+      final parentHint = _computeClosedParentHint(
+        snapshot: snapshot,
+        kindSpec: kindSpec,
+        previousStatus: previousStatus,
+        newStatus: candidate.targetStatus,
+        savedItem: saved.item,
       );
       return (
         error: null,
@@ -2251,6 +2251,7 @@ class DandoriEngine {
           preview: false,
           note: transition.successNote,
           extraData: extraResultData,
+          parentHint: parentHint,
         ),
       );
     });
@@ -2402,10 +2403,18 @@ class DandoriEngine {
         );
       }
 
+      final previousStatus = graph.statusOf(id);
       final saved = await snapshot.replace(
         id,
         expectedRevision,
         candidate.item,
+      );
+      final parentHint = _computeClosedParentHint(
+        snapshot: snapshot,
+        kindSpec: kindSpec,
+        previousStatus: previousStatus,
+        newStatus: candidate.targetStatus,
+        savedItem: saved.item,
       );
       return _writeSuccessResult(
         json: args.json,
@@ -2415,6 +2424,7 @@ class DandoriEngine {
         preview: false,
         note: transition.successNote,
         extraData: extraResultData,
+        parentHint: parentHint,
       );
     });
   }
@@ -3043,6 +3053,23 @@ class DandoriEngine {
     return null;
   }
 
+  Map<String, Object?>? _computeClosedParentHint({
+    required Snapshot snapshot,
+    required KindSpec kindSpec,
+    required String previousStatus,
+    required String newStatus,
+    required Item savedItem,
+  }) {
+    if (kindSpec.isClosed(previousStatus) || !kindSpec.isClosed(newStatus)) {
+      return null;
+    }
+    final parentId = savedItem.fields['parent'] as String?;
+    if (parentId == null) return null;
+    final afterGraph = _analyzeSnapshot(snapshot);
+    if (!afterGraph.byId.containsKey(parentId)) return null;
+    return buildWaitingParentGuidance(afterGraph, parentId);
+  }
+
   Result _writeSuccessResult({
     required bool json,
     required String id,
@@ -3052,6 +3079,7 @@ class DandoriEngine {
     String? note,
     Map<String, Object?> extraData = const {},
     String? extraPlain,
+    Map<String, Object?>? parentHint,
   }) {
     if (json) {
       return _okJson({
@@ -3060,6 +3088,7 @@ class DandoriEngine {
         'revision': revision,
         if (preview) 'preview': true,
         if (note != null) 'note': note,
+        if (parentHint != null) 'parent': parentHint,
         for (final entry in extraData.entries)
           if (!_engineResultBaseKeys.contains(entry.key))
             entry.key: entry.value,
@@ -3080,6 +3109,11 @@ class DandoriEngine {
     }
     if (note != null) {
       buffer.writeln(note);
+    }
+    if (parentHint != null) {
+      buffer.writeln();
+      buffer.writeln('Parent awaiting completion:');
+      buffer.write(renderParentGuidancePlain(parentHint));
     }
     return (code: 0, out: buffer.toString(), err: '');
   }

@@ -450,6 +450,25 @@ String computeNextGuidance(GraphSnapshot graph, String id) {
   return firstBlockedExplanation!;
 }
 
+String actorRoleLabel(ActorRole role) => switch (role) {
+  ActorRole.author => 'author',
+  ActorRole.reviewer => 'reviewer',
+  ActorRole.owner => 'owner',
+  ActorRole.assignee => 'assignee',
+  ActorRole.authorOrOwner => 'author or owner',
+  ActorRole.directPerson => 'person',
+};
+
+/// Returns whether [role] permits delegated execution via `--agent`.
+bool actorRoleAllowsAgent(ActorRole role) => switch (role) {
+  ActorRole.owner => false,
+  ActorRole.directPerson => false,
+  ActorRole.author => true,
+  ActorRole.reviewer => true,
+  ActorRole.assignee => true,
+  ActorRole.authorOrOwner => true,
+};
+
 String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
     switch (role) {
       ActorRole.owner => graph.effectiveOwnerOf(id),
@@ -581,6 +600,72 @@ String? selectNextReadyTask(
   return null;
 }
 
+/// Builds completion guidance for [id] if it is a live parent whose children
+/// are all closed and that declares a completion transition; otherwise returns
+/// null.
+Map<String, Object?>? buildWaitingParentGuidance(
+  GraphSnapshot graph,
+  String id,
+) {
+  final kindSpec = graph.kindOf(id);
+  if (kindSpec.allowedChildren.isEmpty) return null;
+  final status = graph.statusOf(id);
+  if (!kindSpec.isLive(status)) return null;
+  if (kindSpec.isRoot && !kindSpec.canHaveChildrenIn.contains(status)) {
+    return null;
+  }
+
+  final children = graph.childrenByParent[id] ?? const <String>[];
+  if (children.isEmpty) return null;
+  final hasLiveChild = children.any(
+    (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
+  );
+  if (hasLiveChild) return null;
+
+  final completion = _completionTransitionOf(kindSpec);
+  if (completion == null) return null;
+
+  final stored = graph.byId[id]!;
+  final responsible = suggestedPersonForRole(graph, id, completion.actor);
+  final command = formatTransitionCommand(
+    graph: graph,
+    id: id,
+    transition: completion,
+    revision: stored.revision,
+  );
+
+  String? prerequisite;
+  if (!completion.from.contains(status)) {
+    prerequisite =
+        '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
+  } else {
+    for (final checkName in completion.checks) {
+      final reg = graph.registry.lookup(checkName);
+      if (reg.requiresInteractiveTerminal) continue;
+      if (reg.snapshot != null) {
+        final diag = reg.snapshot!(
+          SnapshotCheckContext(graph: graph, id: id, action: completion.action),
+        );
+        if (diag != null) {
+          prerequisite = diag.reason;
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    'id': id,
+    'title': stored.item.title,
+    'kind': kindSpec.name,
+    'revision': stored.revision,
+    'person': responsible,
+    'role': actorRoleLabel(completion.actor),
+    'command': command,
+    'prerequisite': prerequisite,
+  };
+}
+
 /// Builds the no-ready-task payload with explanation reason and waiting
 /// parents evaluated through the workflow's completion transition and
 /// [CheckRegistry].
@@ -594,67 +679,41 @@ Map<String, Object?> buildNoReadyPayload(
 
   for (final id in graph.orderedIds) {
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    final kindSpec = graph.kindOf(id);
-    if (kindSpec.allowedChildren.isEmpty) continue;
-    final status = graph.statusOf(id);
-    if (!kindSpec.isLive(status)) continue;
-    if (kindSpec.isRoot && !kindSpec.canHaveChildrenIn.contains(status)) {
-      continue;
+    final guidance = buildWaitingParentGuidance(graph, id);
+    if (guidance != null) {
+      parents.add(guidance);
     }
-
-    final children = graph.childrenByParent[id] ?? const <String>[];
-    if (children.isEmpty) continue;
-    final hasLiveChild = children.any(
-      (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
-    );
-    if (hasLiveChild) continue;
-
-    final completion = _completionTransitionOf(kindSpec);
-    if (completion == null) continue;
-
-    final stored = graph.byId[id]!;
-    final responsible = suggestedPersonForRole(graph, id, completion.actor);
-    final command = formatTransitionCommand(
-      graph: graph,
-      id: id,
-      transition: completion,
-      revision: stored.revision,
-    );
-
-    String? prerequisite;
-    if (!completion.from.contains(status)) {
-      prerequisite =
-          '"${kindSpec.name}" "$id" is "$status"; "${completion.action}" is unavailable until it resumes to ${completion.from.join(' or ')}.';
-    } else {
-      for (final checkName in completion.checks) {
-        final reg = graph.registry.lookup(checkName);
-        if (reg.snapshot != null) {
-          final diag = reg.snapshot!(
-            SnapshotCheckContext(
-              graph: graph,
-              id: id,
-              action: completion.action,
-            ),
-          );
-          if (diag != null) {
-            prerequisite = diag.reason;
-            break;
-          }
-        }
-      }
-    }
-
-    parents.add({
-      'id': id,
-      'title': stored.item.title,
-      'kind': kindSpec.name,
-      'person': responsible,
-      'command': command,
-      'prerequisite': prerequisite,
-    });
   }
 
   return {'item': null, 'reason': reason, 'parents': parents};
+}
+
+String renderParentGuidancePlain(
+  Map<String, Object?> parent, {
+  String indent = '',
+}) {
+  final buffer = StringBuffer();
+  final role = parent['role'] as String;
+  final person = parent['person'] as String;
+  final command = parent['command'] as String;
+  final prereq = parent['prerequisite'] as String?;
+  final roleNote = switch (role) {
+    'owner' => 'owner-only ($person; --agent is forbidden)',
+    'person' => 'direct person only ($person; --agent is forbidden)',
+    'assignee' =>
+      'assignee ($person acting directly, or with optional [--agent AGENT])',
+    _ => '$role ($person; optional [--agent AGENT])',
+  };
+  buffer.writeln(
+    '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
+  );
+  if (prereq != null) {
+    buffer.writeln('$indent  Prerequisite: $prereq');
+    buffer.writeln('$indent  Command (unavailable until cleared): $command');
+  } else {
+    buffer.writeln('$indent  Check the acceptance criteria and run: $command');
+  }
+  return buffer.toString();
 }
 
 String renderNoReadyPlain(Map<String, Object?> payload) {
@@ -665,20 +724,7 @@ String renderNoReadyPlain(Map<String, Object?> payload) {
     buffer.writeln();
     buffer.writeln('Parents awaiting completion:');
     for (final parent in parents) {
-      buffer.writeln(
-        '- ${parent['title']} (${parent['id']}, ${parent['kind']}), person: ${parent['person']}',
-      );
-      final prereq = parent['prerequisite'] as String?;
-      if (prereq != null) {
-        buffer.writeln('  Prerequisite: $prereq');
-        buffer.writeln(
-          '  Command (unavailable until cleared): ${parent['command']}',
-        );
-      } else {
-        buffer.writeln(
-          '  Check the acceptance criteria and run: ${parent['command']}',
-        );
-      }
+      buffer.write(renderParentGuidancePlain(parent));
     }
   }
   return buffer.toString();
