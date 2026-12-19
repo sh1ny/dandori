@@ -46,6 +46,28 @@ evidenceFields:
   - {id: section, kind: editSectionTarget}
   - {id: sections, kind: orderedSectionList}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
+levels:
+  - {id: low, rank: 1}
+  - {id: medium, rank: 2}
+  - {id: high, rank: 3}
+triageTriggers:
+  - {id: components, minimum: medium}
+  - {id: state, minimum: high}
+  - {id: concurrency, minimum: high}
+  - {id: boundary, minimum: high}
+  - {id: volume, minimum: high}
+  - {id: harm, minimum: high}
+designProfiles:
+  - id: standard
+    triageBlock: triage
+    lightBlocks: [context, decisions]
+    fullBlocks: [context, decisions, interactions, state, limits, verification]
+ratingScales:
+  - id: complexity
+    values:
+      - {id: simple, level: low}
+      - {id: involved, level: medium}
+      - {id: complex, level: high}
 kinds:
   - id: plan
     prefix: p
@@ -105,6 +127,43 @@ kinds:
             allowSummary: true
           - id: plan-v2-accepted-notes
             steps: [plan-accepted]
+            actor: author
+            sections: [notes]
+        sections:
+          - {id: why, name: Why, shape: prose}
+          - {id: what, name: What, shape: prose}
+          - id: risk
+            name: Risk
+            shape: labeledFields
+            requiredLabels: [Users, Threats, Scale, Good enough]
+          - {id: plan, name: Plan, shape: prose}
+          - {id: design, name: Design, shape: designBlocks}
+          - {id: acceptance, name: Acceptance, shape: bulletList}
+          - {id: open-questions, name: Open questions, shape: openQuestions}
+          - {id: notes, name: Notes, shape: prose}
+      - id: plan-v3
+        format: 3
+        initial: plan-v3-draft
+        bootstrapInitials: [plan-v3-draft, plan-v3-review]
+        canHaveChildrenIn: [plan-v3-accepted]
+        hasOwner: true
+        designProfile: standard
+        lockedSections: [why, what, risk, plan, design, acceptance, open-questions]
+        import:
+          steps: [plan-v3-draft]
+          actor: directPerson
+          requiredFields: [reason, sections]
+        readSteps:
+          - {id: plan-v3-review-packet, step: reviewPacket, steps: [plan-v3-review]}
+        editRules:
+          - id: plan-v3-draft-edit
+            steps: [plan-v3-draft]
+            actor: author
+            allowAnySection: true
+            allowDesignBlock: true
+            allowSummary: true
+          - id: plan-v3-accepted-notes
+            steps: [plan-v3-accepted]
             actor: author
             sections: [notes]
         sections:
@@ -214,6 +273,12 @@ steps:
   - {id: plan-accepted, formatRef: plan-v2, status: accepted}
   - {id: plan-done, formatRef: plan-v2, status: done, terminal: true, role: done}
   - {id: plan-dropped, formatRef: plan-v2, status: dropped, terminal: true, role: dropped}
+  - {id: plan-v3-draft, formatRef: plan-v3, status: draft}
+  - {id: plan-v3-review, formatRef: plan-v3, status: review}
+  - {id: plan-v3-passed, formatRef: plan-v3, status: passed}
+  - {id: plan-v3-accepted, formatRef: plan-v3, status: accepted}
+  - {id: plan-v3-done, formatRef: plan-v3, status: done, terminal: true, role: done}
+  - {id: plan-v3-dropped, formatRef: plan-v3, status: dropped, terminal: true, role: dropped}
   - {id: epic-open, formatRef: epic-v1, status: open}
   - {id: epic-blocked, formatRef: epic-v1, status: blocked, role: blocked}
   - {id: epic-done, formatRef: epic-v1, status: done, terminal: true, role: done}
@@ -385,6 +450,89 @@ transitions:
       - {id: from-review, from: plan-review, to: plan-dropped}
       - {id: from-passed, from: plan-passed, to: plan-dropped}
       - {id: from-accepted, from: plan-accepted, to: plan-dropped}
+  - id: plan-v3-submit
+    command: submit
+    actor: author
+    recordsAuthorship: true
+    guards:
+      - {id: structural-valid, name: structuralValid}
+    edges:
+      - {id: to-review, from: plan-v3-draft, to: plan-v3-review}
+  - id: plan-v3-withdraw
+    command: withdraw
+    actor: author
+    suggest: false
+    edges:
+      - {id: back-to-draft, from: plan-v3-review, to: plan-v3-draft, loop: plan-returns}
+  - id: plan-v3-request
+    command: request
+    actor: reviewer
+    suggest: false
+    requiredFields: [reason, report]
+    verdictRole: request
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+    edges:
+      - {id: return-to-draft, from: plan-v3-review, to: plan-v3-draft, loop: plan-returns}
+  - id: plan-v3-pass
+    command: pass
+    actor: reviewer
+    requiredFields: [review, locks, report]
+    lockEffect: computeAndSet
+    verdictRole: pass
+    writesSections: [notes]
+    adviceSection: notes
+    guards:
+      - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-verdict, name: reviewVerdict}
+      - {id: no-blocking-questions, name: noBlockingQuestions}
+    edges:
+      - {id: to-passed, from: plan-v3-review, to: plan-v3-passed}
+  - id: plan-v3-revise
+    command: revise
+    actor: author
+    suggest: false
+    lockEffect: clear
+    edges:
+      - {id: revise-to-draft, from: plan-v3-passed, to: plan-v3-draft, loop: plan-returns}
+  - id: plan-v3-accept
+    command: accept
+    actor: owner
+    grantsChildren: true
+    successNote: "Local acceptance is attested, not verified."
+    requiredFields: [pass, assurance]
+    bootstrapExtraFields: [decision]
+    guards:
+      - {id: locks-match-pass, name: locksMatchLatestPass}
+      - {id: immediately-after-pass, name: immediatelyAfterPass}
+      - {id: terminal-confirm, name: terminalConfirm}
+      - {id: review-advice, name: reviewAdvice}
+    edges:
+      - {id: to-accepted, from: plan-v3-passed, to: plan-v3-accepted}
+  - id: plan-v3-finish
+    command: finish
+    actor: owner
+    requiredFields: [reason]
+    guards:
+      - {id: parent-children-complete, name: parentChildrenComplete}
+    edges:
+      - {id: to-done, from: plan-v3-accepted, to: plan-v3-done}
+  - id: plan-v3-drop
+    command: drop
+    actor: owner
+    suggest: false
+    requiredFields: [reason]
+    lockEffect: retain
+    guards:
+      - {id: no-live-children, name: noLiveChildren}
+    edges:
+      - {id: from-draft, from: plan-v3-draft, to: plan-v3-dropped}
+      - {id: from-review, from: plan-v3-review, to: plan-v3-dropped}
+      - {id: from-passed, from: plan-v3-passed, to: plan-v3-dropped}
+      - {id: from-accepted, from: plan-v3-accepted, to: plan-v3-dropped}
   - id: epic-block
     command: block
     actor: assignee

@@ -3,6 +3,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -387,11 +388,26 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   };
 
   final guidance = computeNextGuidanceDetails(graph, id);
+  final triage = evaluateItemTriage(item, graph.codec);
 
   return {
     'id': id,
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
+    if (triage != null) ...{
+      'tier': triage.tier,
+      'risk': triage.effectiveLevel.id,
+      'triage': [
+        for (final row in triage.entries)
+          {
+            'trigger': row.triggerId,
+            'answer': row.answer,
+            'location': row.location,
+            'reason': row.reason,
+            'minimum': row.minimumLevel,
+          },
+      ],
+    },
     'text': text,
     'context': context,
     'next': guidance.text,
@@ -603,6 +619,12 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
+  if (payload['tier'] != null) {
+    buffer.writeln('Tier: ${payload['tier']}');
+  }
+  if (payload['risk'] != null) {
+    buffer.writeln('Risk: ${payload['risk']}');
+  }
   final customFields = payload['fields'] as Map<String, Object?>?;
   if (customFields != null && customFields.isNotEmpty) {
     for (final entry in customFields.entries) {
