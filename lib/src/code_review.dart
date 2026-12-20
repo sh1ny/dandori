@@ -1375,8 +1375,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   final expectedSubmit = state.latestSubmitPosition!;
   final expectedRound = state.currentRound;
   final expectedCandidate = submission['candidate'] as String;
-  final base = submission['base'] as String;
-  final roundBase = (submission['roundBase'] as String?) ?? base;
 
   if (decoded['id'] != ctx.id ||
       decoded['revision'] != stored.revision ||
@@ -1404,95 +1402,23 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     for (final r in expectedReviewers) r['id'] as String: r,
   };
 
-  // Verify the current HEAD tree still matches the submitted candidate tree
-  // (ignoring excluded store paths); a new committed tree requires withdrawal.
-  try {
-    final currentHead = await comparison.head();
-    if (currentHead != expectedCandidate) {
-      final same = await sameReviewedTree(
-        comparison,
-        expectedCandidate,
-        currentHead,
-      );
-      if (!same) {
-        return fail(
-          'code_review.tree_changed',
-          'Committed tree at HEAD "$currentHead" differs from submitted candidate "$expectedCandidate".',
-          'Withdraw and resubmit before recording a verdict.',
-        );
-      }
-    }
-  } on FormatException catch (error) {
-    return fail(
-      'code_review.git_error',
-      error.message,
-      'Ensure the repository HEAD and candidate commits are readable.',
-    );
-  }
-
-  // Reconstruct valid citations from cumulative diff (and round diff if different).
-  final cumCmp = await compareCodeTrees(
+  // Verify reviewed-tree HEAD equality and index valid citations once for all
+  // role reports and findings.
+  final citations = await verdictCitations(
     comparison: comparison,
     workflow: ctx.graph.workflow,
     id: ctx.id,
-    base: base,
-    candidate: expectedCandidate,
-    verifyHead: false,
+    submission: submission,
   );
-  if (cumCmp.error != null) {
+  if (citations.error != null) {
     return (
       eventFields: const <String, Object?>{},
       sectionEdits: const <String, String>{},
       extraResultData: const <String, Object?>{},
-      diagnostics: [cumCmp.error!],
+      diagnostics: [citations.error!],
     );
   }
-  final cumulativeCitations = <(String, String, int)>{
-    for (final d in cumCmp.result!.diffLines) (d.path, d.side, d.line),
-  };
-  final validMetadataPaths = <String>{
-    for (final e in cumCmp.result!.eofChanges) e.path,
-  };
-  late final Set<(String, String, int)> validCitations;
-  late final Set<(String, String, int)> roundCitations;
-  late final Set<String> roundMetadataPaths;
-  if (expectedRound == 1) {
-    validCitations = cumulativeCitations;
-    roundCitations = cumulativeCitations;
-    roundMetadataPaths = validMetadataPaths;
-  } else {
-    final roundCmp = await compareCodeTrees(
-      comparison: comparison,
-      workflow: ctx.graph.workflow,
-      id: ctx.id,
-      base: roundBase,
-      candidate: expectedCandidate,
-      verifyHead: false,
-    );
-    if (roundCmp.error != null) {
-      return (
-        eventFields: const <String, Object?>{},
-        sectionEdits: const <String, String>{},
-        extraResultData: const <String, Object?>{},
-        diagnostics: [roundCmp.error!],
-      );
-    }
-    roundCitations = <(String, String, int)>{
-      for (final d in roundCmp.result!.diffLines) (d.path, d.side, d.line),
-    };
-    roundMetadataPaths = <String>{
-      for (final e in roundCmp.result!.eofChanges) e.path,
-    };
-    // In round 2+, restrict old-side citations to the round diff (roundBase ->
-    // candidate) so line numbers are unambiguous against the previous review
-    // snapshot; allow new-side citations from either cumulative or round diff.
-    validCitations = <(String, String, int)>{
-      for (final c in cumulativeCitations)
-        if (c.$2 == 'new') c,
-      ...roundCitations,
-    };
-    validMetadataPaths.addAll(roundMetadataPaths);
-  }
+  final citationLookup = citations.lookup!;
 
   final seenRoles = <String>{};
   final reportsByRole = <String, Fields>{};
@@ -1646,6 +1572,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       final unitKind = unit['kind'];
       if (unitPath is! String ||
           unitPath.trim().isEmpty ||
+          unitKind is! String ||
           (unitKind != 'content' && unitKind != 'metadata')) {
         return fail(
           'code_review.invalid_citation',
@@ -1653,32 +1580,27 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           'Provide valid unit path and kind.',
         );
       }
-      final bool inChangedScope;
-      if (unitKind == 'metadata') {
-        if (side != 'new' || line != 1) {
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" metadata citation must use side "new" and line 1.',
-            'Normalize metadata-unit citations to side "new" and line 1.',
-          );
-        }
-        if (!validMetadataPaths.contains(unitPath)) {
+      final inChangedScope = citationLookup(unitPath, unitKind, side, line);
+      if (inChangedScope == null) {
+        if (unitKind == 'metadata') {
+          if (side != 'new' || line != 1) {
+            return fail(
+              'code_review.invalid_citation',
+              'Finding ${i + 1} for "$role" metadata citation must use side "new" and line 1.',
+              'Normalize metadata-unit citations to side "new" and line 1.',
+            );
+          }
           return fail(
             'code_review.invalid_citation',
             'Finding ${i + 1} for "$role" cites metadata unit "$unitPath", which has no metadata change in the diff.',
             'Cite a path that has a metadata (EOF newline) change.',
           );
         }
-        inChangedScope = roundMetadataPaths.contains(unitPath);
-      } else {
-        if (!validCitations.contains((unitPath, side, line))) {
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
-            'Cite an actual changed line from the code review packet.',
-          );
-        }
-        inChangedScope = roundCitations.contains((unitPath, side, line));
+        return fail(
+          'code_review.invalid_citation',
+          'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
+          'Cite an actual changed line from the code review packet.',
+        );
       }
 
       final findingId = '$expectedRound.$role.${i + 1}';

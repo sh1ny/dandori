@@ -244,9 +244,11 @@ String _reviewedTreeDigestFromMap(Map<String, TreeEntry> filteredTree) {
 
 Future<String> reviewedTreeDigest(
   ComparisonSource comparison,
-  String commit,
-) async {
-  final raw = await comparison.tree(commit);
+  String commit, {
+  Map<String, Map<String, TreeEntry>>? cachedTrees,
+}) async {
+  final raw = cachedTrees?[commit] ?? await comparison.tree(commit);
+  cachedTrees?[commit] = raw;
   final filtered = <String, TreeEntry>{
     for (final e in raw.entries)
       if (!_isCodeReviewExcludedPath(e.key)) e.key: e.value,
@@ -254,19 +256,28 @@ Future<String> reviewedTreeDigest(
   return _reviewedTreeDigestFromMap(filtered);
 }
 
-Future<bool> sameReviewedTree(
+Future<bool> _sameReviewedTree(
   ComparisonSource comparison,
   String commitA,
-  String commitB,
-) async {
+  String commitB, {
+  Map<String, Map<String, TreeEntry>>? cachedTrees,
+}) async {
   if (commitA == commitB) return true;
-  final a = await reviewedTreeDigest(comparison, commitA);
-  final b = await reviewedTreeDigest(comparison, commitB);
+  final a = await reviewedTreeDigest(
+    comparison,
+    commitA,
+    cachedTrees: cachedTrees,
+  );
+  final b = await reviewedTreeDigest(
+    comparison,
+    commitB,
+    cachedTrees: cachedTrees,
+  );
   return a == b;
 }
 
 /// Runs a read-only Git tree comparison outside any store lock.
-Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
+Future<({TreeComparisonResult? result, Diagnostic? error})> _compareCodeTrees({
   required ComparisonSource comparison,
   required Workflow workflow,
   required String id,
@@ -610,7 +621,7 @@ compareSubmission({
   Set<String> sizeExcludedPaths = const {},
 }) async {
   final cachedTrees = <String, Map<String, TreeEntry>>{};
-  final cmp = await compareCodeTrees(
+  final cmp = await _compareCodeTrees(
     comparison: comparison,
     workflow: workflow,
     id: id,
@@ -640,7 +651,7 @@ compareSubmission({
       error: null,
     );
   }
-  final roundCmp = await compareCodeTrees(
+  final roundCmp = await _compareCodeTrees(
     comparison: comparison,
     workflow: workflow,
     id: id,
@@ -699,7 +710,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> comparePinnedRound({
           ? submission['treeDigest'] as String
           : null);
 
-  final cmp = await compareCodeTrees(
+  final cmp = await _compareCodeTrees(
     comparison: comparison,
     workflow: workflow,
     id: id,
@@ -741,7 +752,142 @@ Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
   required Workflow workflow,
   required String id,
   required Fields submission,
-}) => throw UnimplementedError();
+}) async {
+  Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
+    location: id,
+    field: 'report',
+    rule: rule,
+    reason: reason,
+    repair: repair,
+  );
+
+  final base = submission['base'];
+  final candidate = submission['candidate'];
+  final round = submission['round'];
+  if (base is! String || candidate is! String || round is! int || round < 1) {
+    return (
+      lookup: null,
+      error: fail(
+        'code_review.invalid_submission',
+        'Submission for "$id" is missing base, candidate, or valid round.',
+        'Ensure the pinned submission includes base, candidate, and round.',
+      ),
+    );
+  }
+  final roundBase =
+      (submission['roundBase'] is String
+          ? submission['roundBase'] as String
+          : null) ??
+      base;
+
+  final cachedTrees = <String, Map<String, TreeEntry>>{};
+
+  // Verify the current HEAD tree still matches the submitted candidate tree
+  // (ignoring excluded store paths); a new committed tree requires withdrawal.
+  try {
+    final currentHead = await comparison.head();
+    if (currentHead != candidate) {
+      final same = await _sameReviewedTree(
+        comparison,
+        candidate,
+        currentHead,
+        cachedTrees: cachedTrees,
+      );
+      if (!same) {
+        return (
+          lookup: null,
+          error: fail(
+            'code_review.tree_changed',
+            'Committed tree at HEAD "$currentHead" differs from submitted candidate "$candidate".',
+            'Withdraw and resubmit before recording a verdict.',
+          ),
+        );
+      }
+    }
+  } on FormatException catch (error) {
+    return (
+      lookup: null,
+      error: fail(
+        'code_review.git_error',
+        error.message,
+        'Ensure the repository HEAD and candidate commits are readable.',
+      ),
+    );
+  }
+
+  final cumCmp = await _compareCodeTrees(
+    comparison: comparison,
+    workflow: workflow,
+    id: id,
+    base: base,
+    candidate: candidate,
+    verifyHead: false,
+    cachedTrees: cachedTrees,
+  );
+  if (cumCmp.error != null) {
+    return (lookup: null, error: cumCmp.error);
+  }
+
+  final cumulativeCitations = <(String, String, int)>{
+    for (final d in cumCmp.result!.diffLines) (d.path, d.side, d.line),
+  };
+  final validMetadataPaths = <String>{
+    for (final e in cumCmp.result!.eofChanges) e.path,
+  };
+
+  late final Set<(String, String, int)> validCitations;
+  late final Set<(String, String, int)> roundCitations;
+  late final Set<String> roundMetadataPaths;
+
+  if (round == 1 || roundBase == base) {
+    validCitations = cumulativeCitations;
+    roundCitations = cumulativeCitations;
+    roundMetadataPaths = validMetadataPaths;
+  } else {
+    final roundCmp = await _compareCodeTrees(
+      comparison: comparison,
+      workflow: workflow,
+      id: id,
+      base: roundBase,
+      candidate: candidate,
+      verifyHead: false,
+      cachedTrees: cachedTrees,
+    );
+    if (roundCmp.error != null) {
+      return (lookup: null, error: roundCmp.error);
+    }
+    roundCitations = <(String, String, int)>{
+      for (final d in roundCmp.result!.diffLines) (d.path, d.side, d.line),
+    };
+    roundMetadataPaths = <String>{
+      for (final e in roundCmp.result!.eofChanges) e.path,
+    };
+    // In round 2+, restrict old-side citations to the round diff (roundBase ->
+    // candidate) so line numbers are unambiguous against the previous review
+    // snapshot; allow new-side citations from either cumulative or round diff.
+    validCitations = <(String, String, int)>{
+      for (final c in cumulativeCitations)
+        if (c.$2 == 'new') c,
+      ...roundCitations,
+    };
+    validMetadataPaths.addAll(roundMetadataPaths);
+  }
+
+  bool? lookup(String path, String kind, String side, int line) {
+    if (kind == 'metadata') {
+      if (side != 'new' || line != 1) return null;
+      if (!validMetadataPaths.contains(path)) return null;
+      return roundMetadataPaths.contains(path);
+    }
+    if (kind == 'content') {
+      if (!validCitations.contains((path, side, line))) return null;
+      return roundCitations.contains((path, side, line));
+    }
+    return null;
+  }
+
+  return (lookup: lookup, error: null);
+}
 
 /// A non-null PR head selects PR merge evidence rather than a direct checkout.
 Future<
