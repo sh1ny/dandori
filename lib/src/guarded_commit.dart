@@ -400,6 +400,9 @@ class GuardedCommit {
         ),
       );
     }
+    if (writeSnapshot is WritePreparableSnapshot) {
+      writeSnapshot.prepareForWrite();
+    }
     if (checkConfig) {
       final configErr = await verifyConfigurationUnchanged(
         location: publish.id,
@@ -483,6 +486,9 @@ class GuardedCommit {
     }
 
     return await publicationStore.locked((writeSnapshot) async {
+      if (writeSnapshot is WritePreparableSnapshot) {
+        writeSnapshot.prepareForWrite();
+      }
       final configErr = await verifyConfigurationUnchanged(
         location: stage.location,
         initialSourceDigests: initialSourceDigests,
@@ -795,6 +801,9 @@ class GuardedCommit {
       final publish = step.publish!;
       final beforeFp = step.fingerprint!;
       return await publicationStore.locked((writeSnapshot) async {
+        if (writeSnapshot is WritePreparableSnapshot) {
+          writeSnapshot.prepareForWrite();
+        }
         final configErr = await verifyConfigurationUnchanged(
           location: publish.id,
           initialSourceDigests: initialSourceDigests,
