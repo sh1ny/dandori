@@ -55,7 +55,7 @@ Supported targets are `claude`, `omp`, `codex`, and `agy`. You can pass `--agent
 ### Which files travel with a clone
 
 - **Committed with the project.** `AGENTS.md` contains one short managed block between `<!-- dandori:begin -->` and `<!-- dandori:end -->` that tells any agent to run `dandori prime`. When a teammate clones the repository or opens a new worktree, Dandori recognizes the shipped block without a local receipt and upgrades or removes it without touching surrounding text.
-- **Stay local and out of Git.** `.dandori-setup.json` is the checkout-local setup receipt, and `.claude/settings.local.json` holds the local Claude hook when installed. Add them to your local `.git/info/exclude` if you want Git status to ignore them. Dandori never edits your ignore files.
+- **Stay local and out of Git.** `.dandori-setup.json` is the checkout-local setup receipt, `.dandori-setup.lock` is the empty lock file that coordinates concurrent setup runs, and `.claude/settings.local.json` holds the local Claude hook when installed. Add them to your local `.git/info/exclude` if you want Git status to ignore them. Dandori never edits your ignore files.
 
 ### Claude Code automatic session context
 
@@ -73,6 +73,6 @@ Only an explicit `--agent claude` installs a synchronous `SessionStart` hook in 
 2. Pull the new revision, rebuild `dandori`, and run `dandori check` on the copy before replacing the binary.
 3. Re-run `dandori setup --agent <target> --dry-run` in your project to preview skill and `AGENTS.md` updates, then run without `--dry-run`.
 4. If setup reports a conflict on a locally edited skill file, edited `AGENTS.md` block, or edited Dandori hook, save or revert your local edit and retry. Do not delete `.dandori-skills-setup-journal.json` after an interrupted run; repeat the same setup command so Dandori can recover safely.
-5. To remove Dandori's installed skills, `AGENTS.md` block, local Claude hook, and `.dandori-setup.json` from a project without touching your user files or saved account name, run `dandori setup --uninstall --dry-run` and then `dandori setup --uninstall`.
+5. To remove Dandori's installed skills, `AGENTS.md` block, local Claude hook, and `.dandori-setup.json` from a project without touching your user files or saved account name, run `dandori setup --uninstall --dry-run` and then `dandori setup --uninstall`. Uninstall leaves the empty `.dandori-setup.lock` file in the project root by design so concurrent setup commands share one lock.
 
 Next: [First run](first-run.md) · [Everyday use](usage.md) · [Command reference](commands.md#setup)

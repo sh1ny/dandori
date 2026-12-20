@@ -533,18 +533,20 @@ Future<Result> runSetupCommand({
     // skill receipts before any write.
     final rootPlans = <String, _RootPlan>{};
     final journalPath = _journalPathFor(projectRoot);
-    final existingJournal = _readSetupJournal(journalPath);
-    final previousPendingRoots =
-        existingJournal?.pendingRoots ??
-        const <String, Map<String, Set<String>>>{};
 
     final hasClaude = agents.contains('claude');
+    final _SetupJournal? existingJournal;
+    final Map<String, Map<String, Set<String>>> previousPendingRoots;
     final _ProjectReceipt? existingProjectReceipt;
     final _AgentsBlockPlan agentsPlan;
     final ClaudeHookPlan hookPlan;
     final bool? desiredClaudeChoice;
     final String claudeChoiceSource;
     try {
+      existingJournal = _readSetupJournal(journalPath);
+      previousPendingRoots =
+          existingJournal?.pendingRoots ??
+          const <String, Map<String, Set<String>>>{};
       if (existingJournal != null && existingJournal.operation != null) {
         if (existingJournal.operation != 'install') {
           throw FormatException(
@@ -603,19 +605,27 @@ Future<Result> runSetupCommand({
         agentsPath,
         label: 'Project instructions "$_agentsFileName"',
       );
+      var recoveredInstructionsCreatedFile = false;
       if (existingJournal != null &&
-          existingJournal.instructionsBeforeRaw != null) {
+          (existingJournal.instructionsBeforeRaw != null ||
+              existingJournal.instructionsAfterRaw != null ||
+              existingJournal.instructionsCreatedFile != null)) {
         final currentRaw = existingAgentsBytes == null
             ? null
             : sha256.convert(existingAgentsBytes).toString();
         final matchesBefore =
             currentRaw == existingJournal.instructionsBeforeRaw;
-        final matchesAfter = currentRaw == existingJournal.instructionsAfterRaw;
+        final matchesAfter =
+            existingJournal.instructionsAfterRaw != null &&
+            currentRaw == existingJournal.instructionsAfterRaw;
         if (!matchesBefore && !matchesAfter) {
           throw FormatException(
             'Project instructions "$_agentsFileName" changed to an unexpected state '
             'while recovering "$journalPath"; inspect it before retrying.',
           );
+        }
+        if (matchesAfter && existingJournal.instructionsCreatedFile == true) {
+          recoveredInstructionsCreatedFile = true;
         }
       }
       agentsPlan = _planAgentsBlockTransform(
@@ -623,6 +633,7 @@ Future<Result> runSetupCommand({
         receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
         receiptCreatedFile:
             existingProjectReceipt?.instructionsCreatedFile ?? false,
+        journalCreatedFile: recoveredInstructionsCreatedFile,
         remove: false,
       );
 
@@ -890,6 +901,7 @@ Future<Result> runSetupCommand({
       pendingRoots: remainingPending,
       instructionsBeforeRaw: instructionsBeforeRaw,
       instructionsAfterRaw: instructionsAfterRaw,
+      instructionsCreatedFile: agentsPlan.createdFile,
       claudeSessionHook: desiredClaudeChoice,
       hookBeforeRaw: hookNeedsWrite ? hookBeforeRaw : null,
       hookAfterRaw: hookNeedsWrite ? hookAfterRaw : null,
@@ -1513,6 +1525,7 @@ class _SetupJournal {
     required this.pendingRoots,
     this.instructionsBeforeRaw,
     this.instructionsAfterRaw,
+    this.instructionsCreatedFile,
     this.claudeSessionHook,
     this.hookBeforeRaw,
     this.hookAfterRaw,
@@ -1525,6 +1538,7 @@ class _SetupJournal {
   final Map<String, Map<String, Set<String>>> pendingRoots;
   final String? instructionsBeforeRaw;
   final String? instructionsAfterRaw;
+  final bool? instructionsCreatedFile;
   final bool? claudeSessionHook;
   final String? hookBeforeRaw;
   final String? hookAfterRaw;
@@ -1557,6 +1571,21 @@ _SetupJournal? _readSetupJournal(String journalPath) {
       : null;
   final instructionsBeforeRaw = decoded['instructionsBeforeRaw'] as String?;
   final instructionsAfterRaw = decoded['instructionsAfterRaw'] as String?;
+  bool? instructionsCreatedFile;
+  if (decoded.containsKey('instructionsCreatedFile')) {
+    final rawCreated = decoded['instructionsCreatedFile'];
+    if (rawCreated is! bool) {
+      throw FormatException(
+        'Setup journal "$journalPath" has invalid "instructionsCreatedFile" flag.',
+      );
+    }
+    if (instructionsAfterRaw == null || instructionsAfterRaw.isEmpty) {
+      throw FormatException(
+        'Setup journal "$journalPath" with "instructionsCreatedFile" is missing "instructionsAfterRaw".',
+      );
+    }
+    instructionsCreatedFile = rawCreated;
+  }
   final rawClaudeChoice = decoded['claudeSessionHook'];
   final claudeSessionHook = rawClaudeChoice is bool ? rawClaudeChoice : null;
   final hookBeforeRaw = decoded['hookBeforeRaw'] as String?;
@@ -1596,6 +1625,7 @@ _SetupJournal? _readSetupJournal(String journalPath) {
     pendingRoots: pendingRoots,
     instructionsBeforeRaw: instructionsBeforeRaw,
     instructionsAfterRaw: instructionsAfterRaw,
+    instructionsCreatedFile: instructionsCreatedFile,
     claudeSessionHook: claudeSessionHook,
     hookBeforeRaw: hookBeforeRaw,
     hookAfterRaw: hookAfterRaw,
@@ -1619,6 +1649,8 @@ void _writeSetupJournal(String journalPath, _SetupJournal journal) {
       'instructionsBeforeRaw': journal.instructionsBeforeRaw,
     if (journal.instructionsAfterRaw != null)
       'instructionsAfterRaw': journal.instructionsAfterRaw,
+    if (journal.instructionsCreatedFile != null)
+      'instructionsCreatedFile': journal.instructionsCreatedFile,
     if (journal.claudeSessionHook != null)
       'claudeSessionHook': journal.claudeSessionHook,
     if (journal.hookBeforeRaw != null) 'hookBeforeRaw': journal.hookBeforeRaw,
@@ -2038,6 +2070,7 @@ _AgentsBlockPlan _planAgentsBlockTransform({
   required List<int>? existingBytes,
   required String? receiptBlockDigest,
   required bool receiptCreatedFile,
+  bool journalCreatedFile = false,
   required bool remove,
 }) {
   if (existingBytes == null) {
@@ -2165,7 +2198,8 @@ _AgentsBlockPlan _planAgentsBlockTransform({
   }
 
   final adopted = receiptBlockDigest == null;
-  final ownsFile = receiptBlockDigest != null && receiptCreatedFile;
+  final ownsFile =
+      (receiptBlockDigest != null && receiptCreatedFile) || journalCreatedFile;
 
   if (remove) {
     final remainingText =
@@ -2357,7 +2391,7 @@ Future<Result> _withProjectSetupLock({
 
   RandomAccessFile? handle;
   try {
-    handle = File(lockPath).openSync(mode: FileMode.write);
+    handle = File(lockPath).openSync(mode: FileMode.append);
     handle.lockSync(FileLock.exclusive);
   } on FileSystemException catch (error) {
     if (handle != null) {
@@ -2391,14 +2425,6 @@ Future<Result> _withProjectSetupLock({
       handle.closeSync();
     } on FileSystemException {
       // Best-effort close.
-    }
-    try {
-      if (FileSystemEntity.typeSync(lockPath, followLinks: false) ==
-          FileSystemEntityType.file) {
-        File(lockPath).deleteSync();
-      }
-    } on FileSystemException {
-      // Best-effort cleanup.
     }
   }
 }
