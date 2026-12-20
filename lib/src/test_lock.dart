@@ -70,6 +70,8 @@ class TestLockReplayState {
   final Map<String, ({String task, bool introduced})> upgradedByPath = {};
   final List<({int position, Fields grant, String reason})> grants = [];
   final Map<String, ({int position, Fields grant})> latestGrantByPath = {};
+  final List<({int position, String path, String task})> retiredProofClaims =
+      [];
 
   /// Returns the effective task ownership and introduction provenance for a
   /// manifest file entry, reflecting an appended lock upgrade if present.
@@ -153,16 +155,19 @@ List<String> directTaskChildrenOf(GraphSnapshot graph, String id) {
   ];
 }
 
-/// Validates sealed test-lock task associations against actual direct child
-/// tasks in [graph] on reload.
+/// Validates sealed test-lock task associations and retired-suite proofs
+/// against actual direct child tasks and cross-unit claims in [graph] on reload.
 void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
   final sortedIds = graph.byId.keys.toList()..sort();
+  final allClaims = collectTestLockClaims(graph, requireAssignments: false);
   for (final id in sortedIds) {
     final lockState = testLockStateOf(graph, id);
     final manifest = lockState?.manifest;
     if (lockState == null || manifest == null) continue;
     final directTasks = directTaskChildrenOf(graph, id).toSet();
     final files = (manifest['files'] as List).cast<Fields>();
+    final policy = manifest['policy'] as Fields;
+    final directory = policy['directory'] as String;
     for (final entry in files) {
       final assoc = lockState.effectiveAssociationFor(entry);
       final task = assoc.task;
@@ -175,6 +180,52 @@ void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
             reason:
                 'Locked file "${entry['path']}" references "$task", which is not a direct child task of "$id".',
             repair: 'Restore the bound child task or fix the lock record.',
+          ),
+        );
+      }
+    }
+    for (final claim in lockState.retiredProofClaims) {
+      final path = claim.path;
+      final task = claim.task;
+      if (!isTestSuitePathForDirectory(path, directory)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'history',
+            rule: 'test_lock.invalid_retirement',
+            reason:
+                'Proof at event ${claim.position} claims retired non-suite path "$path".',
+            repair: 'Restore the locked helper file and valid proof.',
+          ),
+        );
+        continue;
+      }
+      if (!directTasks.contains(task) || !graph.byId.containsKey(task)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'history',
+            rule: 'test_lock.invalid_retirement',
+            reason:
+                'Proof at event ${claim.position} retires "$path" under non-child task "$task".',
+            repair: 'Restore the dropped direct child task and valid proof.',
+          ),
+        );
+        continue;
+      }
+      final pathClaims = allClaims[path] ?? const <TestLockClaim>[];
+      final allDroppedIntroduced =
+          pathClaims.isNotEmpty &&
+          pathClaims.every((c) => c.introduced && c.taskIsDropped);
+      if (!allDroppedIntroduced) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'history',
+            rule: 'test_lock.invalid_retirement',
+            reason:
+                'Proof at event ${claim.position} retires "$path", but not every claim is an introduced dropped task.',
+            repair: 'Restore the locked file or drop every claiming task.',
           ),
         );
       }
@@ -1290,16 +1341,20 @@ const Set<String> _proofKeys = {
   'requirePendingRemoved',
   'activeGrants',
   'files',
+  'retired',
   'proofDigest',
 };
 
 const Set<String> _proofFileKeys = {'path', 'mode', 'blob', 'sha256', 'match'};
+const Set<String> _proofRetiredKeys = {'path', 'task'};
 
 /// Verifies every locked file in [lockState]'s manifest against [commit]
 /// through [comparison], checking exact path, regular mode, and raw blob
 /// SHA-256 digest against the latest effective expectation (original manifest
-/// or latest owner-approved replacement grant).
+/// or latest owner-approved replacement grant), or authorized dropped-suite
+/// retirement via the shared retirement predicate.
 Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
+  required GraphSnapshot graph,
   required String id,
   required ComparisonSource comparison,
   required String commit,
@@ -1338,10 +1393,13 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
   final cache = blobCache ?? <String, ({List<int> bytes, String sha256})>{};
   final rawFiles = (lockState.manifest!['files'] as List).cast<Fields>();
   final manifestPolicy = lockState.manifest!['policy'] as Fields;
+  final directory = manifestPolicy['directory'] as String;
   final maxFileBytes = manifestPolicy['maxFileBytes'] as int;
   final maxTotalBytes = manifestPolicy['maxTotalBytes'] as int;
   final proofFiles = <Fields>[];
+  final retiredFiles = <Fields>[];
   final activeGrants = <Fields>[];
+  final allClaims = collectTestLockClaims(graph, requireAssignments: false);
   var totalCheckedBytes = 0;
 
   // Resolve tree entries and enforce size bounds before reading blob bytes
@@ -1372,6 +1430,18 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
 
     final treeEntry = tree[path];
     if (treeEntry == null) {
+      final pathClaims = allClaims[path] ?? const <TestLockClaim>[];
+      if (isRetiredLockedPath(
+        path: path,
+        claims: pathClaims,
+        committedTree: tree,
+        workingPresent: false,
+        isSuitePath: (p) => isTestSuitePathForDirectory(p, directory),
+      )) {
+        final assoc = lockState.effectiveAssociationFor(entry);
+        retiredFiles.add({'path': path, 'task': assoc.task!});
+        continue;
+      }
       return fail(
         'test_lock.file_missing',
         'Locked file "$path" is missing from commit "$commit" (expected mode $expectedMode, digest $expectedSha256).',
@@ -1515,6 +1585,7 @@ Future<({Fields? proof, List<Diagnostic> diagnostics})> verifyLockedTree({
     'requirePendingRemoved': requirePendingRemoved,
     if (activeGrants.isNotEmpty) 'activeGrants': activeGrants,
     'files': proofFiles,
+    if (retiredFiles.isNotEmpty) 'retired': retiredFiles,
   };
   final proofDigest = computeManifestDigest(proofBody);
   return (
@@ -1581,13 +1652,59 @@ Diagnostic? replayTestLockProof({
 
   final rawProofFiles = rawProof['files'];
   final manifestFiles = (manifest['files'] as List).cast<Fields>();
-  if (rawProofFiles is! List || rawProofFiles.length != manifestFiles.length) {
+  if (rawProofFiles is! List) {
+    return bad('Test-lock proof is missing "files" list.');
+  }
+
+  final retiredByPath = <String, String>{};
+  if (rawProof.containsKey('retired')) {
+    final rawRetired = rawProof['retired'];
+    if (rawRetired is! List || rawRetired.isEmpty) {
+      return bad(
+        'Test-lock proof "retired" must be a non-empty list when present.',
+      );
+    }
+    String? prevRetiredPath;
+    for (var i = 0; i < rawRetired.length; i++) {
+      final rf = rawRetired[i];
+      if (rf is! Map<String, Object?>) {
+        return bad('Test-lock proof retired[$i] must be an object.');
+      }
+      for (final key in rf.keys) {
+        if (!_proofRetiredKeys.contains(key)) {
+          return bad(
+            'Test-lock proof retired[$i] contains unknown key "$key".',
+          );
+        }
+      }
+      final rPath = rf['path'];
+      final rTask = rf['task'];
+      if (rPath is! String || rPath.isEmpty) {
+        return bad('Test-lock proof retired[$i] has invalid path.');
+      }
+      if (rTask is! String || rTask.trim().isEmpty) {
+        return bad('Test-lock proof retired "$rPath" has invalid task ID.');
+      }
+      if (prevRetiredPath != null && prevRetiredPath.compareTo(rPath) >= 0) {
+        return bad(
+          'Test-lock proof retired entries must be strictly sorted by path.',
+        );
+      }
+      prevRetiredPath = rPath;
+      retiredByPath[rPath] = rTask;
+    }
+  }
+
+  if (rawProofFiles.length + retiredByPath.length != manifestFiles.length) {
     return bad('Test-lock proof file count does not match sealed manifest.');
   }
 
   final expectedActiveGrants = <Fields>[];
+  var fileIndex = 0;
+  var matchedRetired = 0;
   for (var i = 0; i < manifestFiles.length; i++) {
-    final exp = state.effectiveExpectationFor(manifestFiles[i]);
+    final manifestEntry = manifestFiles[i];
+    final exp = state.effectiveExpectationFor(manifestEntry);
     if (exp.grantPosition != null) {
       expectedActiveGrants.add({
         'path': exp.path,
@@ -1595,23 +1712,45 @@ Diagnostic? replayTestLockProof({
         'grantDigest': exp.grantDigest,
       });
     }
-    final pf = rawProofFiles[i];
+    final expectedPath = exp.path;
+    final retiredTask = retiredByPath[expectedPath];
+    if (retiredTask != null) {
+      matchedRetired++;
+      final assoc = state.effectiveAssociationFor(manifestEntry);
+      if (assoc.introduced != true || assoc.task != retiredTask) {
+        return bad(
+          'Test-lock proof retired "$expectedPath" does not match an introduced bound task.',
+        );
+      }
+      state.retiredProofClaims.add((
+        position: ctx.position,
+        path: expectedPath,
+        task: retiredTask,
+      ));
+      continue;
+    }
+
+    if (fileIndex >= rawProofFiles.length) {
+      return bad('Test-lock proof is missing file entry for "$expectedPath".');
+    }
+    final pf = rawProofFiles[fileIndex++];
     if (pf is! Map<String, Object?>) {
-      return bad('Test-lock proof files[$i] must be an object.');
+      return bad('Test-lock proof files[${fileIndex - 1}] must be an object.');
     }
     for (final key in pf.keys) {
       if (!_proofFileKeys.contains(key)) {
-        return bad('Test-lock proof files[$i] contains unknown key "$key".');
+        return bad(
+          'Test-lock proof files[${fileIndex - 1}] contains unknown key "$key".',
+        );
       }
     }
-    final expectedPath = exp.path;
     final expectedMode = exp.mode;
     final expectedSha = exp.sha256;
     final strippedSha = exp.strippedSha256;
 
     if (pf['path'] != expectedPath) {
       return bad(
-        'Test-lock proof files[$i] path does not match "$expectedPath".',
+        'Test-lock proof files[${fileIndex - 1}] path does not match "$expectedPath".',
       );
     }
     if (pf['mode'] != expectedMode) {
@@ -1651,6 +1790,11 @@ Diagnostic? replayTestLockProof({
         );
       }
     }
+  }
+  if (matchedRetired != retiredByPath.length) {
+    return bad(
+      'Test-lock proof retired entries contain a path not listed in sealed manifest.',
+    );
   }
 
   final rawActiveGrants = rawProof['activeGrants'];
@@ -3010,6 +3154,99 @@ typedef TestLockClaim = ({
   TestLockReplayState lockState,
   Fields manifestEntry,
 });
+
+/// Returns true when [path] is a Dart test suite under [directory] (not a
+/// support helper).
+bool isTestSuitePathForDirectory(String path, String directory) =>
+    path.startsWith('$directory/') && path.endsWith('_test.dart');
+
+/// Indexes all locked-file claims across every unit in [graph] once, using
+/// workflow live/dropped classification rather than hardcoded status names.
+///
+/// When [requireAssignments] is true (used by CI suite selection), any
+/// nonempty manifest entry lacking sealed task ownership or introduction
+/// provenance, or referencing a missing/non-child task, throws
+/// [FormatException].
+Map<String, List<TestLockClaim>> collectTestLockClaims(
+  GraphSnapshot graph, {
+  required bool requireAssignments,
+}) {
+  final claimsByPath = <String, List<TestLockClaim>>{};
+  final sortedUnitIds = graph.byId.keys.toList()..sort();
+  for (final unitId in sortedUnitIds) {
+    final lockState = testLockStateOf(graph, unitId);
+    final manifest = lockState?.manifest;
+    if (lockState == null || manifest == null) continue;
+    final files = (manifest['files'] as List).cast<Fields>();
+    if (files.isEmpty) continue;
+
+    final unitKind = graph.kindOf(unitId);
+    final unitStatus = graph.statusOf(unitId);
+    final unitIsLive = unitKind.liveStatuses.contains(unitStatus);
+    final directTasks = directTaskChildrenOf(graph, unitId).toSet();
+
+    for (final entry in files) {
+      final path = entry['path'] as String;
+      final assoc = lockState.effectiveAssociationFor(entry);
+      if (assoc.task == null || assoc.introduced == null) {
+        if (requireAssignments) {
+          throw FormatException(
+            'Locked path "$path" on unit "$unitId" has no sealed task ownership or introduction provenance. '
+            'Upgrade the lock with explicit direct child task IDs before running CI selection.',
+          );
+        }
+        claimsByPath.putIfAbsent(path, () => <TestLockClaim>[]).add((
+          unitId: unitId,
+          unitIsLive: unitIsLive,
+          taskId: '',
+          taskIsLive: unitIsLive,
+          taskIsDropped: false,
+          introduced: assoc.introduced ?? false,
+          lockState: lockState,
+          manifestEntry: entry,
+        ));
+        continue;
+      }
+      final taskId = assoc.task!;
+      if (!directTasks.contains(taskId) || !graph.byId.containsKey(taskId)) {
+        if (requireAssignments) {
+          throw FormatException(
+            'Locked path "$path" on unit "$unitId" references missing or non-child task "$taskId".',
+          );
+        }
+        claimsByPath.putIfAbsent(path, () => <TestLockClaim>[]).add((
+          unitId: unitId,
+          unitIsLive: unitIsLive,
+          taskId: taskId,
+          taskIsLive: true,
+          taskIsDropped: false,
+          introduced: false,
+          lockState: lockState,
+          manifestEntry: entry,
+        ));
+        continue;
+      }
+      final taskKind = graph.kindOf(taskId);
+      final taskStatus = graph.statusOf(taskId);
+      final taskIsLive = taskKind.liveStatuses.contains(taskStatus);
+      final taskIsDropped =
+          taskKind.droppedStatus != null &&
+          taskStatus == taskKind.droppedStatus;
+
+      claimsByPath.putIfAbsent(path, () => <TestLockClaim>[]).add((
+        unitId: unitId,
+        unitIsLive: unitIsLive,
+        taskId: taskId,
+        taskIsLive: taskIsLive,
+        taskIsDropped: taskIsDropped,
+        introduced: assoc.introduced!,
+        lockState: lockState,
+        manifestEntry: entry,
+      ));
+    }
+  }
+  return claimsByPath;
+}
 
 /// Shared retirement predicate for both CI selection and locked-tree
 /// verification: a path is retired only when it is a test suite absent from

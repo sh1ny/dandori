@@ -151,54 +151,7 @@ Future<SuiteSelection> selectSuites({
 
   // Index all lock claims once across all units, validating every manifest
   // entry's assignment before filtering (including helpers and terminal units).
-  final claimsByPath = <String, List<TestLockClaim>>{};
-  final sortedUnitIds = graph.byId.keys.toList()..sort();
-  for (final unitId in sortedUnitIds) {
-    final lockState = testLockStateOf(graph, unitId);
-    final manifest = lockState?.manifest;
-    if (lockState == null || manifest == null) continue;
-    final files = (manifest['files'] as List).cast<Fields>();
-    if (files.isEmpty) continue;
-
-    final unitKind = graph.kindOf(unitId);
-    final unitStatus = graph.statusOf(unitId);
-    final unitIsLive = unitKind.liveStatuses.contains(unitStatus);
-    final directTasks = directTaskChildrenOf(graph, unitId).toSet();
-
-    for (final entry in files) {
-      final path = entry['path'] as String;
-      final assoc = lockState.effectiveAssociationFor(entry);
-      if (assoc.task == null || assoc.introduced == null) {
-        throw FormatException(
-          'Locked path "$path" on unit "$unitId" has no sealed task ownership or introduction provenance. '
-          'Upgrade the lock with explicit direct child task IDs before running CI selection.',
-        );
-      }
-      final taskId = assoc.task!;
-      if (!directTasks.contains(taskId) || !graph.byId.containsKey(taskId)) {
-        throw FormatException(
-          'Locked path "$path" on unit "$unitId" references missing or non-child task "$taskId".',
-        );
-      }
-      final taskKind = graph.kindOf(taskId);
-      final taskStatus = graph.statusOf(taskId);
-      final taskIsLive = taskKind.liveStatuses.contains(taskStatus);
-      final taskIsDropped =
-          taskKind.droppedStatus != null &&
-          taskStatus == taskKind.droppedStatus;
-
-      claimsByPath.putIfAbsent(path, () => <TestLockClaim>[]).add((
-        unitId: unitId,
-        unitIsLive: unitIsLive,
-        taskId: taskId,
-        taskIsLive: taskIsLive,
-        taskIsDropped: taskIsDropped,
-        introduced: assoc.introduced!,
-        lockState: lockState,
-        manifestEntry: entry,
-      ));
-    }
-  }
+  final claimsByPath = collectTestLockClaims(graph, requireAssignments: true);
 
   // Classify missing claimed paths (retired vs missing live suite vs historical
   // finished lock).
