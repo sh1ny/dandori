@@ -686,14 +686,18 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> comparePinnedRound({
       ),
     );
   }
-  final roundBase = (submission['roundBase'] is String
-      ? submission['roundBase'] as String
-      : null) ?? base;
-  final expectedRoundDigest = (submission['roundTreeDigest'] is String
-      ? submission['roundTreeDigest'] as String
-      : null) ?? (submission['treeDigest'] is String
-      ? submission['treeDigest'] as String
-      : null);
+  final roundBase =
+      (submission['roundBase'] is String
+          ? submission['roundBase'] as String
+          : null) ??
+      base;
+  final expectedRoundDigest =
+      (submission['roundTreeDigest'] is String
+          ? submission['roundTreeDigest'] as String
+          : null) ??
+      (submission['treeDigest'] is String
+          ? submission['treeDigest'] as String
+          : null);
 
   final cmp = await compareCodeTrees(
     comparison: comparison,

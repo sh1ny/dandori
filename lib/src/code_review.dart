@@ -2471,10 +2471,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
       latestCandidate,
       headBefore,
     );
-    final checkoutTreeDigest = await reviewedTreeDigest(
-      comparison,
-      headBefore,
-    );
+    final checkoutTreeDigest = await reviewedTreeDigest(comparison, headBefore);
     if (!headDescends || checkoutTreeDigest != passTreeDigest) {
       return fail(
         'code_review.checkout_mismatch',
