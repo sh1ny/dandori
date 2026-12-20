@@ -55,6 +55,9 @@ const Map<String, String> _primeRuleDescriptions = {
 const String primeSessionFallbackLine =
     'Dandori briefing unavailable. Run dandori prime manually before acting.';
 
+/// Hard UTF-8 byte cap for `dandori prime --session` stdout.
+const int primeSessionMaxBytes = 8192;
+
 const Set<String> _isolatedReleaseRules = {
   'release.digest_mismatch',
   'release.pending',
@@ -778,6 +781,22 @@ Result _formatPrimeResult({
     );
   }
 
+  if (session) {
+    return (
+      code: 0,
+      out: _renderSessionBrief(
+        storeState: storeState,
+        person: person,
+        personSource: personSource,
+        createGuidance: createGuidance,
+        agent: agent,
+        personOnly: personOnly,
+        waiting: waiting,
+      ),
+      err: '',
+    );
+  }
+
   final buffer = StringBuffer()
     ..writeln('Dandori briefing')
     ..writeln('Store: $storeState')
@@ -888,6 +907,133 @@ String _escapeControls(String value) {
     }
   }
   return buffer.toString();
+}
+
+String _sanitizeSessionToken(String value, {int maxRunes = 48}) {
+  final escaped = _escapeControls(value);
+  final truncated = escaped.runes.length <= maxRunes
+      ? escaped
+      : '${String.fromCharCodes(escaped.runes.take(maxRunes))}...';
+  return _safeShellTokenPattern.hasMatch(truncated)
+      ? truncated
+      : jsonEncode(truncated);
+}
+
+String _compactId(String id) {
+  final escaped = _escapeControls(id);
+  if (escaped.length <= 10) return _sanitizeSessionToken(escaped);
+  return _sanitizeSessionToken(escaped.substring(0, 10));
+}
+
+String _renderSessionBrief({
+  required String storeState,
+  required String? person,
+  required String personSource,
+  required Map<String, Object?> createGuidance,
+  required List<Map<String, Object?>> agent,
+  required List<Map<String, Object?>> personOnly,
+  required List<Map<String, Object?>> waiting,
+}) {
+  final personLine = person == null
+      ? 'Person: ask (source=ask)'
+      : 'Person: ${_sanitizeSessionToken(person)} (source=${_sanitizeSessionToken(personSource)})';
+  final headerLines = <String>[
+    'Dandori session briefing',
+    'Store: $storeState',
+    personLine,
+    'Rules: ${primeRuleIds.join(', ')}',
+    'Counts: agent=${agent.length} personOnly=${personOnly.length} waiting=${waiting.length}',
+  ];
+
+  final footerBase = 'Run "dandori prime" for full details.\n';
+
+  if (storeState == 'absent' ||
+      (agent.isEmpty && personOnly.isEmpty && waiting.isEmpty)) {
+    final cmd = _sanitizeSessionToken(createGuidance['command'] as String);
+    final kinds = (createGuidance['rootKinds'] as List)
+        .cast<String>()
+        .map(_sanitizeSessionToken)
+        .join(',');
+    final emptyText =
+        '${headerLines.join('\n')}\nNo live items (create=$cmd kinds=$kinds).\n$footerBase';
+    return _fitSessionBytes(emptyText);
+  }
+
+  // Round-robin across nonempty groups so every nonempty group gets
+  // representative complete rows before more rows of any single group.
+  final groups = <({String label, List<Map<String, Object?>> rows})>[
+    (label: 'personOnly', rows: personOnly),
+    (label: 'agent', rows: agent),
+    (label: 'waiting', rows: waiting),
+  ];
+  final shownCounts = <String, int>{'personOnly': 0, 'agent': 0, 'waiting': 0};
+  final selectedLines = <String>[];
+
+  final headerText = '${headerLines.join('\n')}\nItems:\n';
+  final headerBytes = utf8.encode(headerText).length;
+
+  String buildOmittedFooter() {
+    final omitted = <String>[];
+    for (final g in groups) {
+      final rem = g.rows.length - shownCounts[g.label]!;
+      if (rem > 0) {
+        omitted.add('${g.label}=$rem');
+      }
+    }
+    if (omitted.isEmpty) return footerBase;
+    return 'Omitted: ${omitted.join(' ')}\n$footerBase';
+  }
+
+  // Reserve worst-case omitted line bytes up front.
+  final maxOmittedLine =
+      'Omitted: personOnly=${personOnly.length} agent=${agent.length} waiting=${waiting.length}\n';
+  final reservedFooterBytes = utf8.encode('$maxOmittedLine$footerBase').length;
+  var usedBytes = headerBytes;
+
+  var round = 0;
+  var addedInRound = true;
+  while (addedInRound) {
+    addedInRound = false;
+    for (final g in groups) {
+      if (round >= g.rows.length) continue;
+      final row = g.rows[round];
+      final line = _formatCompactSessionRow(g.label, row);
+      final lineBytes = utf8.encode('$line\n').length;
+      if (usedBytes + lineBytes + reservedFooterBytes <= primeSessionMaxBytes) {
+        selectedLines.add(line);
+        shownCounts[g.label] = shownCounts[g.label]! + 1;
+        usedBytes += lineBytes;
+        addedInRound = true;
+      }
+    }
+    round++;
+  }
+
+  final body = selectedLines.isEmpty ? '' : '${selectedLines.join('\n')}\n';
+  final out = '$headerText$body${buildOmittedFooter()}';
+  return _fitSessionBytes(out);
+}
+
+String _formatCompactSessionRow(String groupLabel, Map<String, Object?> row) {
+  final id = _compactId(row['id'] as String);
+  final kind = _sanitizeSessionToken(row['kind'] as String);
+  final status = _sanitizeSessionToken(row['status'] as String);
+  final next = row['next'] as Map<String, Object?>;
+  final mode = _sanitizeSessionToken(next['mode'] as String);
+  final cmd = next['command'] as String?;
+  final cmdPart = cmd == null ? 'none' : _sanitizeSessionToken(cmd);
+  final skill = row['skill'] as Map<String, Object?>?;
+  final skillPart = skill == null
+      ? ''
+      : ' skill=${_sanitizeSessionToken(skill['id'] as String)}';
+  return '- [$groupLabel] $id kind=$kind status=$status next=$mode:$cmdPart$skillPart';
+}
+
+String _fitSessionBytes(String text) {
+  if (utf8.encode(text).length <= primeSessionMaxBytes) {
+    return text;
+  }
+  return '$primeSessionFallbackLine\n';
 }
 
 Result _primeErrors({

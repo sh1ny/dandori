@@ -1197,7 +1197,8 @@ Future<Result> _runPrimeHost({
     );
   }
 
-  if (!primeArgs.session) {
+  final isExactHook = primeArgs.session && explicitRoot == null;
+  if (!isExactHook) {
     return execute();
   }
 
