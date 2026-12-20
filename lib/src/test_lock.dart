@@ -2993,3 +2993,41 @@ Diagnostic? replayTestLockUpgrade(ReplayCheckContext ctx) {
   state.upgradedByPath.addAll(upgraded);
   return null;
 }
+
+/// A resolved locked-file claim bound to one owning unit and one direct child
+/// task, using workflow live/dropped classification rather than status names.
+typedef TestLockClaim = ({
+  String unitId,
+  bool unitIsLive,
+  String taskId,
+  bool taskIsLive,
+  bool taskIsDropped,
+  bool introduced,
+  TestLockReplayState lockState,
+  Fields manifestEntry,
+});
+
+/// Shared retirement predicate for both CI selection and locked-tree
+/// verification: a path is retired only when it is a test suite absent from
+/// both [committedTree] (including case aliases) and [workingPresent], and
+/// every claim proves `introduced: true` and a workflow-designated dropped
+/// task outcome.
+bool isRetiredLockedPath({
+  required String path,
+  required List<TestLockClaim> claims,
+  required Map<String, TreeEntry> committedTree,
+  required bool workingPresent,
+  required bool Function(String path) isSuitePath,
+}) {
+  if (!isSuitePath(path)) return false;
+  if (claims.isEmpty) return false;
+  if (workingPresent || committedTree.containsKey(path)) return false;
+  final lower = path.toLowerCase();
+  for (final existing in committedTree.keys) {
+    if (existing.toLowerCase() == lower) return false;
+  }
+  for (final claim in claims) {
+    if (!claim.introduced || !claim.taskIsDropped) return false;
+  }
+  return true;
+}
