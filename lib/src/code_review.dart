@@ -2467,6 +2467,24 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   );
 }
 
+/// Applies normalized role reports without changing the prior replay state.
+({
+  CodeReviewReplayState? next,
+  List<Fields> reports,
+  List<String> advice,
+  Diagnostic? error,
+})
+applyCodeReviewVerdict({
+  required CodeReviewReplayState prior,
+  required List<Fields> reports,
+  required ActorPair lead,
+  required VerdictRole verdict,
+  required int position,
+  required bool entersRelease,
+  required String id,
+  required String field,
+}) => throw UnimplementedError();
+
 /// Replay invariant for `pass-code` and `request-code` events.
 Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
   final report = ctx.event['report'];
