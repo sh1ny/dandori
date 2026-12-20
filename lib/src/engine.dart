@@ -10,6 +10,7 @@ import 'configuration.dart' show ComparisonSource, WorkflowSource;
 import 'discovery.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
+import 'guarded_commit.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'release.dart';
@@ -310,7 +311,17 @@ class DandoriEngine {
     this.initialSourceDigests,
     this.rereadSources,
     this.warnings = const [],
-  }) : registry = registry ?? defaultCheckRegistry;
+    this.publicationStore,
+    this.nextId,
+  }) : registry = registry ?? defaultCheckRegistry {
+    _guard = GuardedCommit(
+      codec: codec,
+      registry: this.registry,
+      initialSourceDigests: initialSourceDigests,
+      rereadSources: rereadSources,
+      errorResult: _errorResult,
+    );
+  }
 
   final DocumentCodec codec;
   final CheckRegistry registry;
@@ -318,6 +329,11 @@ class DandoriEngine {
   final List<({String name, String digest})>? initialSourceDigests;
   final Future<List<WorkflowSource>> Function()? rereadSources;
   final List<Fields> warnings;
+  final Store? publicationStore;
+  final String Function(String prefix)? nextId;
+  late final GuardedCommit _guard;
+
+  Store _publicationStoreFor(Store store) => publicationStore ?? store;
 
   Workflow get workflow => codec.workflow;
 
@@ -1408,399 +1424,351 @@ class DandoriEngine {
       }
     }
 
-    final phase1 = await store.locked((snapshot) async {
-      var existingRecords = snapshot.list().toList();
-      var graph = _analyzeSnapshot(
-        snapshot,
-        requireStoreExists: !kindSpec.isRoot,
-      );
-      if (!graph.isValid) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: graph.diagnostics,
-          ),
-          staged: null,
-        );
-      }
-      if (!args.dryRun) {
-        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
-        if (recovered.error != null) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [recovered.error!],
-            ),
-            staged: null,
-          );
-        }
-        graph = recovered.graph;
-        existingRecords = snapshot.list().toList();
-      }
-      final beforeFingerprint = _snapshotFingerprint(existingRecords);
-
-      String? resolvedParent;
-      String? rootPlanId;
-      if (!kindSpec.isRoot) {
-        final parentRes = resolveGlobalId(graph, rawParent!, field: 'parent');
-        if (!parentRes.isOk) {
-          return (
-            done: _errorResult(
-              code: parentRes.failure!.code,
-              json: args.json,
-              diagnostics: [parentRes.failure!.diagnostic],
-            ),
-            staged: null,
-          );
-        }
-        resolvedParent = parentRes.id!;
-        final parentKind = graph.kindOf(resolvedParent);
-        final parentStatus = graph.statusOf(resolvedParent);
-        if (!parentKind.allowedChildren.contains(kindSpec.name)) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: resolvedParent,
-                  field: 'parent',
-                  rule: 'graph.parent_kind',
-                  reason:
-                      'Parent "$resolvedParent" (${parentKind.name}) cannot own a "${kindSpec.name}".',
-                  repair:
-                      'Choose a parent kind that permits "${kindSpec.name}".',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        if (parentKind.generatedChildKind != null) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: resolvedParent,
-                  field: 'parent',
-                  rule: 'graph.generated_children_only',
-                  reason:
-                      'Parent "$resolvedParent" (${parentKind.name}) owns generated tasks; manual child creation is forbidden.',
-                  repair: 'Generated tasks are created automatically when the root is released.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        if (!parentKind.canHaveChildrenIn.contains(parentStatus)) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: resolvedParent,
-                  field: 'parent',
-                  rule: 'states.parent_state',
-                  reason:
-                      'Parent "$resolvedParent" (${parentKind.name}) in status "$parentStatus" cannot accept new children.',
-                  repair: 'Choose an eligible parent before adding children.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        rootPlanId = graph.rootPlanById[resolvedParent]!;
-        final rootKind = graph.kindOf(rootPlanId);
-        final rootStatus = graph.statusOf(rootPlanId);
-        if (!rootKind.canHaveChildrenIn.contains(rootStatus)) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: rootPlanId,
-                  field: 'parent',
-                  rule: 'states.plan_not_accepted',
-                  reason:
-                      'Owning root "$rootPlanId" is "$rootStatus" and cannot accept new children.',
-                  repair: 'Advance "$rootPlanId" to an eligible status first.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-      }
-
-      final resolvedDeps = <String>[];
-      final seenDeps = <String>{};
-      for (final rawDep in rawDepends) {
-        final depRes = resolveGlobalId(graph, rawDep, field: 'depends');
-        if (!depRes.isOk) {
-          return (
-            done: _errorResult(
-              code: depRes.failure!.code,
-              json: args.json,
-              diagnostics: [depRes.failure!.diagnostic],
-            ),
-            staged: null,
-          );
-        }
-        final depId = depRes.id!;
-        if (!seenDeps.add(depId)) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: depId,
-                  field: 'depends',
-                  rule: 'graph.duplicate_dependency',
-                  reason: 'Duplicate dependency "$depId".',
-                  repair: 'List each dependency at most once.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        final depKind = graph.kindOf(depId);
-        if (!depKind.allowsDependencyTarget) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: depId,
-                  field: 'depends',
-                  rule: 'graph.dependency_kind',
-                  reason:
-                      'Cannot depend on "$depId" of kind "${depKind.name}".',
-                  repair: 'Depend only on allowed dependency target kinds.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        if (graph.rootPlanById[depId] != rootPlanId) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: depId,
-                  field: 'depends',
-                  rule: 'graph.foreign_dependency',
-                  reason:
-                      'Dependency "$depId" does not belong to "$rootPlanId".',
-                  repair: 'Depend only on items in the same root.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        if (depKind.droppedStatus != null &&
-            graph.statusOf(depId) == depKind.droppedStatus) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: depId,
-                  field: 'depends',
-                  rule: 'graph.dropped_dependency',
-                  reason: 'Cannot depend on dropped item "$depId".',
-                  repair: 'Remove the dropped item from --depends.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        resolvedDeps.add(depId);
-      }
-
-      final resolvedDesigns = <String>[];
-      final seenDesigns = <String>{};
-      for (final rawRef in rawDesigns) {
-        final refRes = resolveDesignAddress(graph, rawRef, field: 'design');
-        if (!refRes.isOk) {
-          return (
-            done: _errorResult(
-              code: refRes.failure!.code,
-              json: args.json,
-              diagnostics: [refRes.failure!.diagnostic],
-            ),
-            staged: null,
-          );
-        }
-        if (refRes.planId != rootPlanId) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: refRes.address!,
-                  field: 'design',
-                  rule: 'graph.foreign_design_ref',
-                  reason:
-                      'Design reference "${refRes.address}" points outside "$rootPlanId".',
-                  repair: 'Reference only design blocks from "$rootPlanId".',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        if (!seenDesigns.add(refRes.address!)) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: refRes.address!,
-                  field: 'design',
-                  rule: 'graph.duplicate_design_ref',
-                  reason: 'Duplicate design reference "${refRes.address}".',
-                  repair: 'List each design reference at most once.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        resolvedDesigns.add(refRes.address!);
-      }
-
-      final id = _generateUniqueId(kindSpec.prefix, graph.byId.keys.toSet());
-      final timestamp = formatUtcTimestamp(now());
-      final initialStatus = kindSpec.initialStatus;
-      final fields = <String, Object?>{
-        'format': creationFormat,
-        'id': id,
-        'kind': kindSpec.name,
-        'status': initialStatus,
-        workflow.summaryFieldName: summary,
-        if (kindSpec.hasOwner) 'owner': person,
-        if (rawAssignee != null)
-          'assignee': rawAssignee
-        else if (kindSpec.hasOwner && kindSpec.allowsAssignee)
-          'assignee': person,
-        'parent': resolvedParent,
-        'depends': resolvedDeps,
-        'design': resolvedDesigns,
-        'history': <Fields>[
-          {
-            'action': workflow.createAction,
-            'to': initialStatus,
-            'person': person,
-            'agent': agent,
-            'channel': workflow.cliChannel,
-            'at': timestamp,
-          },
-        ],
-        ...parsedCustomFields,
-      };
-
-      final candidateSections = Map<String, String>.from(parsedBody.sections);
-      final Item initialCandidate = (
-        fields: fields,
-        title: parsedBody.title,
-        sections: candidateSections,
-      );
-
-      final initialStep = kindSpec.stepsByStatus[initialStatus];
-      final enterTriggers = [
-        for (final t in initialStep?.triggers ?? const <TriggerSpec>[])
-          if (t.on == TriggerPhase.enter) t,
-      ];
-      if (enterTriggers.isNotEmpty) {
-        return (
-          done: null,
-          staged: (
-            id: id,
-            initialStatus: initialStatus,
-            initialStep: initialStep,
-            initialCandidate: initialCandidate,
-            enterTriggers: enterTriggers,
-            existingRecords: existingRecords,
-            beforeFingerprint: beforeFingerprint,
-          ),
-        );
-      }
-
-      final validation = _validateCandidateInGraph(
-        candidate: initialCandidate,
-        existingRecords: existingRecords,
-        replaceId: null,
-      );
-      if (validation.diagnostics.isNotEmpty) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: validation.diagnostics,
-          ),
-          staged: null,
-        );
-      }
-
-      if (args.dryRun) {
-        return (
-          done: _writeSuccessResult(
-            json: args.json,
-            id: id,
-            status: initialStatus,
-            revision: validation.revision!,
-            preview: true,
-          ),
-          staged: null,
-        );
-      }
-
-      final configErr = await _verifyConfigurationUnchanged(id);
-      if (configErr != null) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [configErr],
-          ),
-          staged: null,
-        );
-      }
-
-      final stored = await snapshot.create(initialCandidate);
-      return (
-        done: _writeSuccessResult(
+    final phase1 = await _guard
+        .execute<
+          ({
+            String id,
+            String initialStatus,
+            StepSpec? initialStep,
+            Item initialCandidate,
+            List<TriggerSpec> enterTriggers,
+            List<Stored> existingRecords,
+            List<SnapshotFingerprintEntry> beforeFingerprint,
+          })
+        >(
+          readStore: store,
+          publicationStore: _publicationStoreFor(store),
+          mode: kindSpec.isRoot ? GuardedMode.createRoot : GuardedMode.standard,
+          dryRun: args.dryRun,
           json: args.json,
-          id: id,
-          status: initialStatus,
-          revision: stored.revision,
-          preview: false,
-        ),
-        staged: null,
-      );
-    });
+          location: createCmd,
+          decide: (view) async {
+            final graph = view.graph;
+            final existingRecords = view.records;
+            final beforeFingerprint = view.fingerprint;
 
-    if (phase1.done != null) return phase1.done!;
-    final staged = phase1.staged!;
+            String? resolvedParent;
+            String? rootPlanId;
+            if (!kindSpec.isRoot) {
+              final parentRes = resolveGlobalId(
+                graph,
+                rawParent!,
+                field: 'parent',
+              );
+              if (!parentRes.isOk) {
+                return GuardedDone(
+                  _errorResult(
+                    code: parentRes.failure!.code,
+                    json: args.json,
+                    diagnostics: [parentRes.failure!.diagnostic],
+                  ),
+                );
+              }
+              resolvedParent = parentRes.id!;
+              final parentKind = graph.kindOf(resolvedParent);
+              final parentStatus = graph.statusOf(resolvedParent);
+              if (!parentKind.allowedChildren.contains(kindSpec.name)) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: resolvedParent,
+                        field: 'parent',
+                        rule: 'graph.parent_kind',
+                        reason:
+                            'Parent "$resolvedParent" (${parentKind.name}) cannot own a "${kindSpec.name}".',
+                        repair:
+                            'Choose a parent kind that permits "${kindSpec.name}".',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (parentKind.generatedChildKind != null) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: resolvedParent,
+                        field: 'parent',
+                        rule: 'graph.generated_children_only',
+                        reason:
+                            'Parent "$resolvedParent" (${parentKind.name}) owns generated tasks; manual child creation is forbidden.',
+                        repair: 'Generated tasks are created automatically when the root is released.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (!parentKind.canHaveChildrenIn.contains(parentStatus)) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: resolvedParent,
+                        field: 'parent',
+                        rule: 'states.parent_state',
+                        reason:
+                            'Parent "$resolvedParent" (${parentKind.name}) in status "$parentStatus" cannot accept new children.',
+                        repair:
+                            'Choose an eligible parent before adding children.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              rootPlanId = graph.rootPlanById[resolvedParent]!;
+              final rootKind = graph.kindOf(rootPlanId);
+              final rootStatus = graph.statusOf(rootPlanId);
+              if (!rootKind.canHaveChildrenIn.contains(rootStatus)) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: rootPlanId,
+                        field: 'parent',
+                        rule: 'states.plan_not_accepted',
+                        reason:
+                            'Owning root "$rootPlanId" is "$rootStatus" and cannot accept new children.',
+                        repair:
+                            'Advance "$rootPlanId" to an eligible status first.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+            }
+
+            final resolvedDeps = <String>[];
+            final seenDeps = <String>{};
+            for (final rawDep in rawDepends) {
+              final depRes = resolveGlobalId(graph, rawDep, field: 'depends');
+              if (!depRes.isOk) {
+                return GuardedDone(
+                  _errorResult(
+                    code: depRes.failure!.code,
+                    json: args.json,
+                    diagnostics: [depRes.failure!.diagnostic],
+                  ),
+                );
+              }
+              final depId = depRes.id!;
+              if (!seenDeps.add(depId)) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: depId,
+                        field: 'depends',
+                        rule: 'graph.duplicate_dependency',
+                        reason: 'Duplicate dependency "$depId".',
+                        repair: 'List each dependency at most once.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              final depKind = graph.kindOf(depId);
+              if (!depKind.allowsDependencyTarget) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: depId,
+                        field: 'depends',
+                        rule: 'graph.dependency_kind',
+                        reason:
+                            'Cannot depend on "$depId" of kind "${depKind.name}".',
+                        repair:
+                            'Depend only on allowed dependency target kinds.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (graph.rootPlanById[depId] != rootPlanId) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: depId,
+                        field: 'depends',
+                        rule: 'graph.foreign_dependency',
+                        reason:
+                            'Dependency "$depId" does not belong to "$rootPlanId".',
+                        repair: 'Depend only on items in the same root.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (depKind.droppedStatus != null &&
+                  graph.statusOf(depId) == depKind.droppedStatus) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: depId,
+                        field: 'depends',
+                        rule: 'graph.dropped_dependency',
+                        reason: 'Cannot depend on dropped item "$depId".',
+                        repair: 'Remove the dropped item from --depends.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              resolvedDeps.add(depId);
+            }
+
+            final resolvedDesigns = <String>[];
+            final seenDesigns = <String>{};
+            for (final rawRef in rawDesigns) {
+              final refRes = resolveDesignAddress(
+                graph,
+                rawRef,
+                field: 'design',
+              );
+              if (!refRes.isOk) {
+                return GuardedDone(
+                  _errorResult(
+                    code: refRes.failure!.code,
+                    json: args.json,
+                    diagnostics: [refRes.failure!.diagnostic],
+                  ),
+                );
+              }
+              if (refRes.planId != rootPlanId) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: refRes.address!,
+                        field: 'design',
+                        rule: 'graph.foreign_design_ref',
+                        reason:
+                            'Design reference "${refRes.address}" points outside "$rootPlanId".',
+                        repair:
+                            'Reference only design blocks from "$rootPlanId".',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (!seenDesigns.add(refRes.address!)) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: refRes.address!,
+                        field: 'design',
+                        rule: 'graph.duplicate_design_ref',
+                        reason:
+                            'Duplicate design reference "${refRes.address}".',
+                        repair: 'List each design reference at most once.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              resolvedDesigns.add(refRes.address!);
+            }
+
+            final id = _generateUniqueId(
+              kindSpec.prefix,
+              graph.byId.keys.toSet(),
+            );
+            final timestamp = formatUtcTimestamp(now());
+            final initialStatus = kindSpec.initialStatus;
+            final fields = <String, Object?>{
+              'format': creationFormat,
+              'id': id,
+              'kind': kindSpec.name,
+              'status': initialStatus,
+              workflow.summaryFieldName: summary,
+              if (kindSpec.hasOwner) 'owner': person,
+              if (rawAssignee != null)
+                'assignee': rawAssignee
+              else if (kindSpec.hasOwner && kindSpec.allowsAssignee)
+                'assignee': person,
+              'parent': resolvedParent,
+              'depends': resolvedDeps,
+              'design': resolvedDesigns,
+              'history': <Fields>[
+                {
+                  'action': workflow.createAction,
+                  'to': initialStatus,
+                  'person': person,
+                  'agent': agent,
+                  'channel': workflow.cliChannel,
+                  'at': timestamp,
+                },
+              ],
+              ...parsedCustomFields,
+            };
+
+            final candidateSections = Map<String, String>.from(
+              parsedBody.sections,
+            );
+            final Item initialCandidate = (
+              fields: fields,
+              title: parsedBody.title,
+              sections: candidateSections,
+            );
+
+            final initialStep = kindSpec.stepsByStatus[initialStatus];
+            final enterTriggers = [
+              for (final t in initialStep?.triggers ?? const <TriggerSpec>[])
+                if (t.on == TriggerPhase.enter) t,
+            ];
+            if (enterTriggers.isNotEmpty) {
+              return GuardedHandoff((
+                id: id,
+                initialStatus: initialStatus,
+                initialStep: initialStep,
+                initialCandidate: initialCandidate,
+                enterTriggers: enterTriggers,
+                existingRecords: existingRecords,
+                beforeFingerprint: beforeFingerprint,
+              ));
+            }
+
+            return GuardedPublish(
+              id: id,
+              candidate: initialCandidate,
+              onCommitted: (committed) => _writeSuccessResult(
+                json: args.json,
+                id: id,
+                status: initialStatus,
+                revision: committed.revision,
+                preview: committed.preview,
+              ),
+            );
+          },
+        );
+
+    if (phase1.result != null) return phase1.result!;
+    final staged = phase1.handoff!;
 
     // Phase 2: execute enter trigger actions outside the store lock.
     final triggerResult = await executeTriggerActions(
@@ -1859,7 +1827,7 @@ class DandoriEngine {
     }
 
     // Phase 3: reacquire lock, verify config + full snapshot unchanged, commit.
-    return await store.locked((snapshot) async {
+    return await _publicationStoreFor(store).locked((snapshot) async {
       final configErr = await _verifyConfigurationUnchanged(staged.id);
       if (configErr != null) {
         return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
@@ -2031,239 +1999,219 @@ class DandoriEngine {
       );
     }
 
-    return await store.locked((snapshot) async {
-      var existingRecords = snapshot.list().toList();
-      var graph = _analyzeSnapshot(snapshot);
-      if (!graph.isValid) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: graph.diagnostics,
-        );
-      }
-      if (!args.dryRun) {
-        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
-        if (recovered.error != null) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [recovered.error!],
+    final outcome = await _guard.execute<void>(
+      readStore: store,
+      publicationStore: _publicationStoreFor(store),
+      mode: GuardedMode.standard,
+      dryRun: args.dryRun,
+      json: args.json,
+      location: 'replace',
+      decide: (view) {
+        final graph = view.graph;
+
+        final resolved = resolveGlobalId(graph, args.positionals.single);
+        if (!resolved.isOk) {
+          return GuardedDone(
+            _errorResult(
+              code: resolved.failure!.code,
+              json: args.json,
+              diagnostics: [resolved.failure!.diagnostic],
+            ),
           );
         }
-        graph = recovered.graph;
-        existingRecords = snapshot.list().toList();
-      }
-
-      final resolved = resolveGlobalId(graph, args.positionals.single);
-      if (!resolved.isOk) {
-        return _errorResult(
-          code: resolved.failure!.code,
-          json: args.json,
-          diagnostics: [resolved.failure!.diagnostic],
-        );
-      }
-      final id = resolved.id!;
-      final stored = graph.byId[id]!;
-      if (stored.revision != expectedRevision) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field: 'revision',
-              rule: 'store.stale_revision',
-              reason:
-                  'Expected revision "$expectedRevision" does not match current revision "${stored.revision}".',
-              repair: 'Re-read the item with show and retry with its latest revision.',
-            ),
-          ],
-        );
-      }
-
-      final kindSpec = graph.kindOf(id);
-      final status = graph.statusOf(id);
-      final replay = graph.replays[id]!;
-      final rule = matchEditRuleForWrite(
-        workflow: workflow,
-        kindSpec: kindSpec,
-        status: status,
-        section: section,
-      );
-      if (rule == null) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field: 'section',
-              rule: 'states.edit',
-              reason:
-                  'Section "$section" cannot be edited on "${kindSpec.name}" in status "$status".',
-              repair: 'Check the workflow edit rules or transition the item before editing.',
-            ),
-          ],
-        );
-      }
-
-      final actorError = checkActorRole(
-        role: rule.actor,
-        actor: ActorPair(person, agent),
-        createAuthor: replay.createAuthor,
-        planOwner: graph.effectiveOwnerOf(id),
-        effectiveAssignee: graph.effectiveAssigneeOf(id),
-      );
-      if (actorError != null) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field: 'person',
-              rule: 'states.actor',
-              reason: 'Unauthorized edit: $actorError',
-              repair: 'Run replace as an authorized actor for "$section".',
-            ),
-          ],
-        );
-      }
-
-      final newFields = _cloneFields(stored.item.fields);
-      final newSections = Map<String, String>.from(stored.item.sections);
-      final designSpec = kindSpec.designSection;
-
-      try {
-        if (section == workflow.summaryFieldName) {
-          if (replacement.contains('\n') ||
-              replacement.runes.length > workflow.summaryMaxScalarLength) {
-            throw FormatException(
-              'Summary must be a single line of at most ${workflow.summaryMaxScalarLength} scalar values.',
-            );
-          }
-          newFields[workflow.summaryFieldName] = replacement;
-        } else if (designSpec != null &&
-            section.startsWith('${designSpec.name}#')) {
-          final blockKey = section.substring('${designSpec.name}#'.length);
-          validateDesignBlockBody(blockKey, replacement);
-          final blocks = codec.parseDesignBlocks(
-            stored.item.sections[designSpec.name]!,
-          );
-          var found = false;
-          final updated = <DesignBlock>[];
-          for (final block in blocks) {
-            if (block.key == blockKey) {
-              found = true;
-              updated.add(
-                DesignBlock(
-                  key: block.key,
-                  heading: block.heading,
-                  title: block.title,
-                  body: replacement,
+        final id = resolved.id!;
+        final stored = graph.byId[id]!;
+        if (stored.revision != expectedRevision) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: 'revision',
+                  rule: 'store.stale_revision',
+                  reason:
+                      'Expected revision "$expectedRevision" does not match current revision "${stored.revision}".',
+                  repair: 'Re-read the item with show and retry with its latest revision.',
                 ),
-              );
-            } else {
-              updated.add(block);
-            }
-          }
-          if (!found) {
-            return _errorResult(
+              ],
+            ),
+          );
+        }
+
+        final kindSpec = graph.kindOf(id);
+        final status = graph.statusOf(id);
+        final replay = graph.replays[id]!;
+        final rule = matchEditRuleForWrite(
+          workflow: workflow,
+          kindSpec: kindSpec,
+          status: status,
+          section: section,
+        );
+        if (rule == null) {
+          return GuardedDone(
+            _errorResult(
               code: 1,
               json: args.json,
               diagnostics: [
                 Diagnostic(
                   location: id,
                   field: 'section',
-                  rule: 'discovery.missing_design_block',
-                  reason: 'Design block "$blockKey" does not exist in "$id".',
-                  repair: 'Target an existing block key or replace the full Design section.',
+                  rule: 'states.edit',
+                  reason:
+                      'Section "$section" cannot be edited on "${kindSpec.name}" in status "$status".',
+                  repair: 'Check the workflow edit rules or transition the item before editing.',
                 ),
               ],
-            );
-          }
-          newSections[designSpec.name] = codec.renderDesignBlocks(updated);
-        } else {
-          final sectionSpec = kindSpec.sectionByName(section)!;
-          validateSectionBody(
-            sectionSpec,
-            replacement,
-            codec,
-            kindSpec: kindSpec,
-          );
-          newSections[section] = replacement;
-        }
-      } on FormatException catch (error) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field:
-                  extractSectionErrorField(error.message, kindSpec) ?? section,
-              rule: 'record.section_shape',
-              reason: error.message,
-              repair: 'Provide valid Markdown for "$section".',
             ),
-          ],
+          );
+        }
+
+        final actorError = checkActorRole(
+          role: rule.actor,
+          actor: ActorPair(person, agent),
+          createAuthor: replay.createAuthor,
+          planOwner: graph.effectiveOwnerOf(id),
+          effectiveAssignee: graph.effectiveAssigneeOf(id),
         );
-      }
+        if (actorError != null) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: 'person',
+                  rule: 'states.actor',
+                  reason: 'Unauthorized edit: $actorError',
+                  repair: 'Run replace as an authorized actor for "$section".',
+                ),
+              ],
+            ),
+          );
+        }
 
-      final events = (newFields['history'] as List).cast<Fields>();
-      events.add({
-        'action': workflow.editAction,
-        'to': status,
-        'person': person,
-        'agent': agent,
-        'channel': workflow.cliChannel,
-        'at': formatUtcTimestamp(now()),
-        workflow.editSectionField: section,
-      });
+        final newFields = _cloneFields(stored.item.fields);
+        final newSections = Map<String, String>.from(stored.item.sections);
+        final designSpec = kindSpec.designSection;
 
-      final Item candidate = (
-        fields: newFields,
-        title: stored.item.title,
-        sections: newSections,
-      );
+        try {
+          if (section == workflow.summaryFieldName) {
+            if (replacement.contains('\n') ||
+                replacement.runes.length > workflow.summaryMaxScalarLength) {
+              throw FormatException(
+                'Summary must be a single line of at most ${workflow.summaryMaxScalarLength} scalar values.',
+              );
+            }
+            newFields[workflow.summaryFieldName] = replacement;
+          } else if (designSpec != null &&
+              section.startsWith('${designSpec.name}#')) {
+            final blockKey = section.substring('${designSpec.name}#'.length);
+            validateDesignBlockBody(blockKey, replacement);
+            final blocks = codec.parseDesignBlocks(
+              stored.item.sections[designSpec.name]!,
+            );
+            var found = false;
+            final updated = <DesignBlock>[];
+            for (final block in blocks) {
+              if (block.key == blockKey) {
+                found = true;
+                updated.add(
+                  DesignBlock(
+                    key: block.key,
+                    heading: block.heading,
+                    title: block.title,
+                    body: replacement,
+                  ),
+                );
+              } else {
+                updated.add(block);
+              }
+            }
+            if (!found) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [
+                    Diagnostic(
+                      location: id,
+                      field: 'section',
+                      rule: 'discovery.missing_design_block',
+                      reason:
+                          'Design block "$blockKey" does not exist in "$id".',
+                      repair: 'Target an existing block key or replace the full Design section.',
+                    ),
+                  ],
+                ),
+              );
+            }
+            newSections[designSpec.name] = codec.renderDesignBlocks(updated);
+          } else {
+            final sectionSpec = kindSpec.sectionByName(section)!;
+            validateSectionBody(
+              sectionSpec,
+              replacement,
+              codec,
+              kindSpec: kindSpec,
+            );
+            newSections[section] = replacement;
+          }
+        } on FormatException catch (error) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field:
+                      extractSectionErrorField(error.message, kindSpec) ??
+                      section,
+                  rule: 'record.section_shape',
+                  reason: error.message,
+                  repair: 'Provide valid Markdown for "$section".',
+                ),
+              ],
+            ),
+          );
+        }
 
-      final validation = _validateCandidateInGraph(
-        candidate: candidate,
-        existingRecords: existingRecords,
-        replaceId: id,
-      );
-      if (validation.diagnostics.isNotEmpty) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: validation.diagnostics,
+        final events = (newFields['history'] as List).cast<Fields>();
+        events.add({
+          'action': workflow.editAction,
+          'to': status,
+          'person': person,
+          'agent': agent,
+          'channel': workflow.cliChannel,
+          'at': formatUtcTimestamp(now()),
+          workflow.editSectionField: section,
+        });
+
+        final Item candidate = (
+          fields: newFields,
+          title: stored.item.title,
+          sections: newSections,
         );
-      }
 
-      if (args.dryRun) {
-        return _writeSuccessResult(
-          json: args.json,
+        return GuardedPublish(
           id: id,
-          status: status,
-          revision: validation.revision!,
-          preview: true,
+          candidate: candidate,
+          replaceId: id,
+          expectedRevision: expectedRevision,
+          onCommitted: (committed) => _writeSuccessResult(
+            json: args.json,
+            id: id,
+            status: status,
+            revision: committed.revision,
+            preview: committed.preview,
+          ),
         );
-      }
-
-      final configErr = await _verifyConfigurationUnchanged(id);
-      if (configErr != null) {
-        return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
-      }
-
-      final saved = await snapshot.replace(id, expectedRevision, candidate);
-      return _writeSuccessResult(
-        json: args.json,
-        id: id,
-        status: status,
-        revision: saved.revision,
-        preview: false,
-      );
-    });
+      },
+    );
+    return outcome.result!;
   }
 
   Future<Result> _runImport(
@@ -2364,217 +2312,195 @@ class DandoriEngine {
       }
     }
 
-    return await store.locked((snapshot) async {
-      var existingRecords = snapshot.list().toList();
-      var graph = _analyzeSnapshot(snapshot);
-      final missingStore = _missingStoreDiagnostics(graph);
-      if (missingStore.isNotEmpty) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: missingStore,
-        );
-      }
-      if (!args.dryRun) {
-        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
-        if (recovered.error != null) {
-          return _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [recovered.error!],
+    final outcome = await _guard.execute<void>(
+      readStore: store,
+      publicationStore: _publicationStoreFor(store),
+      mode: GuardedMode.importRecord,
+      dryRun: args.dryRun,
+      json: args.json,
+      location: workflow.importAction,
+      decide: (view) {
+        final graph = view.graph;
+        final resolved = resolveGlobalId(graph, args.positionals.single);
+        if (!resolved.isOk) {
+          return GuardedDone(
+            _errorResult(
+              code: resolved.failure!.code,
+              json: args.json,
+              diagnostics: [resolved.failure!.diagnostic],
+            ),
           );
         }
-        graph = recovered.graph;
-        existingRecords = snapshot.list().toList();
-      }
-      final resolved = resolveGlobalId(graph, args.positionals.single);
-      if (!resolved.isOk) {
-        return _errorResult(
-          code: resolved.failure!.code,
-          json: args.json,
-          diagnostics: [resolved.failure!.diagnostic],
-        );
-      }
-      final id = resolved.id!;
-      final target = graph.byId[id]!;
+        final id = resolved.id!;
+        final target = graph.byId[id]!;
 
-      final otherDiagnostics = [
-        for (final d in graph.diagnostics)
-          if (!(d.location == id && d.rule == 'seal.unimported_edits')) d,
-      ];
-      if (otherDiagnostics.isNotEmpty) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: otherDiagnostics,
-        );
-      }
-
-      final kindSpec = graph.kindOf(id);
-      final status = graph.statusOf(id);
-      if (!kindSpec.importableStatuses.contains(status) ||
-          kindSpec.importActor == null ||
-          target.item.fields.containsKey('locks')) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field: 'status',
-              rule: 'states.import',
-              reason:
-                  'Cannot import edits on "${kindSpec.name}" "$id" in status "$status".',
-              repair: 'Import applies only to unlocked importable records.',
+        final otherDiagnostics = [
+          for (final d in graph.diagnostics)
+            if (!(d.location == id && d.rule == 'seal.unimported_edits')) d,
+        ];
+        if (otherDiagnostics.isNotEmpty) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: otherDiagnostics,
             ),
-          ],
-        );
-      }
+          );
+        }
 
-      for (final fieldName in kindSpec.importRequiredFields) {
-        final spec = workflow.evidenceFields[fieldName];
-        if (spec != null && spec.cliOption != null) {
-          final supplied = args.options[spec.cliOption!];
-          if (supplied == null || supplied.trim().isEmpty) {
-            return _errorResult(
-              code: 2,
+        final kindSpec = graph.kindOf(id);
+        final status = graph.statusOf(id);
+        if (!kindSpec.importableStatuses.contains(status) ||
+            kindSpec.importActor == null ||
+            target.item.fields.containsKey('locks')) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
               json: args.json,
               diagnostics: [
                 Diagnostic(
                   location: id,
-                  field: spec.cliOption,
-                  rule: 'cli.usage',
+                  field: 'status',
+                  rule: 'states.import',
                   reason:
-                      '${workflow.importAction} requires a nonblank --${spec.cliOption}.',
-                  repair:
-                      'Pass --${spec.cliOption} "<text>" to ${workflow.importAction}.',
+                      'Cannot import edits on "${kindSpec.name}" "$id" in status "$status".',
+                  repair: 'Import applies only to unlocked importable records.',
                 ),
               ],
-            );
+            ),
+          );
+        }
+
+        for (final fieldName in kindSpec.importRequiredFields) {
+          final spec = workflow.evidenceFields[fieldName];
+          if (spec != null && spec.cliOption != null) {
+            final supplied = args.options[spec.cliOption!];
+            if (supplied == null || supplied.trim().isEmpty) {
+              return GuardedDone(
+                _errorResult(
+                  code: 2,
+                  json: args.json,
+                  diagnostics: [
+                    Diagnostic(
+                      location: id,
+                      field: spec.cliOption,
+                      rule: 'cli.usage',
+                      reason:
+                          '${workflow.importAction} requires a nonblank --${spec.cliOption}.',
+                      repair:
+                          'Pass --${spec.cliOption} "<text>" to ${workflow.importAction}.',
+                    ),
+                  ],
+                ),
+              );
+            }
           }
         }
-      }
 
-      final actorError = checkActorRole(
-        role: kindSpec.importActor!,
-        actor: ActorPair(person, agent),
-        createAuthor: graph.replays[id]?.createAuthor,
-        planOwner: graph.effectiveOwnerOf(id),
-        effectiveAssignee: graph.effectiveAssigneeOf(id),
-      );
-      if (actorError != null) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field: 'agent',
-              rule: 'states.actor',
-              reason: 'Unauthorized import: $actorError',
-              repair: 'Re-run ${workflow.importAction} as an authorized actor.',
-            ),
-          ],
+        final actorError = checkActorRole(
+          role: kindSpec.importActor!,
+          actor: ActorPair(person, agent),
+          createAuthor: graph.replays[id]?.createAuthor,
+          planOwner: graph.effectiveOwnerOf(id),
+          effectiveAssignee: graph.effectiveAssigneeOf(id),
         );
-      }
-
-      if (target.changed.isEmpty) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: [
-            Diagnostic(
-              location: id,
-              field: 'seal',
-              rule: 'seal.no_changes',
-              reason: 'No changed sections found to import on "$id".',
-              repair:
-                  'Edit a draft section before running ${workflow.importAction}.',
+        if (actorError != null) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: 'agent',
+                  rule: 'states.actor',
+                  reason: 'Unauthorized import: $actorError',
+                  repair:
+                      'Re-run ${workflow.importAction} as an authorized actor.',
+                ),
+              ],
             ),
-          ],
-        );
-      }
-
-      final orderedChanged = [
-        for (final name in kindSpec.sectionNames)
-          if (target.changed.contains(name)) name,
-      ];
-
-      final newFields = _cloneFields(target.item.fields);
-      final event = <String, Object?>{
-        'action': workflow.importAction,
-        'to': status,
-        'person': person,
-        'agent': agent,
-        'channel': workflow.cliChannel,
-        'at': formatUtcTimestamp(now()),
-      };
-      for (final fieldName in kindSpec.importRequiredFields) {
-        final spec = workflow.evidenceFields[fieldName];
-        if (spec == null) continue;
-        switch (spec.kind) {
-          case EvidenceKind.nonblankText:
-            if (spec.cliOption != null) {
-              event[fieldName] = args.options[spec.cliOption!]!;
-            }
-          case EvidenceKind.constantString:
-            event[fieldName] = spec.constantValue!;
-          case EvidenceKind.orderedSectionList:
-            event[fieldName] = orderedChanged;
-          case EvidenceKind.passPosition:
-          case EvidenceKind.locksMap:
-          case EvidenceKind.editSectionTarget:
-          case EvidenceKind.structuredJson:
-            break;
+          );
         }
-      }
 
-      final events = (newFields['history'] as List).cast<Fields>();
-      events.add(event);
+        if (target.changed.isEmpty) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [
+                Diagnostic(
+                  location: id,
+                  field: 'seal',
+                  rule: 'seal.no_changes',
+                  reason: 'No changed sections found to import on "$id".',
+                  repair:
+                      'Edit a draft section before running ${workflow.importAction}.',
+                ),
+              ],
+            ),
+          );
+        }
 
-      final Item candidate = (
-        fields: newFields,
-        title: target.item.title,
-        sections: Map<String, String>.from(target.item.sections),
-      );
+        final orderedChanged = [
+          for (final name in kindSpec.sectionNames)
+            if (target.changed.contains(name)) name,
+        ];
 
-      final validation = _validateCandidateInGraph(
-        candidate: candidate,
-        existingRecords: existingRecords,
-        replaceId: id,
-      );
-      if (validation.diagnostics.isNotEmpty) {
-        return _errorResult(
-          code: 1,
-          json: args.json,
-          diagnostics: validation.diagnostics,
+        final newFields = _cloneFields(target.item.fields);
+        final event = <String, Object?>{
+          'action': workflow.importAction,
+          'to': status,
+          'person': person,
+          'agent': agent,
+          'channel': workflow.cliChannel,
+          'at': formatUtcTimestamp(now()),
+        };
+        for (final fieldName in kindSpec.importRequiredFields) {
+          final spec = workflow.evidenceFields[fieldName];
+          if (spec == null) continue;
+          switch (spec.kind) {
+            case EvidenceKind.nonblankText:
+              if (spec.cliOption != null) {
+                event[fieldName] = args.options[spec.cliOption!]!;
+              }
+            case EvidenceKind.constantString:
+              event[fieldName] = spec.constantValue!;
+            case EvidenceKind.orderedSectionList:
+              event[fieldName] = orderedChanged;
+            case EvidenceKind.passPosition:
+            case EvidenceKind.locksMap:
+            case EvidenceKind.editSectionTarget:
+            case EvidenceKind.structuredJson:
+              break;
+          }
+        }
+
+        final events = (newFields['history'] as List).cast<Fields>();
+        events.add(event);
+
+        final Item candidate = (
+          fields: newFields,
+          title: target.item.title,
+          sections: Map<String, String>.from(target.item.sections),
         );
-      }
 
-      if (args.dryRun) {
-        return _writeSuccessResult(
-          json: args.json,
+        return GuardedPublish(
           id: id,
-          status: status,
-          revision: validation.revision!,
-          preview: true,
+          candidate: candidate,
+          replaceId: id,
+          expectedRevision: target.revision,
+          onCommitted: (committed) => _writeSuccessResult(
+            json: args.json,
+            id: id,
+            status: status,
+            revision: committed.revision,
+            preview: committed.preview,
+          ),
         );
-      }
-
-      final configErr = await _verifyConfigurationUnchanged(id);
-      if (configErr != null) {
-        return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
-      }
-
-      final saved = await snapshot.replace(id, target.revision, candidate);
-      return _writeSuccessResult(
-        json: args.json,
-        id: id,
-        status: status,
-        revision: saved.revision,
-        preview: false,
-      );
-    });
+      },
+    );
+    return outcome.result!;
   }
 
   /// Generic table-driven transition runner. Reads transition definitions,
@@ -2692,462 +2618,432 @@ class DandoriEngine {
     final actor = ActorPair(person, agent);
     final targetInput = args.positionals.single;
 
-    final phase1 = await store.locked((snapshot) async {
-      var existingRecords = snapshot.list().toList();
-      var graph = _analyzeSnapshot(snapshot);
-      if (!graph.isValid) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: graph.diagnostics,
-          ),
-          staged: null,
-        );
-      }
-      if (!args.dryRun) {
-        final recovered = await _recoverPendingReleasesInLock(snapshot, graph);
-        if (recovered.error != null) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [recovered.error!],
-            ),
-            staged: null,
-          );
-        }
-        graph = recovered.graph;
-        existingRecords = snapshot.list().toList();
-      }
-      final beforeFingerprint = _snapshotFingerprint(existingRecords);
-
-      final resolved = resolveGlobalId(graph, targetInput);
-      if (!resolved.isOk) {
-        return (
-          done: _errorResult(
-            code: resolved.failure!.code,
-            json: args.json,
-            diagnostics: [resolved.failure!.diagnostic],
-          ),
-          staged: null,
-        );
-      }
-
-      final id = resolved.id!;
-      final stored = graph.byId[id]!;
-      final kindSpec = graph.kindOf(id);
-      final currentStatus = graph.statusOf(id);
-      final transition =
-          kindSpec.transitionFor(action, currentStatus) ??
-          kindSpec.transitions[action];
-      if (transition == null) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: id,
-                rule: 'states.transition',
-                reason:
-                    'Action "$action" is not defined for kind "${kindSpec.name}".',
-                repair: 'Choose an action valid for "${kindSpec.name}".',
-              ),
-            ],
-          ),
-          staged: null,
-        );
-      }
-
-      final requestedChannel = args.options['approval-channel'];
-      final requestedRef = args.options['approval-ref'];
-      ApprovalChannelSpec? approvalBinding;
-      if (transition.approvals.isNotEmpty) {
-        final found = requestedChannel != null
-            ? transition.approvalById(requestedChannel)
-            : (workflow.terminalApprovalProvider == null
-                  ? null
-                  : transition.approvalByProvider(
-                      workflow.terminalApprovalProvider!,
-                    ));
-        if (found == null) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  field: 'approval-channel',
-                  rule: 'approval.channel',
-                  reason: requestedChannel == null
-                      ? '"$action" requires an explicit --approval-channel.'
-                      : 'Approval channel "$requestedChannel" is not allowed for "$action".',
-                  repair:
-                      'Use one of: ${transition.approvals.map((a) => a.id).join(', ')}.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-        if (found.provider == workflow.terminalApprovalProvider) {
-          if (requestedRef != null) {
-            return (
-              done: _errorResult(
-                code: 1,
-                json: args.json,
-                diagnostics: [
-                  Diagnostic(
-                    location: id,
-                    field: 'approval-ref',
-                    rule: 'approval.mixed_input',
-                    reason: 'Terminal approval channel does not accept --approval-ref.',
-                    repair: 'Omit --approval-ref when approving at a terminal.',
-                  ),
-                ],
-              ),
-              staged: null,
-            );
-          }
-        } else {
-          if (requestedRef == null || requestedRef.trim().isEmpty) {
-            return (
-              done: _errorResult(
-                code: 1,
-                json: args.json,
-                diagnostics: [
-                  Diagnostic(
-                    location: id,
-                    field: 'approval-ref',
-                    rule: 'approval.missing_ref',
-                    reason:
-                        'External approval channel "${found.id}" requires a nonblank --approval-ref.',
-                    repair:
-                        'Pass --approval-ref <reference> for channel "${found.id}".',
-                  ),
-                ],
-              ),
-              staged: null,
-            );
-          }
-        }
-        approvalBinding = found;
-      } else if (requestedChannel != null || requestedRef != null) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [
-              Diagnostic(
-                location: id,
-                field: requestedChannel != null
-                    ? 'approval-channel'
-                    : 'approval-ref',
-                rule: 'approval.unsupported',
-                reason: 'Action "$action" does not declare approval channels.',
-                repair: 'Omit --approval-channel and --approval-ref.',
-              ),
-            ],
-          ),
-          staged: null,
-        );
-      }
-
-      final skipTerminalConfirm =
-          approvalBinding != null &&
-          approvalBinding.provider != workflow.terminalApprovalProvider;
-
-      final checkError = await _checkTransitionSyncPreconditions(
-        graph: graph,
-        id: id,
-        expectedRevision: expectedRevision,
-        transition: transition,
-        actor: actor,
-        cliOptions: args.options,
-        terminal: terminal,
-        readText: readText,
-        skipTerminalConfirm: skipTerminalConfirm,
-      );
-      if (checkError.error != null) {
-        return (
-          done: _errorResult(
-            code: checkError.error!.code,
-            json: args.json,
-            diagnostics: checkError.error!.diagnostics,
-          ),
-          staged: null,
-        );
-      }
-
-      final extraEventFields = Map<String, Object?>.from(
-        checkError.eventFields,
-      );
-      final sectionEdits = Map<String, String>.from(checkError.sectionEdits);
-      final extraResultData = Map<String, Object?>.from(
-        checkError.extraResultData,
-      );
-      final promptSections = <String>[];
-      for (final checkName in transition.checks) {
-        final registered = registry.lookup(checkName);
-        if (registered.augmentPrompt != null) {
-          final aug = registered.augmentPrompt!(
-            PromptAugmentContext(graph: graph, id: id, transition: transition),
-          );
-          if (aug.promptSection != null && aug.promptSection!.isNotEmpty) {
-            promptSections.add(aug.promptSection!);
-          }
-          final mergeError = _mergeExtraResultData(
-            target: extraResultData,
-            incoming: aug.extraResultData,
-            id: id,
-            checkName: checkName,
-            action: transition.action,
-          );
-          if (mergeError != null) {
-            return (
-              done: _errorResult(
-                code: 1,
-                json: args.json,
-                diagnostics: [mergeError],
-              ),
-              staged: null,
-            );
-          }
-        }
-      }
-
-      final needsInteractivePrompt =
-          !skipTerminalConfirm &&
-          (transition.checks.any(
-                (name) => registry.lookup(name).requiresInteractiveTerminal,
-              ) ||
-              (approvalBinding != null &&
-                  approvalBinding.provider ==
-                      workflow.terminalApprovalProvider));
-      final replay = graph.replays[id]!;
-      final hasAsyncHandlers = _transitionHasAsyncHandlers(
-        kindSpec,
-        transition,
-        currentStatus,
-        replay.statusBeforeLatestBlock,
-      );
-      final hasAsyncPrepare = transition.checks.any((name) {
-        final reg = registry.lookup(name);
-        return reg.prepareAsync != null || reg.prepareApprovalAsync != null;
-      });
-      final hasApprovalPrepare = transition.checks.any(
-        (name) => registry.lookup(name).prepareApprovalAsync != null,
-      );
-
-      Fields? approvalSubject;
-      if (approvalBinding != null && !hasApprovalPrepare) {
-        try {
-          approvalSubject = buildApprovalSubject(
-            graph: graph,
-            id: id,
-            transition: transition,
-          );
-        } on FormatException catch (error) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [
-                Diagnostic(
-                  location: id,
-                  rule: 'approval.subject',
-                  reason: error.message,
-                  repair: 'Ensure the item has a current passing review with locks.',
-                ),
-              ],
-            ),
-            staged: null,
-          );
-        }
-      }
-
-      if (hasAsyncHandlers ||
-          hasAsyncPrepare ||
-          needsInteractivePrompt ||
-          approvalBinding != null) {
-        String? promptText;
-        if (needsInteractivePrompt && !args.dryRun && !hasApprovalPrepare) {
-          final promptBuffer = StringBuffer()
-            ..writeln('Confirm $action of "${stored.item.title}" ($id)')
-            ..writeln('Revision: ${stored.revision}')
-            ..writeln('Review: ${replay.latestPassReview}');
-          for (final section in promptSections) {
-            promptBuffer.write(section);
-            if (!section.endsWith('\n')) {
-              promptBuffer.writeln();
-            }
-          }
-          promptBuffer.write(
-            'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
-          );
-          promptText = promptBuffer.toString();
-        }
-        return (
-          done: null,
-          staged: (
-            id: id,
-            kindSpec: kindSpec,
-            transition: transition,
-            currentStatus: currentStatus,
-            graph: graph,
-            existingRecords: existingRecords,
-            beforeFingerprint: beforeFingerprint,
-            eventFields: extraEventFields,
-            sectionEdits: sectionEdits,
-            extraResultData: extraResultData,
-            promptSections: promptSections,
-            needsInteractivePrompt: needsInteractivePrompt,
-            promptText: promptText,
-            hasAsyncHandlers: hasAsyncHandlers,
-            hasAsyncPrepare: hasAsyncPrepare,
-            rawInput: checkError.rawInput,
-            approvalBinding: approvalBinding,
-            approvalRef: requestedRef,
-            approvalSubject: approvalSubject,
-            skipTerminalConfirm: skipTerminalConfirm,
-          ),
-        );
-      }
-
-      // Fast path: purely synchronous built-in gates, no triggers, no prompt.
-      String? selectedTargetStatus;
-      if (transition.edges.isNotEmpty) {
-        final inputEvidence = _collectCliInputEvidence(
-          transition,
-          args.options,
-        );
-        final selection = await selectTransitionEdge(
-          graph: graph,
-          id: id,
-          transition: transition,
-          currentStatus: currentStatus,
-          actor: actor,
-          terminal: terminal,
-          inputEvidence: inputEvidence,
-          preview: args.dryRun,
-        );
-        if (selection.error != null) {
-          return (
-            done: _errorResult(
-              code: 1,
-              json: args.json,
-              diagnostics: [selection.error!],
-            ),
-            staged: null,
-          );
-        }
-        selectedTargetStatus = selection.targetStatus;
-      }
-
-      final timestamp = formatUtcTimestamp(now());
-      final effectiveTargetStatus =
-          selectedTargetStatus ??
-          (transition.restoreBeforeBlock
-              ? replay.statusBeforeLatestBlock!
-              : transition.to!);
-      final generatedChildren = _prepareReleaseIfNeeded(
-        graph: graph,
-        id: id,
-        kindSpec: kindSpec,
-        targetStatus: effectiveTargetStatus,
-        actor: actor,
-        timestamp: timestamp,
-        eventFields: extraEventFields,
-      );
-      final candidate = _buildTransitionCandidate(
-        graph: graph,
-        id: id,
-        transition: transition,
-        actor: actor,
-        cliOptions: args.options,
-        timestamp: timestamp,
-        extraEventFields: extraEventFields,
-        sectionEdits: sectionEdits,
-        overrideTargetStatus: selectedTargetStatus,
-      );
-      final validation = _validateCandidateInGraph(
-        candidate: candidate.item,
-        existingRecords: existingRecords,
-        replaceId: id,
-        extraCreated: generatedChildren,
-      );
-      if (validation.diagnostics.isNotEmpty) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: validation.diagnostics,
-          ),
-          staged: null,
-        );
-      }
-
-      if (args.dryRun) {
-        return (
-          done: _writeSuccessResult(
-            json: args.json,
-            id: id,
-            status: candidate.targetStatus,
-            revision: validation.revision!,
-            preview: true,
-            note: transition.successNote,
-            extraData: extraResultData,
-          ),
-          staged: null,
-        );
-      }
-
-      final configErr = await _verifyConfigurationUnchanged(id);
-      if (configErr != null) {
-        return (
-          done: _errorResult(
-            code: 1,
-            json: args.json,
-            diagnostics: [configErr],
-          ),
-          staged: null,
-        );
-      }
-
-      final saved = await snapshot.replace(
-        id,
-        expectedRevision,
-        candidate.item,
-      );
-      for (final child in generatedChildren) {
-        await snapshot.create(child);
-      }
-      final parentHint = _computeClosedParentHint(
-        snapshot: snapshot,
-        kindSpec: kindSpec,
-        previousStatus: currentStatus,
-        newStatus: candidate.targetStatus,
-        savedItem: saved.item,
-      );
-      return (
-        done: _writeSuccessResult(
+    final phase1 = await _guard
+        .execute<
+          ({
+            String id,
+            KindSpec kindSpec,
+            TransitionSpec transition,
+            String currentStatus,
+            GraphSnapshot graph,
+            List<Stored> existingRecords,
+            List<SnapshotFingerprintEntry> beforeFingerprint,
+            Map<String, Object?> eventFields,
+            Map<String, String> sectionEdits,
+            Map<String, Object?> extraResultData,
+            List<String> promptSections,
+            bool needsInteractivePrompt,
+            String? promptText,
+            bool hasAsyncHandlers,
+            bool hasAsyncPrepare,
+            String? rawInput,
+            ApprovalChannelSpec? approvalBinding,
+            String? approvalRef,
+            Fields? approvalSubject,
+            bool skipTerminalConfirm,
+          })
+        >(
+          readStore: store,
+          publicationStore: _publicationStoreFor(store),
+          mode: GuardedMode.standard,
+          dryRun: args.dryRun,
           json: args.json,
-          id: id,
-          status: candidate.targetStatus,
-          revision: saved.revision,
-          preview: false,
-          note: transition.successNote,
-          extraData: extraResultData,
-          parentHint: parentHint,
-        ),
-        staged: null,
-      );
-    });
+          location: action,
+          decide: (view) async {
+            final graph = view.graph;
+            final existingRecords = view.records;
+            final beforeFingerprint = view.fingerprint;
 
-    if (phase1.done != null) return phase1.done!;
-    final staged = phase1.staged!;
+            final resolved = resolveGlobalId(graph, targetInput);
+            if (!resolved.isOk) {
+              return GuardedDone(
+                _errorResult(
+                  code: resolved.failure!.code,
+                  json: args.json,
+                  diagnostics: [resolved.failure!.diagnostic],
+                ),
+              );
+            }
+
+            final id = resolved.id!;
+            final stored = graph.byId[id]!;
+            final kindSpec = graph.kindOf(id);
+            final currentStatus = graph.statusOf(id);
+            final transition =
+                kindSpec.transitionFor(action, currentStatus) ??
+                kindSpec.transitions[action];
+            if (transition == null) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [
+                    Diagnostic(
+                      location: id,
+                      rule: 'states.transition',
+                      reason:
+                          'Action "$action" is not defined for kind "${kindSpec.name}".',
+                      repair: 'Choose an action valid for "${kindSpec.name}".',
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final requestedChannel = args.options['approval-channel'];
+            final requestedRef = args.options['approval-ref'];
+            ApprovalChannelSpec? approvalBinding;
+            if (transition.approvals.isNotEmpty) {
+              final found = requestedChannel != null
+                  ? transition.approvalById(requestedChannel)
+                  : (workflow.terminalApprovalProvider == null
+                        ? null
+                        : transition.approvalByProvider(
+                            workflow.terminalApprovalProvider!,
+                          ));
+              if (found == null) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: id,
+                        field: 'approval-channel',
+                        rule: 'approval.channel',
+                        reason: requestedChannel == null
+                            ? '"$action" requires an explicit --approval-channel.'
+                            : 'Approval channel "$requestedChannel" is not allowed for "$action".',
+                        repair:
+                            'Use one of: ${transition.approvals.map((a) => a.id).join(', ')}.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+              if (found.provider == workflow.terminalApprovalProvider) {
+                if (requestedRef != null) {
+                  return GuardedDone(
+                    _errorResult(
+                      code: 1,
+                      json: args.json,
+                      diagnostics: [
+                        Diagnostic(
+                          location: id,
+                          field: 'approval-ref',
+                          rule: 'approval.mixed_input',
+                          reason: 'Terminal approval channel does not accept --approval-ref.',
+                          repair: 'Omit --approval-ref when approving at a terminal.',
+                        ),
+                      ],
+                    ),
+                  );
+                }
+              } else {
+                if (requestedRef == null || requestedRef.trim().isEmpty) {
+                  return GuardedDone(
+                    _errorResult(
+                      code: 1,
+                      json: args.json,
+                      diagnostics: [
+                        Diagnostic(
+                          location: id,
+                          field: 'approval-ref',
+                          rule: 'approval.missing_ref',
+                          reason:
+                              'External approval channel "${found.id}" requires a nonblank --approval-ref.',
+                          repair:
+                              'Pass --approval-ref <reference> for channel "${found.id}".',
+                        ),
+                      ],
+                    ),
+                  );
+                }
+              }
+              approvalBinding = found;
+            } else if (requestedChannel != null || requestedRef != null) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [
+                    Diagnostic(
+                      location: id,
+                      field: requestedChannel != null
+                          ? 'approval-channel'
+                          : 'approval-ref',
+                      rule: 'approval.unsupported',
+                      reason:
+                          'Action "$action" does not declare approval channels.',
+                      repair: 'Omit --approval-channel and --approval-ref.',
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            final skipTerminalConfirm =
+                approvalBinding != null &&
+                approvalBinding.provider != workflow.terminalApprovalProvider;
+
+            final checkError = await _checkTransitionSyncPreconditions(
+              graph: graph,
+              id: id,
+              expectedRevision: expectedRevision,
+              transition: transition,
+              actor: actor,
+              cliOptions: args.options,
+              terminal: terminal,
+              readText: readText,
+              skipTerminalConfirm: skipTerminalConfirm,
+            );
+            if (checkError.error != null) {
+              return GuardedDone(
+                _errorResult(
+                  code: checkError.error!.code,
+                  json: args.json,
+                  diagnostics: checkError.error!.diagnostics,
+                ),
+              );
+            }
+
+            final extraEventFields = Map<String, Object?>.from(
+              checkError.eventFields,
+            );
+            final sectionEdits = Map<String, String>.from(
+              checkError.sectionEdits,
+            );
+            final extraResultData = Map<String, Object?>.from(
+              checkError.extraResultData,
+            );
+            final promptSections = <String>[];
+            for (final checkName in transition.checks) {
+              final registered = registry.lookup(checkName);
+              if (registered.augmentPrompt != null) {
+                final aug = registered.augmentPrompt!(
+                  PromptAugmentContext(
+                    graph: graph,
+                    id: id,
+                    transition: transition,
+                  ),
+                );
+                if (aug.promptSection != null &&
+                    aug.promptSection!.isNotEmpty) {
+                  promptSections.add(aug.promptSection!);
+                }
+                final mergeError = _mergeExtraResultData(
+                  target: extraResultData,
+                  incoming: aug.extraResultData,
+                  id: id,
+                  checkName: checkName,
+                  action: transition.action,
+                );
+                if (mergeError != null) {
+                  return GuardedDone(
+                    _errorResult(
+                      code: 1,
+                      json: args.json,
+                      diagnostics: [mergeError],
+                    ),
+                  );
+                }
+              }
+            }
+
+            final needsInteractivePrompt =
+                !skipTerminalConfirm &&
+                (transition.checks.any(
+                      (name) =>
+                          registry.lookup(name).requiresInteractiveTerminal,
+                    ) ||
+                    (approvalBinding != null &&
+                        approvalBinding.provider ==
+                            workflow.terminalApprovalProvider));
+            final replay = graph.replays[id]!;
+            final hasAsyncHandlers = _transitionHasAsyncHandlers(
+              kindSpec,
+              transition,
+              currentStatus,
+              replay.statusBeforeLatestBlock,
+            );
+            final hasAsyncPrepare = transition.checks.any((name) {
+              final reg = registry.lookup(name);
+              return reg.prepareAsync != null ||
+                  reg.prepareApprovalAsync != null;
+            });
+            final hasApprovalPrepare = transition.checks.any(
+              (name) => registry.lookup(name).prepareApprovalAsync != null,
+            );
+
+            Fields? approvalSubject;
+            if (approvalBinding != null && !hasApprovalPrepare) {
+              try {
+                approvalSubject = buildApprovalSubject(
+                  graph: graph,
+                  id: id,
+                  transition: transition,
+                );
+              } on FormatException catch (error) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [
+                      Diagnostic(
+                        location: id,
+                        rule: 'approval.subject',
+                        reason: error.message,
+                        repair: 'Ensure the item has a current passing review with locks.',
+                      ),
+                    ],
+                  ),
+                );
+              }
+            }
+
+            if (hasAsyncHandlers ||
+                hasAsyncPrepare ||
+                needsInteractivePrompt ||
+                approvalBinding != null) {
+              String? promptText;
+              if (needsInteractivePrompt &&
+                  !args.dryRun &&
+                  !hasApprovalPrepare) {
+                final promptBuffer = StringBuffer()
+                  ..writeln('Confirm $action of "${stored.item.title}" ($id)')
+                  ..writeln('Revision: ${stored.revision}')
+                  ..writeln('Review: ${replay.latestPassReview}');
+                for (final section in promptSections) {
+                  promptBuffer.write(section);
+                  if (!section.endsWith('\n')) {
+                    promptBuffer.writeln();
+                  }
+                }
+                promptBuffer.write(
+                  'Type "$action $id" (or a unique prefix of at least 8 hex digits) to confirm: ',
+                );
+                promptText = promptBuffer.toString();
+              }
+              return GuardedHandoff((
+                id: id,
+                kindSpec: kindSpec,
+                transition: transition,
+                currentStatus: currentStatus,
+                graph: graph,
+                existingRecords: existingRecords,
+                beforeFingerprint: beforeFingerprint,
+                eventFields: extraEventFields,
+                sectionEdits: sectionEdits,
+                extraResultData: extraResultData,
+                promptSections: promptSections,
+                needsInteractivePrompt: needsInteractivePrompt,
+                promptText: promptText,
+                hasAsyncHandlers: hasAsyncHandlers,
+                hasAsyncPrepare: hasAsyncPrepare,
+                rawInput: checkError.rawInput,
+                approvalBinding: approvalBinding,
+                approvalRef: requestedRef,
+                approvalSubject: approvalSubject,
+                skipTerminalConfirm: skipTerminalConfirm,
+              ));
+            }
+
+            // Fast path: purely synchronous built-in gates, no triggers, no prompt.
+            String? selectedTargetStatus;
+            if (transition.edges.isNotEmpty) {
+              final inputEvidence = _collectCliInputEvidence(
+                transition,
+                args.options,
+              );
+              final selection = await selectTransitionEdge(
+                graph: graph,
+                id: id,
+                transition: transition,
+                currentStatus: currentStatus,
+                actor: actor,
+                terminal: terminal,
+                inputEvidence: inputEvidence,
+                preview: args.dryRun,
+              );
+              if (selection.error != null) {
+                return GuardedDone(
+                  _errorResult(
+                    code: 1,
+                    json: args.json,
+                    diagnostics: [selection.error!],
+                  ),
+                );
+              }
+              selectedTargetStatus = selection.targetStatus;
+            }
+
+            final timestamp = formatUtcTimestamp(now());
+            final effectiveTargetStatus =
+                selectedTargetStatus ??
+                (transition.restoreBeforeBlock
+                    ? replay.statusBeforeLatestBlock!
+                    : transition.to!);
+            final generatedChildren = _prepareReleaseIfNeeded(
+              graph: graph,
+              id: id,
+              kindSpec: kindSpec,
+              targetStatus: effectiveTargetStatus,
+              actor: actor,
+              timestamp: timestamp,
+              eventFields: extraEventFields,
+            );
+            final candidate = _buildTransitionCandidate(
+              graph: graph,
+              id: id,
+              transition: transition,
+              actor: actor,
+              cliOptions: args.options,
+              timestamp: timestamp,
+              extraEventFields: extraEventFields,
+              sectionEdits: sectionEdits,
+              overrideTargetStatus: selectedTargetStatus,
+            );
+
+            final needAfterGraph =
+                !kindSpec.isClosed(currentStatus) &&
+                kindSpec.isClosed(candidate.targetStatus) &&
+                candidate.item.fields['parent'] != null;
+
+            return GuardedPublish(
+              id: id,
+              candidate: candidate.item,
+              replaceId: id,
+              expectedRevision: expectedRevision,
+              generatedChildren: generatedChildren,
+              needAfterGraph: needAfterGraph,
+              onCommitted: (committed) {
+                final parentHint =
+                    committed.preview || committed.afterGraph == null
+                    ? null
+                    : _computeClosedParentHint(
+                        afterGraph: committed.afterGraph,
+                        kindSpec: kindSpec,
+                        previousStatus: currentStatus,
+                        newStatus: candidate.targetStatus,
+                        savedItem: committed.stored!.item,
+                      );
+                return _writeSuccessResult(
+                  json: args.json,
+                  id: id,
+                  status: candidate.targetStatus,
+                  revision: committed.revision,
+                  preview: committed.preview,
+                  note: transition.successNote,
+                  extraData: extraResultData,
+                  parentHint: parentHint,
+                );
+              },
+            );
+          },
+        );
+
+    if (phase1.result != null) return phase1.result!;
+    final staged = phase1.handoff!;
 
     // Phase 2: evaluate gates, trigger actions, and optional terminal
     // confirmation strictly outside the store lock.
@@ -3650,7 +3546,7 @@ class DandoriEngine {
 
     // Phase 3: reacquire lock, verify configuration & snapshot unchanged, and
     // commit one atomic replacement without retrying or rerunning handlers.
-    return await store.locked((snapshot) async {
+    return await _publicationStoreFor(store).locked((snapshot) async {
       final configErr = await _verifyConfigurationUnchanged(id);
       if (configErr != null) {
         return _errorResult(code: 1, json: args.json, diagnostics: [configErr]);
@@ -4370,20 +4266,6 @@ class DandoriEngine {
     return derived.children;
   }
 
-  Future<({GraphSnapshot graph, Diagnostic? error})>
-  _recoverPendingReleasesInLock(Snapshot snapshot, GraphSnapshot graph) async {
-    final pending = inspectPendingReleases(graph);
-    if (pending.isEmpty) return (graph: graph, error: null);
-    for (final p in pending) {
-      final rec = reconstructMissingChildren(graph, p.rootId);
-      if (rec.error != null) return (graph: graph, error: rec.error);
-      for (final child in rec.missingChildren) {
-        await snapshot.create(child);
-      }
-    }
-    return (graph: _analyzeSnapshot(snapshot), error: null);
-  }
-
   Future<({String? text, Diagnostic? error})> _readUtf8Text(
     String path,
     Future<List<int>> Function(String path) readText, {
@@ -4568,14 +4450,19 @@ class DandoriEngine {
     }
   }
 
-  String _generateUniqueId(String prefix, Set<String> existingIds) {
+  String _defaultNextId(String prefix) {
     final random = Random.secure();
+    final buffer = StringBuffer('$prefix-');
+    for (var i = 0; i < 16; i++) {
+      buffer.write(random.nextInt(256).toRadixString(16).padLeft(2, '0'));
+    }
+    return buffer.toString();
+  }
+
+  String _generateUniqueId(String prefix, Set<String> existingIds) {
+    final generator = nextId ?? _defaultNextId;
     while (true) {
-      final buffer = StringBuffer('$prefix-');
-      for (var i = 0; i < 16; i++) {
-        buffer.write(random.nextInt(256).toRadixString(16).padLeft(2, '0'));
-      }
-      final candidate = buffer.toString();
+      final candidate = generator(prefix);
       if (!existingIds.contains(candidate)) {
         return candidate;
       }
@@ -4662,7 +4549,8 @@ class DandoriEngine {
   }
 
   ParentGuidance? _computeClosedParentHint({
-    required Snapshot snapshot,
+    Snapshot? snapshot,
+    GraphSnapshot? afterGraph,
     required KindSpec kindSpec,
     required String previousStatus,
     required String newStatus,
@@ -4673,9 +4561,9 @@ class DandoriEngine {
     }
     final parentId = savedItem.fields['parent'] as String?;
     if (parentId == null) return null;
-    final afterGraph = _analyzeSnapshot(snapshot);
-    if (!afterGraph.byId.containsKey(parentId)) return null;
-    return buildWaitingParentGuidanceDetails(afterGraph, parentId);
+    final resolvedGraph = afterGraph ?? _analyzeSnapshot(snapshot!);
+    if (!resolvedGraph.byId.containsKey(parentId)) return null;
+    return buildWaitingParentGuidanceDetails(resolvedGraph, parentId);
   }
 
   Result _writeSuccessResult({
