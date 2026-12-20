@@ -2391,7 +2391,7 @@ Future<Result> _withProjectSetupLock({
 
   RandomAccessFile? handle;
   try {
-    handle = File(lockPath).openSync(mode: FileMode.write);
+    handle = File(lockPath).openSync(mode: FileMode.append);
     handle.lockSync(FileLock.exclusive);
   } on FileSystemException catch (error) {
     if (handle != null) {
@@ -2425,14 +2425,6 @@ Future<Result> _withProjectSetupLock({
       handle.closeSync();
     } on FileSystemException {
       // Best-effort close.
-    }
-    try {
-      if (FileSystemEntity.typeSync(lockPath, followLinks: false) ==
-          FileSystemEntityType.file) {
-        File(lockPath).deleteSync();
-      }
-    } on FileSystemException {
-      // Best-effort cleanup.
     }
   }
 }
