@@ -185,7 +185,14 @@ const Set<String> _guardKeys = {'id', 'name', 'params'};
 const Set<String> _approvalBindingKeys = {'id', 'provider'};
 const Set<String> _loopKeys = {'id', 'limit'};
 const Set<String> _providerKeys = {'id'};
-const Set<String> _skillKeys = {'id', 'version', 'directory', 'sha256'};
+const Set<String> _skillKeys = {
+  'id',
+  'version',
+  'directory',
+  'sha256',
+  'companions',
+};
+const Set<String> _skillCompanionKeys = {'name', 'sha256'};
 const Set<String> _triggerKeys = {'id', 'on', 'actions'};
 const Set<String> _actionBindingKeys = {'id', 'name', 'params', 'outputs'};
 const Set<String> _outputsKeys = {'sections', 'evidence'};
@@ -1237,6 +1244,37 @@ class _WorkflowCompiler {
             'Skill "$id" sha256 "$sha" must be 64 lowercase hex digits.',
           );
         }
+        final companions = <String, String>{};
+        final seenCompanionLowerNames = <String>{};
+        final companionsNode = _optList(map, 'companions');
+        if (companionsNode != null) {
+          for (final compItem in companionsNode.items) {
+            final compMap = _asMap(compItem, 'skill companion');
+            _checkClosedKeys(compMap, _skillCompanionKeys, 'skill companion');
+            final compNameNode = compMap['name'];
+            final compName = _reqString(compMap, 'name');
+            try {
+              validateSkillCompanionName(compName, id);
+            } on FormatException catch (e) {
+              _fail(compNameNode!, e.message);
+            }
+            if (!seenCompanionLowerNames.add(compName.toLowerCase())) {
+              _fail(
+                compNameNode!,
+                'Skill "$id" declares duplicate or case-colliding companion "$compName".',
+              );
+            }
+            final compShaNode = compMap['sha256'];
+            final compSha = _reqString(compMap, 'sha256');
+            if (!digestHexPattern.hasMatch(compSha)) {
+              _fail(
+                compShaNode!,
+                'Skill "$id" companion "$compName" sha256 "$compSha" must be 64 lowercase hex digits.',
+              );
+            }
+            companions[compName] = compSha;
+          }
+        }
         final sourceLayer = dirNode!.sourceName;
         final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
         final spec = SkillSpec(
@@ -1244,6 +1282,7 @@ class _WorkflowCompiler {
           version: version,
           directory: directory,
           sha256: sha,
+          companions: Map<String, String>.unmodifiable(companions),
           sourceLayer: sourceLayer,
           resourcePath: resourcePath,
         );
