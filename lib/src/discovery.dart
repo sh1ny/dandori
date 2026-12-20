@@ -69,6 +69,7 @@ IdResolution resolveGlobalId(
   GraphSnapshot graph,
   String raw, {
   String field = 'id',
+  Iterable<String> extraIds = const [],
 }) {
   final match = _idPrefixPattern.firstMatch(raw);
   if (match == null) {
@@ -104,7 +105,7 @@ IdResolution resolveGlobalId(
     );
   }
 
-  final allIds = graph.byId.keys.toList()..sort();
+  final allIds = <String>{...graph.byId.keys, ...extraIds}.toList()..sort();
   final matches = <String>[];
   for (final id in allIds) {
     if (marker != null) {

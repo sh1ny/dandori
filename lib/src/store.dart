@@ -43,6 +43,17 @@ abstract interface class DiagnosticSnapshot implements Snapshot {
   List<Diagnostic> get storeDiagnostics;
 }
 
+/// Optional interface for snapshots that defer store initialization and
+/// lock acquisition until a live write is about to proceed.
+abstract interface class WritePreparableSnapshot implements Snapshot {
+  /// Acquires real store exclusion for a lazily uncreated store and reloads
+  /// any concurrently written records. Returns `true` when the supposed empty
+  /// view changed before exclusion was acquired (when [throwOnChanged] is
+  /// false), or throws [StorageException] when [throwOnChanged] is true or the
+  /// reloaded store is invalid.
+  bool prepareForWrite({bool throwOnChanged = true});
+}
+
 /// Local filesystem store backed by a [DocumentCodec] and [Workflow].
 class MarkdownStore implements Store {
   MarkdownStore(this.root, {required this.codec});
@@ -289,7 +300,7 @@ class _LockHandle {
   }
 }
 
-class _MarkdownSnapshot implements DiagnosticSnapshot {
+class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
   _MarkdownSnapshot({
     required this.storeRoot,
     required Directory? plansDir,
@@ -806,36 +817,51 @@ class _MarkdownSnapshot implements DiagnosticSnapshot {
   }
 
   @override
-  Future<Stored> create(Item item) async {
-    if (!_storeExists) {
-      // Acquire the exclusive lock before writing, then reload any records
-      // created by a concurrent first-create writer and re-validate.
-      final initialized = ensureLockedStore!();
-      _plansDir = Directory(_join(initialized.dandoriDir.path, 'plans'));
-      final fresh = _MarkdownSnapshot.load(
-        rootDir: initialized.rootDir,
-        dandoriDir: initialized.dandoriDir,
-        codec: codec,
-        needsFirstInitGitignore: !initialized.lockExistedBefore,
+  bool prepareForWrite({bool throwOnChanged = true}) {
+    if (_storeExists) return false;
+    // Acquire the exclusive lock before writing, then reload any records
+    // created by a concurrent first-create writer and require the supposed
+    // empty view to still be empty and valid.
+    final initialized = ensureLockedStore!();
+    _plansDir = Directory(_join(initialized.dandoriDir.path, 'plans'));
+    final fresh = _MarkdownSnapshot.load(
+      rootDir: initialized.rootDir,
+      dandoriDir: initialized.dandoriDir,
+      codec: codec,
+      needsFirstInitGitignore: !initialized.lockExistedBefore,
+    );
+    rows
+      ..clear()
+      ..addAll(fresh.rows);
+    pathsById
+      ..clear()
+      ..addAll(fresh.pathsById);
+    storeDiagnostics
+      ..clear()
+      ..addAll(fresh.storeDiagnostics);
+    _storeExists = true;
+    _needsFirstInitGitignore = fresh._needsFirstInitGitignore;
+    if (storeDiagnostics.isNotEmpty) {
+      throw StorageException(
+        'Store became invalid before first create completed: ${storeDiagnostics.first.reason}',
+        location: storeDiagnostics.first.location,
       );
-      rows
-        ..clear()
-        ..addAll(fresh.rows);
-      pathsById
-        ..clear()
-        ..addAll(fresh.pathsById);
-      storeDiagnostics
-        ..clear()
-        ..addAll(fresh.storeDiagnostics);
-      _storeExists = true;
-      _needsFirstInitGitignore = fresh._needsFirstInitGitignore;
-      if (storeDiagnostics.isNotEmpty) {
+    }
+    if (rows.isNotEmpty) {
+      if (throwOnChanged) {
         throw StorageException(
-          'Store became invalid before first create completed: ${storeDiagnostics.first.reason}',
-          location: storeDiagnostics.first.location,
+          'Store changed before first create completed: expected an empty store.',
+          location: storeRoot,
         );
       }
+      return true;
     }
+    return false;
+  }
+
+  @override
+  Future<Stored> create(Item item) async {
+    prepareForWrite();
 
     if (_needsFirstInitGitignore) {
       _needsFirstInitGitignore = false;

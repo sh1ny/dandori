@@ -233,97 +233,461 @@ typedef PendingRelease = ({
   List<({String id, String digest})> missing,
 });
 
-/// Inspects [graph] for any root carrying a sealed `release` receipt whose
-/// generated children are not all present in [graph]. Never mutates storage.
-List<PendingRelease> inspectPendingReleases(GraphSnapshot graph) {
-  final pending = <PendingRelease>[];
+typedef IndexedReleaseRoot = ({
+  String rootId,
+  Fields event,
+  Fields release,
+  List<({String id, String digest})> entries,
+  List<({String id, String digest})> missing,
+  List<Diagnostic> errors,
+});
+
+typedef ReleaseIndex = ({
+  Map<String, IndexedReleaseRoot> byRoot,
+  Map<String, Set<String>> ownersByChildId,
+  Set<String> reservedMissingIds,
+});
+
+/// Indexes all release receipts in [graph] once per view, checking receipt
+/// shape, within-receipt and cross-receipt duplicate IDs, and parent ownership
+/// of present children. Never mutates storage or runs derivation.
+ReleaseIndex indexReleaseReceipts(GraphSnapshot graph) {
+  final byRoot = <String, IndexedReleaseRoot>{};
+  final ownersByChildId = <String, Set<String>>{};
+  final errorsByRoot = <String, List<Diagnostic>>{};
+  final entriesByRoot = <String, List<({String id, String digest})>>{};
+  final missingByRoot = <String, List<({String id, String digest})>>{};
+  final foundByRoot = <String, ({Fields event, Fields release})>{};
+
   for (final id in graph.orderedIds) {
     final stored = graph.byId[id]!;
-    final kindSpec = graph.kindOf(id);
-    if (kindSpec.generatedChildKind == null) continue;
     final found = findReleaseReceipt(stored.item);
     if (found == null) continue;
-    final rawChildren = found.release['children'];
-    if (rawChildren is! List) continue;
+    foundByRoot[id] = found;
+    final errors = <Diagnostic>[];
+    final entries = <({String id, String digest})>[];
     final missing = <({String id, String digest})>[];
-    for (final entry in rawChildren) {
-      if (entry is Map<String, Object?> &&
-          entry['id'] is String &&
-          entry['digest'] is String) {
-        final cid = entry['id'] as String;
-        if (!graph.byId.containsKey(cid)) {
-          missing.add((id: cid, digest: entry['digest'] as String));
+    errorsByRoot[id] = errors;
+    entriesByRoot[id] = entries;
+    missingByRoot[id] = missing;
+
+    final event = found.event;
+    final release = found.release;
+    final person = event['person'];
+    final agent = event['agent'];
+    final at = release['at'];
+    final rawChildren = release['children'];
+
+    if (person is! String ||
+        person.isEmpty ||
+        (agent != null && agent is! String) ||
+        at is! String ||
+        at.isEmpty ||
+        rawChildren is! List) {
+      errors.add(
+        Diagnostic(
+          location: id,
+          field: 'release',
+          rule: 'release.invalid_receipt',
+          reason: 'Root "$id" has a malformed release receipt.',
+          repair: 'Restore the unmodified sealed root from a trusted checkout before retrying.',
+        ),
+      );
+      continue;
+    }
+
+    var shapeInvalid = false;
+    final seenInRoot = <String>{};
+    for (final raw in rawChildren) {
+      if (raw is! Map<String, Object?>) {
+        shapeInvalid = true;
+        break;
+      }
+      final cid = raw['id'];
+      final digest = raw['digest'];
+      if (cid is! String ||
+          cid.isEmpty ||
+          digest is! String ||
+          digest.isEmpty) {
+        shapeInvalid = true;
+        break;
+      }
+      if (!seenInRoot.add(cid)) {
+        errors.add(
+          Diagnostic(
+            location: id,
+            field: 'release',
+            rule: 'release.duplicate_id',
+            reason:
+                'Release receipt on "$id" lists duplicate generated child ID "$cid".',
+            repair: 'Restore the unmodified sealed root from a trusted checkout before retrying.',
+          ),
+        );
+        continue;
+      }
+      entries.add((id: cid, digest: digest));
+      ownersByChildId.putIfAbsent(cid, () => <String>{}).add(id);
+    }
+
+    if (shapeInvalid) {
+      errors.add(
+        Diagnostic(
+          location: id,
+          field: 'release',
+          rule: 'release.invalid_receipt',
+          reason:
+              'Root "$id" has a malformed child entry in its release receipt.',
+          repair: 'Restore the unmodified sealed root from a trusted checkout before retrying.',
+        ),
+      );
+      continue;
+    }
+
+    for (final entry in entries) {
+      final existing = graph.byId[entry.id];
+      if (existing != null) {
+        final actualParent = existing.item.fields['parent'];
+        if (actualParent != id) {
+          errors.add(
+            Diagnostic(
+              location: id,
+              field: 'release',
+              rule: 'release.wrong_parent',
+              reason:
+                  'Release receipt on "$id" expects child "${entry.id}", but "${entry.id}" already exists under parent "$actualParent".',
+              repair:
+                  'Resolve the conflicting record "${entry.id}" without overwriting it, then retry.',
+            ),
+          );
         }
+      } else {
+        missing.add(entry);
       }
     }
-    if (missing.isNotEmpty) {
-      pending.add((rootId: id, missing: missing));
+  }
+
+  for (final entry in ownersByChildId.entries) {
+    if (entry.value.length > 1) {
+      final owners = entry.value.toList()..sort();
+      for (final ownerRoot in owners) {
+        errorsByRoot[ownerRoot]!.add(
+          Diagnostic(
+            location: ownerRoot,
+            field: 'release',
+            rule: 'release.duplicate_id',
+            reason:
+                'Generated child ID "${entry.key}" is claimed by multiple release receipts: ${owners.join(', ')}.',
+            repair: 'Resolve the conflicting release receipts before mutating these roots.',
+          ),
+        );
+      }
+    }
+  }
+
+  final reservedMissingIds = <String>{};
+  for (final id in foundByRoot.keys) {
+    final found = foundByRoot[id]!;
+    final missing = missingByRoot[id]!;
+    for (final m in missing) {
+      reservedMissingIds.add(m.id);
+    }
+    byRoot[id] = (
+      rootId: id,
+      event: found.event,
+      release: found.release,
+      entries: entriesByRoot[id]!,
+      missing: missing,
+      errors: errorsByRoot[id]!,
+    );
+  }
+
+  return (
+    byRoot: byRoot,
+    ownersByChildId: ownersByChildId,
+    reservedMissingIds: reservedMissingIds,
+  );
+}
+
+/// Inspects [graph] for any root carrying a sealed `release` receipt whose
+/// generated children are not all present in [graph] (or whose receipt has
+/// structural/ownership errors). Never mutates storage.
+List<PendingRelease> inspectPendingReleases(GraphSnapshot graph) {
+  final index = indexReleaseReceipts(graph);
+  final pending = <PendingRelease>[];
+  for (final id in graph.orderedIds) {
+    final entry = index.byRoot[id];
+    if (entry == null) continue;
+    if (entry.missing.isNotEmpty || entry.errors.isNotEmpty) {
+      pending.add((rootId: id, missing: entry.missing));
     }
   }
   return pending;
 }
 
+Diagnostic? _buildSourceDriftDiagnostic(
+  GraphSnapshot graph,
+  String rootId,
+  Fields event,
+) {
+  final policyState = proposalPolicyStateOf(graph, rootId);
+  final rawPinned = policyState?.pinnedPolicy?['sources'];
+  if (rawPinned is! List || rawPinned.isEmpty) return null;
+
+  final pinned = <({String name, String sha256})>[];
+  for (final raw in rawPinned) {
+    if (raw is Map<String, Object?> &&
+        raw['name'] is String &&
+        raw['sha256'] is String) {
+      pinned.add((
+        name: raw['name'] as String,
+        sha256: raw['sha256'] as String,
+      ));
+    }
+  }
+  if (pinned.isEmpty) return null;
+
+  final loaded = graph.workflow.policySources;
+  if (loaded.isEmpty) return null;
+
+  var identical = pinned.length == loaded.length;
+  if (identical) {
+    for (var i = 0; i < pinned.length; i++) {
+      if (pinned[i].name != loaded[i].name ||
+          pinned[i].sha256 != loaded[i].sha256) {
+        identical = false;
+        break;
+      }
+    }
+  }
+  if (identical) return null;
+
+  final pinnedByName = {for (final s in pinned) s.name: s.sha256};
+  final loadedByName = {for (final s in loaded) s.name: s.sha256};
+  final changes = <String>[];
+  for (final s in loaded) {
+    final prev = pinnedByName[s.name];
+    if (prev == null) {
+      changes.add('added ${s.name} (${s.sha256})');
+    } else if (prev != s.sha256) {
+      changes.add('changed ${s.name} ($prev -> ${s.sha256})');
+    }
+  }
+  for (final s in pinned) {
+    if (!loadedByName.containsKey(s.name)) {
+      changes.add('missing ${s.name} (${s.sha256})');
+    }
+  }
+  if (changes.isEmpty) {
+    changes.add('reordered layers');
+  }
+
+  final pinnedList = pinned.map((s) => '${s.name}=${s.sha256}').join(', ');
+  final loadedList = loaded.map((s) => '${s.name}=${s.sha256}').join(', ');
+  final releaseAt = event['at'];
+  final releasePerson = event['person'];
+  final releaseAgent = event['agent'];
+  final actorDesc = releaseAgent != null
+      ? '$releasePerson (agent: $releaseAgent)'
+      : '$releasePerson';
+
+  return Diagnostic(
+    location: rootId,
+    field: 'release',
+    rule: 'release.source_drift',
+    reason:
+        'Loaded workflow sources differ from submit-pinned sources for "$rootId" '
+        '(released at $releaseAt by $actorDesc): ${changes.join('; ')}. '
+        'Submit sources: [$pinnedList]. Loaded sources: [$loadedList].',
+    repair:
+        'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+  );
+}
+
 /// Deterministically reconstructs only the missing generated children for
 /// [rootId] from its sealed `release` receipt, verifying every reconstructed
 /// digest against the receipt before returning.
-({List<Item> missingChildren, Diagnostic? error}) reconstructMissingChildren(
+({List<Item> missingChildren, List<Diagnostic> errors})
+reconstructPendingRelease(
   GraphSnapshot graph,
-  String rootId,
-) {
+  String rootId, {
+  ReleaseIndex? index,
+}) {
+  final idx = index ?? indexReleaseReceipts(graph);
+  final entry = idx.byRoot[rootId];
+  if (entry == null) {
+    return (missingChildren: const <Item>[], errors: const <Diagnostic>[]);
+  }
+  if (entry.errors.isNotEmpty) {
+    return (missingChildren: const <Item>[], errors: entry.errors);
+  }
+  if (entry.missing.isEmpty) {
+    return (missingChildren: const <Item>[], errors: const <Diagnostic>[]);
+  }
+
   final stored = graph.byId[rootId]!;
   final kindSpec = graph.kindOf(rootId);
-  final found = findReleaseReceipt(stored.item);
-  if (found == null) {
-    return (missingChildren: const <Item>[], error: null);
+  final event = entry.event;
+  final release = entry.release;
+  final releaseAt = release['at'] as String;
+  final releasePerson = event['person'] as String;
+  final releaseAgent = event['agent'] as String?;
+  final actorDesc = releaseAgent != null
+      ? '$releasePerson (agent: $releaseAgent)'
+      : releasePerson;
+
+  if (kindSpec.generatedChildKind == null ||
+      kindSpec.generatedChildFormat == null) {
+    final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: 'release',
+          rule: 'release.derivation_failed',
+          reason:
+              'Kind "${kindSpec.name}" on "$rootId" (released at $releaseAt by $actorDesc) has no generated child specification in the loaded workflow.',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
   }
-  final event = found.event;
-  final release = found.release;
-  final rawChildren = release['children'] as List;
-  final childIds = <String>[
-    for (final entry in rawChildren.cast<Fields>()) entry['id'] as String,
-  ];
-  final expectedDigests = <String, String>{
-    for (final entry in rawChildren.cast<Fields>())
-      entry['id'] as String: entry['digest'] as String,
-  };
-  final releasingActor = ActorPair(
-    event['person'] as String,
-    event['agent'] as String?,
-  );
-  final timestamp = release['at'] as String;
+
+  final triageEval = evaluateItemTriage(stored.item, graph.codec);
+  if (triageEval == null) {
+    final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: 'release',
+          rule: 'release.derivation_failed',
+          reason:
+              'Could not evaluate rated work bullets on "$rootId" (released at $releaseAt by $actorDesc).',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
+
+  if (entry.entries.length != triageEval.ratedBullets.length) {
+    final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: 'release',
+          rule: 'release.count_mismatch',
+          reason:
+              'Release receipt on "$rootId" (released at $releaseAt by $actorDesc) records ${entry.entries.length} children, but rated work has ${triageEval.ratedBullets.length} bullets.',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
+
+  final childIds = [for (final c in entry.entries) c.id];
+  final expectedDigests = {for (final c in entry.entries) c.id: c.digest};
+  final releasingActor = ActorPair(releasePerson, releaseAgent);
   final replay = graph.replays[rootId];
-  final derived = deriveGeneratedChildren(
-    workflow: graph.workflow,
-    codec: graph.codec,
-    rootKind: kindSpec,
-    rootItem: stored.item,
-    rootId: rootId,
-    releasingActor: releasingActor,
-    sourceAuthor: replay?.createAuthor,
-    timestamp: timestamp,
-    childIds: childIds,
-  );
+
+  final ({List<Item> children, Fields receipt}) derived;
+  try {
+    derived = deriveGeneratedChildren(
+      workflow: graph.workflow,
+      codec: graph.codec,
+      rootKind: kindSpec,
+      rootItem: stored.item,
+      rootId: rootId,
+      releasingActor: releasingActor,
+      sourceAuthor: replay?.createAuthor,
+      timestamp: releaseAt,
+      childIds: childIds,
+    );
+  } catch (error) {
+    final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: 'release',
+          rule: 'release.derivation_failed',
+          reason:
+              'Failed to derive generated children for "$rootId" (released at $releaseAt by $actorDesc): $error',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
 
   final toCreate = <Item>[];
   for (final child in derived.children) {
     final cid = child.fields['id'] as String;
-    final actualDigest = graph.codec.sha256Hex(graph.codec.encode(child));
-    if (actualDigest != expectedDigests[cid]) {
+    final String actualDigest;
+    try {
+      actualDigest = graph.codec.sha256Hex(graph.codec.encode(child));
+    } catch (error) {
+      final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
       return (
         missingChildren: const <Item>[],
-        error: Diagnostic(
-          location: rootId,
-          field: 'release',
-          rule: 'release.digest_mismatch',
-          reason:
-              'Reconstructed generated child "$cid" digest "$actualDigest" does not match sealed release receipt "${expectedDigests[cid]}".',
-          repair: 'Restore the unmodified root release receipt.',
-        ),
+        errors: [
+          Diagnostic(
+            location: rootId,
+            field: 'release',
+            rule: 'release.derivation_failed',
+            reason:
+                'Failed to encode derived child "$cid" for "$rootId" (released at $releaseAt by $actorDesc): $error',
+            repair:
+                'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+          ),
+          if (drift != null) drift,
+        ],
+      );
+    }
+    if (actualDigest != expectedDigests[cid]) {
+      final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
+      return (
+        missingChildren: const <Item>[],
+        errors: [
+          Diagnostic(
+            location: rootId,
+            field: 'release',
+            rule: 'release.digest_mismatch',
+            reason:
+                'Reconstructed generated child "$cid" for "$rootId" (released at $releaseAt by $actorDesc) has digest "$actualDigest", expected "${expectedDigests[cid]}".',
+            repair:
+                'Restore the workflow files, patches, and compatible Dandori build used at release ($releaseAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+          ),
+          if (drift != null) drift,
+        ],
       );
     }
     if (!graph.byId.containsKey(cid)) {
       toCreate.add(child);
     }
   }
-  return (missingChildren: toCreate, error: null);
+  return (missingChildren: toCreate, errors: const <Diagnostic>[]);
+}
+
+/// Legacy single-error wrapper for callers expecting one diagnostic.
+({List<Item> missingChildren, Diagnostic? error}) reconstructMissingChildren(
+  GraphSnapshot graph,
+  String rootId,
+) {
+  final res = reconstructPendingRelease(graph, rootId);
+  return (
+    missingChildren: res.missingChildren,
+    error: res.errors.isEmpty ? null : res.errors.first,
+  );
 }
