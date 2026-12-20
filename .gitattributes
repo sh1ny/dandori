@@ -1,2 +1,3 @@
 .dandori/** text eol=lf
 lib/workflows/** text eol=lf
+test/fixtures/review_ad90e01/** text eol=lf

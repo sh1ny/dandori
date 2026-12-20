@@ -11,7 +11,12 @@ import 'src/workflow.dart';
 export 'src/codec.dart' show DocumentCodec, MarkdownCodec;
 export 'src/types.dart';
 export 'src/workflow.dart' show Workflow, defaultWorkflow;
-export 'src/configuration.dart';
+export 'src/configuration.dart'
+    hide
+        EffectiveWorkflow,
+        WorkflowComposer,
+        composeEffectiveWorkflow,
+        loadComposedWorkflow;
 
 final DocumentCodec _defaultCodec = MarkdownCodec(
   workflow: defaultWorkflow,

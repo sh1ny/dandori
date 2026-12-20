@@ -9,71 +9,65 @@ import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'workflow_loader.dart';
-import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
 const String _receiptFileName = '.dandori-skills-receipt.json';
 const String _stageDirName = '.dandori-skills-stage';
 const String _journalFileName = '.dandori-skills-setup-journal.json';
 
-/// Collects non-bundled skill `SKILL.md` resources from disk relative to their
-/// declaring YAML layer, strictly rejecting symbolic links and junctions.
-Future<List<WorkflowSource>> collectDiskSkillResources({
-  WorkflowSource? project,
-  String? projectDiskPath,
-  List<({WorkflowSource source, String fullPath})> patches = const [],
-}) async {
-  yaml_subset.YamlMapNode baseNode;
-  final patchNodes = <yaml_subset.YamlMapNode>[];
-  final layerBaseDirs = <String, String>{};
+typedef DiskSkillResourceLocation = ({
+  String baseDir,
+  List<String> segments,
+  String label,
+});
 
-  if (project == null) {
-    baseNode = yaml_subset.parseWorkflowYamlNode((
-      name: 'default.yaml',
-      bytes: bundledWorkflowBytes,
-    ));
-  } else {
-    final parsedProject = yaml_subset.parseWorkflowYamlNode(project);
-    final typeNode = parsedProject['type'];
-    final docType = typeNode is yaml_subset.YamlScalarNode
-        ? typeNode.value
-        : null;
-    if (projectDiskPath != null) {
-      layerBaseDirs[normalizeResourcePath(project.name)] = File(projectDiskPath)
-          .parent
-          .path;
+typedef DiskSkillDiscovery = ({
+  List<WorkflowSource> resources,
+  Map<String, DiskSkillResourceLocation> locations,
+});
+
+typedef BoundDiskSkillResource = ({
+  String resourcePath,
+  DiskSkillResourceLocation location,
+});
+
+/// Binds compiler-ordered [referencedResourcePaths] to their discovered disk
+/// [locations] once at load time. Throws [StateError] naming the unmatched
+/// path if discovery and compilation disagree.
+List<BoundDiskSkillResource> bindDiskSkillResources(
+  List<String> referencedResourcePaths,
+  Map<String, DiskSkillResourceLocation> locations,
+) {
+  final bound = <BoundDiskSkillResource>[];
+  for (final resPath in referencedResourcePaths) {
+    final location = locations[normalizeResourcePath(resPath)];
+    if (location == null) {
+      throw StateError(
+        'Internal workflow resource mismatch: compiler referenced "$resPath", '
+        'which has no discovered disk location.',
+      );
     }
-    if (docType == 'patch') {
-      baseNode = yaml_subset.parseWorkflowYamlNode((
-        name: 'default.yaml',
-        bytes: bundledWorkflowBytes,
-      ));
-      patchNodes.add(parsedProject);
-    } else if (docType == 'workflow') {
-      baseNode = parsedProject;
-    } else {
-      // Let compileWorkflowNode report the exact located error.
-      return const [];
-    }
+    bound.add((resourcePath: resPath, location: location));
   }
+  return List<BoundDiskSkillResource>.unmodifiable(bound);
+}
 
-  for (final patch in patches) {
-    layerBaseDirs[normalizeResourcePath(patch.source.name)] = File(
-      patch.fullPath,
-    ).parent.path;
-    patchNodes.add(yaml_subset.parseWorkflowYamlNode(patch.source));
-  }
-
-  final effectiveNode = patchNodes.isEmpty
-      ? baseNode
-      : applyPatchLayers(baseNode, patchNodes).document;
-
-  final skillsNode = effectiveNode['skills'];
+/// Collects non-bundled skill `SKILL.md` and companion resources from disk
+/// relative to their declaring YAML layer, rejecting symbolic links and
+/// junctions.
+Future<DiskSkillDiscovery> collectDiskSkillResources(
+  EffectiveWorkflow effective,
+) async {
+  final skillsNode = effective.document['skills'];
   if (skillsNode is! yaml_subset.YamlListNode) {
-    return const [];
+    return (
+      resources: const <WorkflowSource>[],
+      locations: const <String, DiskSkillResourceLocation>{},
+    );
   }
 
   final resources = <WorkflowSource>[];
+  final locations = <String, DiskSkillResourceLocation>{};
   final seenResourcePaths = <String>{};
 
   for (final item in skillsNode.items) {
@@ -92,30 +86,165 @@ Future<List<WorkflowSource>> collectDiskSkillResources({
     if (sourceLayer == 'default.yaml') continue;
 
     validateSkillDirectory(directory, id);
-    final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
-    if (!seenResourcePaths.add(resourcePath)) continue;
-
-    final baseDir = layerBaseDirs[normalizeResourcePath(sourceLayer)];
+    final baseDir = effective.layerBaseDirs[normalizeResourcePath(sourceLayer)];
     if (baseDir == null) continue;
 
-    final filePath = _resolveSafeDiskPath(baseDir, [
-      ...directory.split('/'),
-      'SKILL.md',
-    ], label: 'Skill "$id" source');
-    final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
-    if (fileType == FileSystemEntityType.notFound) {
-      throw FormatException('Missing skill file "$filePath" for skill "$id".');
-    }
-    if (fileType != FileSystemEntityType.file) {
-      throw FormatException(
-        'Skill "$id" source "$filePath" is not a regular file.',
+    final resourcePath = normalizeResourcePath(
+      resolveSkillResourcePath(sourceLayer, directory),
+    );
+    if (seenResourcePaths.add(resourcePath)) {
+      final location = (
+        baseDir: baseDir,
+        segments: List<String>.unmodifiable([
+          ...directory.split('/'),
+          'SKILL.md',
+        ]),
+        label: 'Skill "$id" source',
       );
+      final filePath = _resolveSafeDiskPath(
+        location.baseDir,
+        location.segments,
+        label: location.label,
+      );
+      final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
+      if (fileType == FileSystemEntityType.notFound) {
+        throw FormatException(
+          'Missing skill file "$filePath" for skill "$id".',
+        );
+      }
+      if (fileType != FileSystemEntityType.file) {
+        throw FormatException(
+          'Skill "$id" source "$filePath" is not a regular file.',
+        );
+      }
+      final bytes = await File(filePath).readAsBytes();
+      resources.add((name: resourcePath, bytes: bytes));
+      locations[resourcePath] = location;
     }
-    final bytes = await File(filePath).readAsBytes();
-    resources.add((name: resourcePath, bytes: bytes));
+
+    final companionsNode = item['companions'];
+    if (companionsNode is yaml_subset.YamlListNode) {
+      final seenCompLower = <String>{};
+      for (final compItem in companionsNode.items) {
+        if (compItem is! yaml_subset.YamlMapNode) continue;
+        final nameNode = compItem['name'];
+        if (nameNode is! yaml_subset.YamlScalarNode ||
+            nameNode.value is! String) {
+          continue;
+        }
+        final compName = nameNode.value as String;
+        validateSkillCompanionName(compName, id);
+        if (!seenCompLower.add(compName.toLowerCase())) {
+          throw FormatException(
+            'Skill "$id" declares duplicate or case-colliding companion "$compName".',
+          );
+        }
+        final compResourcePath = normalizeResourcePath(
+          resolveSkillCompanionResourcePath(sourceLayer, directory, compName),
+        );
+        if (!seenResourcePaths.add(compResourcePath)) continue;
+        final location = (
+          baseDir: baseDir,
+          segments: List<String>.unmodifiable([
+            ...directory.split('/'),
+            compName,
+          ]),
+          label: 'Skill "$id" companion "$compName" source',
+        );
+        final compFilePath = _resolveSafeDiskPath(
+          location.baseDir,
+          location.segments,
+          label: location.label,
+        );
+        final compType = FileSystemEntity.typeSync(
+          compFilePath,
+          followLinks: false,
+        );
+        if (compType == FileSystemEntityType.notFound) {
+          throw FormatException(
+            'Missing companion file "$compFilePath" for skill "$id".',
+          );
+        }
+        if (compType != FileSystemEntityType.file) {
+          throw FormatException(
+            'Skill "$id" companion "$compName" source "$compFilePath" is not a regular file.',
+          );
+        }
+        final compBytes = await File(compFilePath).readAsBytes();
+        resources.add((name: compResourcePath, bytes: compBytes));
+        locations[compResourcePath] = location;
+      }
+    }
   }
 
-  return resources;
+  return (
+    resources: List<WorkflowSource>.unmodifiable(resources),
+    locations: Map<String, DiskSkillResourceLocation>.unmodifiable(locations),
+  );
+}
+
+/// Re-reads a previously discovered disk skill or companion file with the same
+/// path safety checks, returning fresh bytes under [resourcePath].
+Future<WorkflowSource> rereadDiskSkillResource(
+  String resourcePath,
+  DiskSkillResourceLocation location,
+) async {
+  final filePath = _resolveSafeDiskPath(
+    location.baseDir,
+    location.segments,
+    label: location.label,
+  );
+  final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
+  if (fileType == FileSystemEntityType.notFound) {
+    throw FormatException('Missing resource "$filePath" for "$resourcePath".');
+  }
+  if (fileType != FileSystemEntityType.file) {
+    throw FormatException(
+      '${location.label} "$filePath" is not a regular file.',
+    );
+  }
+  final bytes = await File(filePath).readAsBytes();
+  return (name: resourcePath, bytes: bytes);
+}
+
+/// Composes the effective workflow once, discovers its disk skill resources,
+/// and compiles the configured workflow runner.
+Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
+  WorkflowSource? project,
+  String? projectDiskPath,
+  List<({WorkflowSource source, String fullPath})> patches = const [],
+  ComparisonSource? comparison,
+  Map<String, String> plugins = const {},
+  String? projectRoot,
+  WorkflowComposer compose = composeEffectiveWorkflow,
+  Future<List<WorkflowSource>> Function(
+    List<BoundDiskSkillResource> boundResources,
+  )?
+  rereadSources,
+}) async {
+  final effective = compose(
+    project: project,
+    projectDiskPath: projectDiskPath,
+    patches: [for (final p in patches) p.source],
+    patchDiskPaths: [for (final p in patches) p.fullPath],
+  );
+  final discovery = await collectDiskSkillResources(effective);
+  return loadComposedWorkflow(
+    effective,
+    comparison: comparison,
+    resources: discovery.resources,
+    plugins: plugins,
+    projectRoot: projectRoot,
+    buildRereadSources: rereadSources == null
+        ? null
+        : (referencedPaths) {
+            final bound = bindDiskSkillResources(
+              referencedPaths,
+              discovery.locations,
+            );
+            return () => rereadSources(bound);
+          },
+  );
 }
 
 /// Executes `dandori setup` for explicit agent targets without requiring a store
@@ -126,6 +255,7 @@ Future<Result> runSetupCommand({
   WorkflowSource? projectSource,
   String? projectDiskPath,
   List<({WorkflowSource source, String fullPath})> patches = const [],
+  WorkflowComposer compose = composeEffectiveWorkflow,
 }) async {
   final jsonRequested = arguments.contains('--json');
   final dryRun = arguments.contains('--dry-run');
@@ -232,16 +362,22 @@ Future<Result> runSetupCommand({
   // Load and validate workflow + patches + skill resources without launching plugins.
   final Workflow workflow;
   try {
-    final diskResources = await collectDiskSkillResources(
+    final effective = compose(
       project: projectSource,
       projectDiskPath: projectDiskPath,
-      patches: patches,
-    );
-    workflow = _compileSetupWorkflow(
-      projectSource: projectSource,
       patches: [for (final p in patches) p.source],
-      resources: diskResources,
+      patchDiskPaths: [for (final p in patches) p.fullPath],
     );
+    final discovery = await collectDiskSkillResources(effective);
+    final resourceMap = <String, List<int>>{
+      for (final r in discovery.resources)
+        normalizeResourcePath(r.name): r.bytes,
+    };
+    workflow = compileWorkflowNodeForSetup(
+      effective.document,
+      resources: resourceMap,
+      policySources: effective.policySources,
+    ).workflow;
   } on FormatException catch (error) {
     return _setupError(
       code: 1,
@@ -451,57 +587,6 @@ Future<Result> runSetupCommand({
   );
 }
 
-Workflow _compileSetupWorkflow({
-  WorkflowSource? projectSource,
-  required List<WorkflowSource> patches,
-  required List<WorkflowSource> resources,
-}) {
-  yaml_subset.YamlMapNode baseNode;
-  final patchNodes = <yaml_subset.YamlMapNode>[];
-
-  if (projectSource == null) {
-    baseNode = yaml_subset.parseWorkflowYamlNode((
-      name: 'default.yaml',
-      bytes: bundledWorkflowBytes,
-    ));
-  } else {
-    final parsedProject = yaml_subset.parseWorkflowYamlNode(projectSource);
-    final typeNode = parsedProject['type'];
-    final docType = typeNode is yaml_subset.YamlScalarNode
-        ? typeNode.value
-        : null;
-    if (docType == 'patch') {
-      baseNode = yaml_subset.parseWorkflowYamlNode((
-        name: 'default.yaml',
-        bytes: bundledWorkflowBytes,
-      ));
-      patchNodes.add(parsedProject);
-    } else if (docType == 'workflow') {
-      baseNode = parsedProject;
-    } else {
-      throw FormatException(
-        '${projectSource.name}: Expected document type "workflow" or "patch", got "$docType".',
-      );
-    }
-  }
-
-  for (final patch in patches) {
-    patchNodes.add(yaml_subset.parseWorkflowYamlNode(patch));
-  }
-
-  final effectiveNode = patchNodes.isEmpty
-      ? baseNode
-      : applyPatchLayers(baseNode, patchNodes).document;
-
-  final resourceMap = <String, List<int>>{
-    for (final r in resources) normalizeResourcePath(r.name): r.bytes,
-  };
-  return compileWorkflowNodeForSetup(
-    effectiveNode,
-    resources: resourceMap,
-  ).workflow;
-}
-
 class _ReceiptEntry {
   const _ReceiptEntry({
     required this.version,
@@ -581,6 +666,10 @@ _RootPlan _inspectRoot({
     final journaledPinSet = journaledPins?[skill.id];
     final hasJournaledPins =
         journaledPinSet != null && journaledPinSet.isNotEmpty;
+    final desiredCompanionDigests = <String, String>{
+      for (final e in skill.files.entries)
+        e.key: sha256.convert(utf8.encode(e.value)).toString(),
+    };
 
     if (managed == null) {
       if (dirType != FileSystemEntityType.notFound) {
@@ -594,7 +683,29 @@ _RootPlan _inspectRoot({
         if (hasJournaledPins && fileType == FileSystemEntityType.file) {
           final currentDigest = _digestFileLf(skillFilePath);
           if (journaledPinSet.contains(currentDigest)) {
-            if (currentDigest != skill.sha256) {
+            var needsWrite = currentDigest != skill.sha256;
+            for (final entry in desiredCompanionDigests.entries) {
+              final companionPath = _resolveSafeDiskPath(
+                absRoot,
+                [skill.id, entry.key],
+                label: 'Skill companion "$relRoot/${skill.id}/${entry.key}"',
+                allowMissing: true,
+              );
+              final cType = FileSystemEntity.typeSync(
+                companionPath,
+                followLinks: false,
+              );
+              if (cType == FileSystemEntityType.notFound) {
+                needsWrite = true;
+              } else if (cType != FileSystemEntityType.file) {
+                throw FormatException(
+                  'Managed skill file "$companionPath" is not a regular file.',
+                );
+              } else if (_digestFileLf(companionPath) != entry.value) {
+                needsWrite = true;
+              }
+            }
+            if (needsWrite) {
               skillsToWrite.add(skill);
             }
             continue;
@@ -608,42 +719,40 @@ _RootPlan _inspectRoot({
       continue;
     }
 
-    if (fileType == FileSystemEntityType.notFound) {
-      // Repair missing managed file.
-      skillsToWrite.add(skill);
-      continue;
-    }
-    if (fileType != FileSystemEntityType.file) {
-      throw FormatException(
-        'Managed skill path "$skillFilePath" is not a regular file.',
-      );
-    }
-
-    final currentDigest = _digestFileLf(skillFilePath);
-    if (currentDigest != managed.installedSha256) {
-      if (hasJournaledPins && journaledPinSet.contains(currentDigest)) {
-        if (currentDigest != skill.sha256) {
-          skillsToWrite.add(skill);
-        }
-        continue;
-      }
-      throw FormatException(
-        'Managed skill "$relRoot/${skill.id}/SKILL.md" has local edits; '
-        'revert or remove it before running dandori setup.',
-      );
-    }
-    if (skill.version == managed.version && skill.sha256 != managed.sha256) {
+    if (skill.version == managed.version &&
+        (skill.sha256 != managed.sha256 ||
+            !_companionMapsEqual(desiredCompanionDigests, managed.files))) {
       throw FormatException(
         'Skill "${skill.id}" bytes changed without a new version (still "${skill.version}"); '
         'bump the skill version to update.',
       );
     }
 
+    var mainNeedsWrite = false;
+    if (fileType == FileSystemEntityType.notFound) {
+      // Repair missing managed file.
+      mainNeedsWrite = true;
+    } else if (fileType != FileSystemEntityType.file) {
+      throw FormatException(
+        'Managed skill path "$skillFilePath" is not a regular file.',
+      );
+    } else {
+      final currentDigest = _digestFileLf(skillFilePath);
+      if (currentDigest != managed.installedSha256) {
+        if (hasJournaledPins && journaledPinSet.contains(currentDigest)) {
+          if (currentDigest != skill.sha256) {
+            mainNeedsWrite = true;
+          }
+        } else {
+          throw FormatException(
+            'Managed skill "$relRoot/${skill.id}/SKILL.md" has local edits; '
+            'revert or remove it before running dandori setup.',
+          );
+        }
+      }
+    }
+
     var companionNeedsWrite = false;
-    final desiredCompanionDigests = <String, String>{
-      for (final e in skill.files.entries)
-        e.key: sha256.convert(utf8.encode(e.value)).toString(),
-    };
     final allCompanionNames = <String>{
       ...managed.files.keys,
       ...desiredCompanionDigests.keys,
@@ -663,6 +772,12 @@ _RootPlan _inspectRoot({
       final expectedNew = desiredCompanionDigests[name];
       if (expectedOld == null) {
         if (cType != FileSystemEntityType.notFound) {
+          if (hasJournaledPins &&
+              cType == FileSystemEntityType.file &&
+              expectedNew != null &&
+              _digestFileLf(companionPath) == expectedNew) {
+            continue;
+          }
           throw FormatException(
             'Refusing to overwrite unrelated file "$companionPath" not managed by dandori setup.',
           );
@@ -677,20 +792,26 @@ _RootPlan _inspectRoot({
           );
         } else {
           final currentCompanionDigest = _digestFileLf(companionPath);
-          if (currentCompanionDigest != expectedOld) {
+          if (currentCompanionDigest == expectedOld) {
+            if (expectedNew != expectedOld) {
+              companionNeedsWrite = true;
+            }
+          } else if (hasJournaledPins &&
+              expectedNew != null &&
+              currentCompanionDigest == expectedNew) {
+            // Companion already updated before interruption.
+          } else {
             throw FormatException(
               'Managed skill file "$relRoot/${skill.id}/$name" has local edits; '
               'revert or remove it before running dandori setup.',
             );
           }
-          if (expectedNew != expectedOld) {
-            companionNeedsWrite = true;
-          }
         }
       }
     }
 
-    if (skill.version != managed.version ||
+    if (mainNeedsWrite ||
+        skill.version != managed.version ||
         skill.sha256 != managed.sha256 ||
         companionNeedsWrite) {
       skillsToWrite.add(skill);
@@ -1007,6 +1128,14 @@ void _deleteFileIfExists(String path) {
 String _digestFileLf(String path) {
   final text = File(path).readAsStringSync().replaceAll('\r\n', '\n');
   return sha256.convert(utf8.encode(text)).toString();
+}
+
+bool _companionMapsEqual(Map<String, String> a, Map<String, String> b) {
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (b[entry.key] != entry.value) return false;
+  }
+  return true;
 }
 
 String _resolveSafeDiskPath(

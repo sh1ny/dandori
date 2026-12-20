@@ -7,6 +7,30 @@ import 'workflow.dart';
 
 final RegExp exactSemverPattern = RegExp(r'^\d+\.\d+\.\d+$');
 final RegExp _safePathSegmentPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+const Set<String> _windowsReservedDeviceNames = {
+  'con',
+  'prn',
+  'aux',
+  'nul',
+  'com1',
+  'com2',
+  'com3',
+  'com4',
+  'com5',
+  'com6',
+  'com7',
+  'com8',
+  'com9',
+  'lpt1',
+  'lpt2',
+  'lpt3',
+  'lpt4',
+  'lpt5',
+  'lpt6',
+  'lpt7',
+  'lpt8',
+  'lpt9',
+};
 
 const Map<String, String> setupAgentTargetRoots = {
   'claude': '.claude/skills',
@@ -56,6 +80,38 @@ void validateSkillDirectory(String directory, String skillId) {
   }
 }
 
+/// Validates that [name] is a safe single-segment ASCII companion file name
+/// directly beside `SKILL.md` (not an alias of `SKILL.md`, no traversal, no
+/// trailing dot, and no Windows reserved device name).
+void validateSkillCompanionName(String name, String skillId) {
+  if (name.isEmpty) {
+    throw FormatException('Skill "$skillId" companion name must be nonblank.');
+  }
+  if (name.contains('/') ||
+      name.contains('\\') ||
+      name.contains(':') ||
+      name == '.' ||
+      name == '..' ||
+      !_safePathSegmentPattern.hasMatch(name) ||
+      name.endsWith('.')) {
+    throw FormatException(
+      'Skill "$skillId" companion name "$name" must be a safe single-segment file name.',
+    );
+  }
+  if (name.toLowerCase() == 'skill.md') {
+    throw FormatException(
+      'Skill "$skillId" companion name "$name" must not alias SKILL.md.',
+    );
+  }
+  final dot = name.indexOf('.');
+  final stem = (dot == -1 ? name : name.substring(0, dot)).toLowerCase();
+  if (_windowsReservedDeviceNames.contains(stem)) {
+    throw FormatException(
+      'Skill "$skillId" companion name "$name" uses a reserved Windows device name.',
+    );
+  }
+}
+
 /// Resolves `SKILL.md` path for [directory] relative to [sourceLayer].
 String resolveSkillResourcePath(String sourceLayer, String directory) {
   final layer = normalizeResourcePath(sourceLayer);
@@ -64,24 +120,60 @@ String resolveSkillResourcePath(String sourceLayer, String directory) {
   return '$baseDir$directory/SKILL.md';
 }
 
-/// Validates raw UTF-8 bytes of a `SKILL.md` file against [skill]'s SHA-256
-/// pin and `name` front matter, returning the LF-normalized text.
-String validateSkillBytes(SkillSpec skill, List<int> rawBytes) {
-  final layer = skill.sourceLayer ?? 'workflow.yaml';
+/// Resolves a companion file path for [directory]/[fileName] relative to
+/// [sourceLayer].
+String resolveSkillCompanionResourcePath(
+  String sourceLayer,
+  String directory,
+  String fileName,
+) {
+  final layer = normalizeResourcePath(sourceLayer);
+  final slash = layer.lastIndexOf('/');
+  final baseDir = slash >= 0 ? layer.substring(0, slash + 1) : '';
+  return '$baseDir$directory/$fileName';
+}
+
+String _decodeAndNormalizeSkillText(
+  List<int> rawBytes, {
+  required String layer,
+  required String skillId,
+  required String resourcePath,
+  required bool isCompanion,
+}) {
+  final kind = isCompanion ? 'companion file' : 'resource';
   final String decoded;
   try {
     decoded = utf8.decode(rawBytes, allowMalformed: false);
   } on FormatException {
     throw FormatException(
-      '$layer: Skill "${skill.id}" resource "${skill.resourcePath}" is not valid UTF-8.',
+      '$layer: Skill "$skillId" $kind "$resourcePath" is not valid UTF-8.',
     );
   }
   if (decoded.contains('\x00')) {
     throw FormatException(
-      '$layer: Skill "${skill.id}" resource "${skill.resourcePath}" contains a NUL byte.',
+      '$layer: Skill "$skillId" $kind "$resourcePath" contains a NUL byte.',
     );
   }
   final normalized = decoded.replaceAll('\r\n', '\n');
+  if (normalized.contains('\r')) {
+    throw FormatException(
+      '$layer: Skill "$skillId" $kind "$resourcePath" contains a carriage return not followed by LF.',
+    );
+  }
+  return normalized;
+}
+
+/// Validates raw UTF-8 bytes of a `SKILL.md` file against [skill]'s SHA-256
+/// pin and `name` front matter, returning the LF-normalized text.
+String validateSkillBytes(SkillSpec skill, List<int> rawBytes) {
+  final layer = skill.sourceLayer ?? 'workflow.yaml';
+  final normalized = _decodeAndNormalizeSkillText(
+    rawBytes,
+    layer: layer,
+    skillId: skill.id,
+    resourcePath: skill.resourcePath ?? '${skill.directory}/SKILL.md',
+    isCompanion: false,
+  );
   final actualDigest = sha256.convert(utf8.encode(normalized)).toString();
   if (actualDigest != skill.sha256) {
     throw FormatException(
@@ -181,6 +273,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
       );
     }
     final normalized = validateSkillBytes(skill, bytes);
+    final layer = skill.sourceLayer ?? 'workflow.yaml';
     final dirPrefix = path.substring(0, path.length - 'SKILL.md'.length);
     final sourceMap = isBundled ? bundledDefaultSkills : resources;
     final companionFiles = <String, String>{};
@@ -189,6 +282,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
             .where((k) => k.startsWith(dirPrefix) && k != path)
             .toList()
           ..sort();
+    final installableSiblings = <String, String>{};
     for (final companionPath in companionKeys) {
       final relName = companionPath.substring(dirPrefix.length);
       if (relName.isEmpty ||
@@ -197,25 +291,69 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
           !_safePathSegmentPattern.hasMatch(relName)) {
         continue;
       }
-      final rawCompanion = sourceMap[companionPath]!;
-      final String decoded;
-      try {
-        decoded = utf8.decode(rawCompanion, allowMalformed: false);
-      } on FormatException {
+      installableSiblings[relName] = companionPath;
+    }
+
+    final seenDeclaredLower = <String>{};
+    final declaredNames = skill.companions.keys.toList()..sort();
+    for (final name in declaredNames) {
+      validateSkillCompanionName(name, skill.id);
+      if (!seenDeclaredLower.add(name.toLowerCase())) {
         throw FormatException(
-          '${skill.sourceLayer ?? 'workflow.yaml'}: Skill "${skill.id}" companion file "$companionPath" is not valid UTF-8.',
+          '$layer: Skill "${skill.id}" declares duplicate or case-colliding companion "$name".',
         );
       }
-      if (decoded.contains('\x00')) {
+      final expectedSha = skill.companions[name]!;
+      final companionPath = '$dirPrefix$name';
+      final rawCompanion = sourceMap[companionPath];
+      if (rawCompanion == null) {
         throw FormatException(
-          '${skill.sourceLayer ?? 'workflow.yaml'}: Skill "${skill.id}" companion file "$companionPath" contains a NUL byte.',
+          '$layer: Missing companion resource "$companionPath" for skill "${skill.id}".',
         );
       }
-      companionFiles[relName] = decoded.replaceAll('\r\n', '\n');
+      final normalizedCompanion = _decodeAndNormalizeSkillText(
+        rawCompanion,
+        layer: layer,
+        skillId: skill.id,
+        resourcePath: companionPath,
+        isCompanion: true,
+      );
+      final actualDigest = sha256
+          .convert(utf8.encode(normalizedCompanion))
+          .toString();
+      if (actualDigest != expectedSha) {
+        throw FormatException(
+          '$layer: Skill "${skill.id}" companion "$name" ("$companionPath") SHA-256 mismatch: '
+          'expected $expectedSha, got $actualDigest. '
+          'Inspect the file, compute SHA-256 over LF-normalized UTF-8, update companions, and bump the skill version.',
+        );
+      }
+      companionFiles[name] = normalizedCompanion;
       if (!isBundled && seenReferenced.add(companionPath)) {
         referenced.add(companionPath);
       }
     }
+
+    for (final entry in installableSiblings.entries) {
+      final relName = entry.key;
+      final companionPath = entry.value;
+      if (skill.companions.containsKey(relName)) continue;
+      final normalizedCompanion = _decodeAndNormalizeSkillText(
+        sourceMap[companionPath]!,
+        layer: layer,
+        skillId: skill.id,
+        resourcePath: companionPath,
+        isCompanion: true,
+      );
+      final actualDigest = sha256
+          .convert(utf8.encode(normalizedCompanion))
+          .toString();
+      throw FormatException(
+        '$layer: Skill "${skill.id}" has unpinned companion "$relName" ("$companionPath", sha256 $actualDigest). '
+        'Inspect the file, compute SHA-256 over LF-normalized UTF-8, add it to companions, and bump the skill version.',
+      );
+    }
+
     resolved.add(skill.withInstructions(normalized, files: companionFiles));
     if (!isBundled && seenReferenced.add(path)) {
       referenced.add(path);

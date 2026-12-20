@@ -8,27 +8,20 @@ import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
 import 'codec.dart';
-import 'configuration.dart';
+import 'comparison_scope.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'release.dart';
 import 'review.dart';
-import 'store.dart' show storeDirName, storeLockFileName, storePlansDirName;
 import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
 const String codeReviewStateKey = 'codeReview';
-const int _maxDiffEditDistance = 4000;
-const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';
-const String _excludedLockPath = '$storeDirName/$storeLockFileName';
 
 final RegExp _commitShaPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
-final RegExp _pluginBindingPattern = RegExp(
-  r'\bname:\s*[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+',
-);
 
 const Set<String> _submitInputKeys = {
   'base',
@@ -60,52 +53,25 @@ const Set<String> _roleReportKeys = {
   'findings',
   'decisions',
 };
+const Set<String> _storedVerdictEnvelopeKeys = {
+  ..._verdictEnvelopeKeys,
+  'testLock',
+};
+const Set<String> _storedRoleReportKeys = {
+  'reviewer',
+  'person',
+  'agent',
+  'reason',
+  'skill',
+  'findings',
+  'decisions',
+};
+const Set<String> _storedFindingKeys = {
+  ...reviewFindingKeys,
+  'id',
+  'inChangedScope',
+};
 const Set<String> _codeUnitKeys = {'path', 'kind'};
-
-/// Returns true when [path] is excluded from code-review diff comparisons.
-bool isCodeReviewExcludedPath(String path) {
-  if (path.startsWith(_excludedPlansPrefix)) return true;
-  if (path == _excludedLockPath) return true;
-  return false;
-}
-
-String _asciiLower(String input) {
-  final units = input.codeUnits;
-  var changed = false;
-  for (final u in units) {
-    if (u >= 0x41 && u <= 0x5A) {
-      changed = true;
-      break;
-    }
-  }
-  if (!changed) return input;
-  return String.fromCharCodes([
-    for (final u in units) (u >= 0x41 && u <= 0x5A) ? u + 32 : u,
-  ]);
-}
-
-bool _matchesSensitiveSegment(String path, Set<String> lowerSegments) {
-  for (final rawSeg in path.split('/')) {
-    if (rawSeg.isEmpty) continue;
-    final lowerSeg = _asciiLower(rawSeg);
-    if (lowerSegments.contains(lowerSeg)) return true;
-    final dot = lowerSeg.indexOf('.');
-    if (dot > 0 && lowerSegments.contains(lowerSeg.substring(0, dot))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/// Splits exact UTF-8 text into lines without normalizing CRLF to LF so
-/// line-ending differences remain visible.
-List<String> _splitExactUtf8Lines(String text) {
-  if (text.isEmpty) return const [];
-  final trimmed = text.endsWith('\n')
-      ? text.substring(0, text.length - 1)
-      : text;
-  return trimmed.split('\n');
-}
 
 /// Replay state tracked per item across code-review events.
 class CodeReviewReplayState {
@@ -129,6 +95,33 @@ class CodeReviewReplayState {
   int batchRound = 0;
   bool hasSubmitted = false;
   bool codeAccepted = false;
+
+  CodeReviewReplayState copy() {
+    final clone = CodeReviewReplayState()
+      ..pinnedBase = pinnedBase
+      ..implementer = implementer
+      ..excluded.addAll(excluded)
+      ..pinnedRank = pinnedRank
+      ..pinnedHits.addAll(pinnedHits)
+      ..pinnedSupplement.addAll(pinnedSupplement)
+      ..pinnedReviewers.addAll(pinnedReviewers)
+      ..pinnedPolicy = pinnedPolicy
+      ..latestSubmission = latestSubmission
+      ..latestSubmitPosition = latestSubmitPosition
+      ..latestPassPosition = latestPassPosition
+      ..latestPassCandidate = latestPassCandidate
+      ..latestPassTreeDigest = latestPassTreeDigest
+      ..lastReviewedCandidate = lastReviewedCandidate
+      ..completedRounds = completedRounds
+      ..currentRound = currentRound
+      ..batchRound = batchRound
+      ..hasSubmitted = hasSubmitted
+      ..codeAccepted = codeAccepted;
+    for (final entry in openBlockersByRole.entries) {
+      clone.openBlockersByRole[entry.key] = List<Fields>.from(entry.value);
+    }
+    return clone;
+  }
 }
 
 CodeReviewReplayState _stateFor(Map<String, Object?> state) =>
@@ -140,486 +133,6 @@ CodeReviewReplayState? codeReviewStateOf(GraphSnapshot graph, String id) {
   if (replay == null) return null;
   final raw = replay.state[codeReviewStateKey];
   return raw is CodeReviewReplayState ? raw : null;
-}
-
-/// A single changed line entry in an exact file diff.
-typedef DiffLineEntry = ({String path, String side, int line, String text});
-
-/// Result of comparing two Git trees through a [ComparisonSource].
-class TreeComparisonResult {
-  const TreeComparisonResult({
-    required this.base,
-    required this.candidate,
-    required this.changedLines,
-    required this.rawChangedLines,
-    required this.diffLines,
-    required this.changedPaths,
-    required this.opaqueChanges,
-    required this.eofChanges,
-    required this.signals,
-    required this.triggeredIds,
-    required this.maxRuleRank,
-    required this.treeDigest,
-    required this.candidateTreeDigest,
-  });
-
-  final String base;
-  final String candidate;
-  final int changedLines;
-  final int rawChangedLines;
-  final List<DiffLineEntry> diffLines;
-  final List<String> changedPaths;
-  final List<({String path, String kind})> opaqueChanges;
-  final List<({String path, String kind})> eofChanges;
-  final List<Fields> signals;
-  final Set<String> triggeredIds;
-  final int maxRuleRank;
-  final String treeDigest;
-  final String candidateTreeDigest;
-}
-
-/// Computes an exact line diff between [oldLines] and [newLines] using
-/// prefix/suffix trimming + Myers shortest edit script storing only the
-/// `[-d, d]` diagonal band per step. Returns `null` if the edit distance
-/// exceeds [maxEditDistance] so callers can treat huge diffs as opaque.
-List<({String side, int line, String text})>? diffTextLines(
-  List<String> oldLines,
-  List<String> newLines, {
-  int maxEditDistance = _maxDiffEditDistance,
-}) {
-  var prefix = 0;
-  final minLen = oldLines.length < newLines.length
-      ? oldLines.length
-      : newLines.length;
-  while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
-    prefix++;
-  }
-  var oldEnd = oldLines.length;
-  var newEnd = newLines.length;
-  while (oldEnd > prefix &&
-      newEnd > prefix &&
-      oldLines[oldEnd - 1] == newLines[newEnd - 1]) {
-    oldEnd--;
-    newEnd--;
-  }
-
-  final a = oldLines.sublist(prefix, oldEnd);
-  final b = newLines.sublist(prefix, newEnd);
-  final n = a.length;
-  final m = b.length;
-
-  if (n == 0 && m == 0) return const [];
-  if (n == 0) {
-    return [
-      for (var j = 0; j < m; j++)
-        (side: 'new', line: prefix + j + 1, text: b[j]),
-    ];
-  }
-  if (m == 0) {
-    return [
-      for (var i = 0; i < n; i++)
-        (side: 'old', line: prefix + i + 1, text: a[i]),
-    ];
-  }
-
-  // Myers shortest edit script storing only the [-d, d] band per step (O(d^2) memory).
-  final max = n + m;
-  final limit = max < maxEditDistance ? max : maxEditDistance;
-  final offset = limit;
-  final v = List<int>.filled(2 * limit + 1, 0);
-  final trace = <List<int>>[];
-
-  var foundD = -1;
-  outer:
-  for (var d = 0; d <= limit; d++) {
-    // Snapshot only the [-d, d] band (2*d + 1 ints).
-    final band = List<int>.filled(2 * d + 1, 0);
-    for (var k = -d; k <= d; k++) {
-      band[k + d] = v[offset + k];
-    }
-    trace.add(band);
-    for (var k = -d; k <= d; k += 2) {
-      int x;
-      if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])) {
-        x = v[offset + k + 1];
-      } else {
-        x = v[offset + k - 1] + 1;
-      }
-      var y = x - k;
-      while (x < n && y < m && a[x] == b[y]) {
-        x++;
-        y++;
-      }
-      v[offset + k] = x;
-      if (x >= n && y >= m) {
-        foundD = d;
-        break outer;
-      }
-    }
-  }
-  if (foundD < 0) return null;
-
-  final edits = <({String side, int line, String text})>[];
-  var x = n;
-  var y = m;
-  for (var d = foundD; d > 0; d--) {
-    final prevBand = trace[d]; // [-d, d] snapshot before step d
-    final k = x - y;
-    int prevK;
-    if (k == -d || (k != d && prevBand[k - 1 + d] < prevBand[k + 1 + d])) {
-      prevK = k + 1;
-    } else {
-      prevK = k - 1;
-    }
-    final prevX = prevBand[prevK + d];
-    final prevY = prevX - prevK;
-    while (x > prevX && y > prevY) {
-      x--;
-      y--;
-    }
-    if (x == prevX) {
-      edits.add((side: 'new', line: prefix + prevY + 1, text: b[prevY]));
-    } else {
-      edits.add((side: 'old', line: prefix + prevX + 1, text: a[prevX]));
-    }
-    x = prevX;
-    y = prevY;
-  }
-
-  return edits.reversed.toList(growable: false);
-}
-
-bool _isBinaryBytes(List<int> bytes) {
-  for (final b in bytes) {
-    if (b == 0) return true;
-  }
-  try {
-    utf8.decode(bytes, allowMalformed: false);
-    return false;
-  } on FormatException {
-    return true;
-  }
-}
-
-String? _opaqueModeKind(String? mode) {
-  if (mode == '120000') return 'link';
-  if (mode == '160000') return 'submodule';
-  return null;
-}
-
-/// Runs the read-only Git comparison outside any store lock and verifies that
-/// HEAD stayed at [candidate] before and after reading trees/blobs.
-Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
-  required ComparisonSource comparison,
-  required Workflow workflow,
-  required String id,
-  required String base,
-  required String candidate,
-  List<RaiseRuleSpec>? raiseRules,
-  Map<String, int>? levelRanks,
-  Set<String> sizeExcludedPaths = const {},
-  bool verifyHead = true,
-}) async {
-  Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
-    location: id,
-    field: 'report',
-    rule: rule,
-    reason: reason,
-    repair: repair,
-  );
-
-  try {
-    if (verifyHead) {
-      final headBefore = await comparison.head();
-      if (headBefore != candidate) {
-        return (
-          result: null,
-          error: fail(
-            'code_review.stale_checkout',
-            'Repository HEAD "$headBefore" does not match candidate "$candidate".',
-            'Check out commit "$candidate" before submitting.',
-          ),
-        );
-      }
-      final ancestor = await comparison.isAncestor(base, candidate);
-      if (!ancestor) {
-        return (
-          result: null,
-          error: fail(
-            'code_review.non_ancestor',
-            'Base commit "$base" is not an ancestor of candidate "$candidate".',
-            'Submit a candidate that descends from base "$base".',
-          ),
-        );
-      }
-    }
-
-    final rawBaseTree = await comparison.tree(base);
-    final rawCandTree = await comparison.tree(candidate);
-
-    final baseTree = <String, TreeEntry>{
-      for (final e in rawBaseTree.entries)
-        if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
-    };
-    final candTree = <String, TreeEntry>{
-      for (final e in rawCandTree.entries)
-        if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
-    };
-
-    final allPaths = <String>{...baseTree.keys, ...candTree.keys}.toList()
-      ..sort();
-
-    final changedPaths = <String>[];
-    final diffLines = <DiffLineEntry>[];
-    final addedLinesByPath = <String, List<String>>{};
-    final opaqueChanges = <({String path, String kind})>[];
-    final eofChanges = <({String path, String kind})>[];
-    final manifestEntries = <Map<String, Object?>>[];
-    var rawChangedLines = 0;
-    var countedChangedLines = 0;
-
-    for (final path in allPaths) {
-      final oldEntry = baseTree[path];
-      final newEntry = candTree[path];
-      if (oldEntry != null &&
-          newEntry != null &&
-          oldEntry.mode == newEntry.mode &&
-          oldEntry.object == newEntry.object) {
-        continue;
-      }
-
-      changedPaths.add(path);
-      manifestEntries.add({
-        'path': path,
-        'oldMode': oldEntry?.mode,
-        'oldObject': oldEntry?.object,
-        'newMode': newEntry?.mode,
-        'newObject': newEntry?.object,
-      });
-
-      final opaqueMode =
-          _opaqueModeKind(newEntry?.mode) ?? _opaqueModeKind(oldEntry?.mode);
-      if (opaqueMode != null) {
-        opaqueChanges.add((path: path, kind: opaqueMode));
-        continue;
-      }
-
-      final oldBytes = oldEntry == null
-          ? const <int>[]
-          : await comparison.blob(oldEntry.object);
-      final newBytes = newEntry == null
-          ? const <int>[]
-          : await comparison.blob(newEntry.object);
-
-      if ((oldEntry != null && _isBinaryBytes(oldBytes)) ||
-          (newEntry != null && _isBinaryBytes(newBytes))) {
-        opaqueChanges.add((path: path, kind: 'binary'));
-        continue;
-      }
-
-      final oldText = oldEntry == null ? '' : utf8.decode(oldBytes);
-      final newText = newEntry == null ? '' : utf8.decode(newBytes);
-      final oldLines = oldEntry == null
-          ? const <String>[]
-          : _splitExactUtf8Lines(oldText);
-      final newLines = newEntry == null
-          ? const <String>[]
-          : _splitExactUtf8Lines(newText);
-
-      final rawEdits = diffTextLines(oldLines, newLines);
-      if (rawEdits == null) {
-        opaqueChanges.add((path: path, kind: 'large-diff'));
-        continue;
-      }
-      if (oldEntry != null &&
-          newEntry != null &&
-          oldText.endsWith('\n') != newText.endsWith('\n')) {
-        eofChanges.add((
-          path: path,
-          kind: newText.endsWith('\n')
-              ? 'eof-newline-added'
-              : 'eof-newline-removed',
-        ));
-      }
-      final fileEdits = rawEdits;
-      rawChangedLines += fileEdits.length;
-      if (!sizeExcludedPaths.contains(path)) {
-        countedChangedLines += fileEdits.length;
-      }
-      final added = <String>[];
-      for (final edit in fileEdits) {
-        diffLines.add((
-          path: path,
-          side: edit.side,
-          line: edit.line,
-          text: edit.text,
-        ));
-        if (edit.side == 'new') {
-          added.add(edit.text);
-        }
-      }
-      if (added.isNotEmpty) {
-        addedLinesByPath[path] = added;
-      }
-    }
-
-    if (verifyHead) {
-      final headAfter = await comparison.head();
-      if (headAfter != candidate) {
-        return (
-          result: null,
-          error: fail(
-            'code_review.head_moved',
-            'Repository HEAD moved from "$candidate" to "$headAfter" during comparison.',
-            'Keep HEAD stable and retry submit-code.',
-          ),
-        );
-      }
-    }
-
-    // Evaluate workflow raiseRules.
-    final signals = <Fields>[];
-    final triggeredIds = <String>{};
-    final effectiveLevelRanks = <String, int>{
-      if (levelRanks != null)
-        ...levelRanks
-      else
-        for (final l in workflow.levels) l.id: l.rank,
-    };
-    final minRank = effectiveLevelRanks.values.isEmpty
-        ? 1
-        : effectiveLevelRanks.values.reduce((a, b) => a < b ? a : b);
-    var maxRuleRank = minRank;
-    final highestLevel = workflow.levels.isEmpty ? null : workflow.levels.last;
-    final highestRank = effectiveLevelRanks.values.isEmpty
-        ? maxRuleRank
-        : effectiveLevelRanks.values.reduce((a, b) => a > b ? a : b);
-
-    int rankOfLevel(String levelId) =>
-        effectiveLevelRanks[levelId] ?? maxRuleRank;
-
-    for (final rule in raiseRules ?? workflow.raiseRules) {
-      final ruleRank = rankOfLevel(rule.level);
-      switch (rule.kind) {
-        case 'changedLines':
-          if (countedChangedLines >= rule.threshold!) {
-            if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
-            signals.add({
-              'rule': rule.id,
-              'kind': rule.kind,
-              'level': rule.level,
-              'lines': countedChangedLines,
-            });
-            if (rule.trigger != null) triggeredIds.add(rule.trigger!);
-          }
-        case 'pathSegment':
-          final segSet = {for (final s in rule.segments) _asciiLower(s)};
-          for (final path in changedPaths) {
-            if (_matchesSensitiveSegment(path, segSet)) {
-              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
-              signals.add({
-                'rule': rule.id,
-                'kind': rule.kind,
-                'level': rule.level,
-                'path': path,
-                if (rule.trigger != null) 'trigger': rule.trigger,
-              });
-              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
-            }
-          }
-        case 'exactPath':
-          final pathSet = rule.paths.toSet();
-          for (final path in changedPaths) {
-            if (pathSet.contains(path)) {
-              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
-              signals.add({
-                'rule': rule.id,
-                'kind': rule.kind,
-                'level': rule.level,
-                'path': path,
-                if (rule.trigger != null) 'trigger': rule.trigger,
-              });
-              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
-            }
-          }
-        case 'addedText':
-          final literal = rule.literal!;
-          for (final entry in addedLinesByPath.entries) {
-            if (entry.value.any((line) => line.contains(literal))) {
-              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
-              signals.add({
-                'rule': rule.id,
-                'kind': rule.kind,
-                'level': rule.level,
-                'path': entry.key,
-                if (rule.trigger != null) 'trigger': rule.trigger,
-              });
-              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
-            }
-          }
-        case 'pluginBinding':
-          for (final entry in addedLinesByPath.entries) {
-            if (entry.value.any(_pluginBindingPattern.hasMatch)) {
-              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
-              signals.add({
-                'rule': rule.id,
-                'kind': rule.kind,
-                'level': rule.level,
-                'path': entry.key,
-                if (rule.trigger != null) 'trigger': rule.trigger,
-              });
-              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
-            }
-          }
-      }
-    }
-
-    for (final opaque in opaqueChanges) {
-      if (highestRank > maxRuleRank) {
-        maxRuleRank = highestRank;
-      }
-      signals.add({
-        'kind': opaque.kind,
-        'path': opaque.path,
-        if (highestLevel != null) 'level': highestLevel.id,
-      });
-    }
-
-    final treeDigest = sha256
-        .convert(utf8.encode(jsonEncode(manifestEntries)))
-        .toString();
-    final candidateTreeDigest = _reviewedTreeDigestFromMap(candTree);
-
-    return (
-      result: TreeComparisonResult(
-        base: base,
-        candidate: candidate,
-        changedLines: countedChangedLines,
-        rawChangedLines: rawChangedLines,
-        diffLines: List<DiffLineEntry>.unmodifiable(diffLines),
-        changedPaths: List<String>.unmodifiable(changedPaths),
-        opaqueChanges: List<({String path, String kind})>.unmodifiable(
-          opaqueChanges,
-        ),
-        eofChanges: List<({String path, String kind})>.unmodifiable(eofChanges),
-        signals: List<Fields>.unmodifiable(signals),
-        triggeredIds: Set<String>.unmodifiable(triggeredIds),
-        maxRuleRank: maxRuleRank,
-        treeDigest: treeDigest,
-        candidateTreeDigest: candidateTreeDigest,
-      ),
-      error: null,
-    );
-  } on FormatException catch (error) {
-    return (
-      result: null,
-      error: fail(
-        'code_review.git_error',
-        error.message,
-        'Ensure the base and candidate commits exist in the repository.',
-      ),
-    );
-  }
 }
 
 /// Computes the task floor rank, task finisher actors, and whether all completed
@@ -1034,12 +547,13 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
       ? _levelRanksFromPolicy(prev.pinnedPolicy!)
       : null;
-  final cmp = await compareCodeTrees(
+  final cmp = await compareSubmission(
     comparison: comparison,
     workflow: workflow,
     id: ctx.id,
     base: base,
     candidate: candidate,
+    lastReviewedCandidate: prev?.lastReviewedCandidate,
     raiseRules: activeRaiseRules,
     levelRanks: activeLevelRanks,
     sizeExcludedPaths: sizeExcludedPaths,
@@ -1052,29 +566,9 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       diagnostics: [cmp.error!],
     );
   }
-  final diffResult = cmp.result!;
-
-  final roundBase = prev?.lastReviewedCandidate ?? base;
-  String roundTreeDigest = diffResult.treeDigest;
-  if (roundBase != base) {
-    final roundCmp = await compareCodeTrees(
-      comparison: comparison,
-      workflow: workflow,
-      id: ctx.id,
-      base: roundBase,
-      candidate: candidate,
-      verifyHead: false,
-    );
-    if (roundCmp.error != null) {
-      return (
-        eventFields: const <String, Object?>{},
-        sectionEdits: const <String, String>{},
-        extraResultData: const <String, Object?>{},
-        diagnostics: [roundCmp.error!],
-      );
-    }
-    roundTreeDigest = roundCmp.result!.treeDigest;
-  }
+  final diffResult = cmp.cumulative!;
+  final roundBase = cmp.roundBase!;
+  final roundTreeDigest = cmp.roundTreeDigest!;
 
   // Compute rank from completed child tasks, proposal floor, submitter hits,
   // diff signals, and prior pinned rank.
@@ -1579,10 +1073,6 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
   final reviewers = (submission['reviewers'] as List).cast<Fields>();
   final base = submission['base'] as String;
   final candidate = submission['candidate'] as String;
-  final roundBase = (submission['roundBase'] as String?) ?? base;
-  final expectedRoundDigest =
-      (submission['roundTreeDigest'] as String?) ??
-      (submission['treeDigest'] as String?);
   final role = ctx.options['reviewer'];
 
   if (role == null) {
@@ -1685,26 +1175,16 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     );
   }
 
-  final cmp = await compareCodeTrees(
+  final cmp = await comparePinnedRound(
     comparison: comparison,
     workflow: graph.workflow,
     id: ctx.id,
-    base: roundBase,
-    candidate: candidate,
-    verifyHead: false,
+    submission: submission,
   );
   if (cmp.error != null) {
     return (data: null, plain: null, diagnostics: [cmp.error!]);
   }
   final diffResult = cmp.result!;
-  if (expectedRoundDigest != null &&
-      diffResult.treeDigest != expectedRoundDigest) {
-    return fail(
-      'code_review.digest_mismatch',
-      'Reconstructed Git diff digest "${diffResult.treeDigest}" does not match pinned submission "$expectedRoundDigest".',
-      'Ensure the repository contains the exact committed objects for "$roundBase" and "$candidate".',
-    );
-  }
 
   // Locate root plan's riskBar section and story's criteria/description sections
   // strictly via workflow declarations (never hardcoded section names).
@@ -1770,8 +1250,8 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     'base': base,
     'candidate': candidate,
     'comparison': <String, Object?>{
-      'base': roundBase,
-      'candidate': candidate,
+      'base': diffResult.base,
+      'candidate': diffResult.candidate,
       'cumulativeBase': base,
     },
     'subjectNotice':
@@ -1940,8 +1420,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   final expectedSubmit = state.latestSubmitPosition!;
   final expectedRound = state.currentRound;
   final expectedCandidate = submission['candidate'] as String;
-  final base = submission['base'] as String;
-  final roundBase = (submission['roundBase'] as String?) ?? base;
 
   if (decoded['id'] != ctx.id ||
       decoded['revision'] != stored.revision ||
@@ -1969,102 +1447,26 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     for (final r in expectedReviewers) r['id'] as String: r,
   };
 
-  // Verify the current HEAD tree still matches the submitted candidate tree
-  // (ignoring excluded store paths); a new committed tree requires withdrawal.
-  try {
-    final currentHead = await comparison.head();
-    if (currentHead != expectedCandidate) {
-      final same = await _sameReviewedTree(
-        comparison,
-        expectedCandidate,
-        currentHead,
-      );
-      if (!same) {
-        return fail(
-          'code_review.tree_changed',
-          'Committed tree at HEAD "$currentHead" differs from submitted candidate "$expectedCandidate".',
-          'Withdraw and resubmit before recording a verdict.',
-        );
-      }
-    }
-  } on FormatException catch (error) {
-    return fail(
-      'code_review.git_error',
-      error.message,
-      'Ensure the repository HEAD and candidate commits are readable.',
-    );
-  }
-
-  // Reconstruct valid citations from cumulative diff (and round diff if different).
-  final cumCmp = await compareCodeTrees(
+  // Verify reviewed-tree HEAD equality and index valid citations once for all
+  // role reports and findings.
+  final citations = await verdictCitationsDetailed(
     comparison: comparison,
     workflow: ctx.graph.workflow,
     id: ctx.id,
-    base: base,
-    candidate: expectedCandidate,
-    verifyHead: false,
+    submission: submission,
   );
-  if (cumCmp.error != null) {
+  if (citations.error != null) {
     return (
       eventFields: const <String, Object?>{},
       sectionEdits: const <String, String>{},
       extraResultData: const <String, Object?>{},
-      diagnostics: [cumCmp.error!],
+      diagnostics: [citations.error!],
     );
   }
-  final cumulativeCitations = <(String, String, int)>{
-    for (final d in cumCmp.result!.diffLines) (d.path, d.side, d.line),
-  };
-  final validMetadataPaths = <String>{
-    for (final e in cumCmp.result!.eofChanges) e.path,
-  };
-  late final Set<(String, String, int)> validCitations;
-  late final Set<(String, String, int)> roundCitations;
-  late final Set<String> roundMetadataPaths;
-  if (expectedRound == 1) {
-    validCitations = cumulativeCitations;
-    roundCitations = cumulativeCitations;
-    roundMetadataPaths = validMetadataPaths;
-  } else {
-    final roundCmp = await compareCodeTrees(
-      comparison: comparison,
-      workflow: ctx.graph.workflow,
-      id: ctx.id,
-      base: roundBase,
-      candidate: expectedCandidate,
-      verifyHead: false,
-    );
-    if (roundCmp.error != null) {
-      return (
-        eventFields: const <String, Object?>{},
-        sectionEdits: const <String, String>{},
-        extraResultData: const <String, Object?>{},
-        diagnostics: [roundCmp.error!],
-      );
-    }
-    roundCitations = <(String, String, int)>{
-      for (final d in roundCmp.result!.diffLines) (d.path, d.side, d.line),
-    };
-    roundMetadataPaths = <String>{
-      for (final e in roundCmp.result!.eofChanges) e.path,
-    };
-    // In round 2+, restrict old-side citations to the round diff (roundBase ->
-    // candidate) so line numbers are unambiguous against the previous review
-    // snapshot; allow new-side citations from either cumulative or round diff.
-    validCitations = <(String, String, int)>{
-      for (final c in cumulativeCitations)
-        if (c.$2 == 'new') c,
-      ...roundCitations,
-    };
-    validMetadataPaths.addAll(roundMetadataPaths);
-  }
+  final citationLookup = citations.lookup!;
 
   final seenRoles = <String>{};
-  final reportsByRole = <String, Fields>{};
-  final adviceLines = <String>[];
-  var remainingOpenBlockers = 0;
-  var leadParticipated = false;
-
+  final normalizedReports = <Fields>[];
   for (final rawReport in rawReports) {
     if (rawReport is! Map<String, Object?>) {
       return fail(
@@ -2145,11 +1547,8 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         'Use an independent reviewer who did not implement or submit the story.',
       );
     }
-    if (reportActor == ctx.actor) {
-      leadParticipated = true;
-    }
 
-    // Validate findings.
+    // Validate and normalize wire findings against the committed diff scope.
     final rawFindings = rawReport['findings'];
     if (rawFindings is! List) {
       return fail(
@@ -2182,13 +1581,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         );
       }
       final core = coreCheck.finding!;
-      final severity = core.severity;
-      final cls = core.findingClass;
-      final likelihood = core.likelihood;
-      final trigger = core.trigger;
-      final effect = core.effect;
-      final side = core.side;
-      final line = core.line;
       final unit = core.unit;
 
       if (unit is! Map<String, Object?>) {
@@ -2211,6 +1603,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       final unitKind = unit['kind'];
       if (unitPath is! String ||
           unitPath.trim().isEmpty ||
+          unitKind is! String ||
           (unitKind != 'content' && unitKind != 'metadata')) {
         return fail(
           'code_review.invalid_citation',
@@ -2218,57 +1611,336 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           'Provide valid unit path and kind.',
         );
       }
-      final bool inChangedScope;
-      if (unitKind == 'metadata') {
-        if (side != 'new' || line != 1) {
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" metadata citation must use side "new" and line 1.',
-            'Normalize metadata-unit citations to side "new" and line 1.',
-          );
-        }
-        if (!validMetadataPaths.contains(unitPath)) {
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" cites metadata unit "$unitPath", which has no metadata change in the diff.',
-            'Cite a path that has a metadata (EOF newline) change.',
-          );
-        }
-        inChangedScope = roundMetadataPaths.contains(unitPath);
-      } else {
-        if (!validCitations.contains((unitPath, side, line))) {
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
-            'Cite an actual changed line from the code review packet.',
-          );
-        }
-        inChangedScope = roundCitations.contains((unitPath, side, line));
+      final check = citationLookup(unitPath, unitKind, core.side, core.line);
+      if (check.inChangedScope == null) {
+        return fail(
+          'code_review.invalid_citation',
+          'Finding ${i + 1} for "$role" ${check.reason!}',
+          check.repair!,
+        );
       }
 
-      final findingId = '$expectedRound.$role.${i + 1}';
-      final normalized = <String, Object?>{
-        'id': findingId,
-        'severity': severity,
-        'class': cls,
-        'likelihood': likelihood,
-        'trigger': trigger,
-        'effect': effect,
-        'inChangedScope': inChangedScope,
+      normalizedFindings.add(<String, Object?>{
+        'id': '$expectedRound.$role.${i + 1}',
+        'severity': core.severity,
+        'class': core.findingClass,
+        'likelihood': core.likelihood,
+        'trigger': core.trigger,
+        'effect': core.effect,
+        'inChangedScope': check.inChangedScope!,
         'at': {
-          'side': side,
-          'line': line,
+          'side': core.side,
+          'line': core.line,
           'unit': {'path': unitPath, 'kind': unitKind},
         },
-      };
-      normalizedFindings.add(normalized);
+      });
+    }
 
+    final reviewerEntry = expectedReviewerById[role]!;
+    normalizedReports.add(<String, Object?>{
+      'reviewer': role,
+      'person': rawReport['person'],
+      if (rawReport.containsKey('agent')) 'agent': rawReport['agent'],
+      'reason': reviewerEntry['reason'],
+      'skill': reviewerEntry['skill'],
+      'findings': normalizedFindings,
+      'decisions': rawReport['decisions'],
+    });
+  }
+
+  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final policy = state.pinnedPolicy;
+  final limit = policy?['roundLimit'] as int?;
+  final configuredRelease = policy?['release'] as String?;
+  final batchRound = state.batchRound == 0 ? 1 : state.batchRound;
+  final entersRelease =
+      verdictRole == VerdictRole.request &&
+      limit != null &&
+      configuredRelease != null &&
+      batchRound >= limit &&
+      ctx.transition.edges.any(
+        (edge) =>
+            edge.toStep == configuredRelease &&
+            edge.gates.any((gid) {
+              final gate = ctx.graph.workflow.gates[gid];
+              return gate != null &&
+                  gate.checks.any((c) => c.name == 'codeReviewRelease');
+            }),
+      );
+  final applied = applyCodeReviewVerdict(
+    prior: state,
+    reports: normalizedReports,
+    lead: ctx.actor,
+    verdict: verdictRole,
+    position: (stored.item.fields['history'] as List).length + 1,
+    entersRelease: entersRelease,
+    id: ctx.id,
+    field: 'report',
+  );
+  if (applied.error != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: [applied.error!],
+    );
+  }
+
+  final isPass = verdictRole == VerdictRole.pass;
+  Fields? passTestLockProof;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  if (isPass && kindSpec.testLock != null) {
+    final lockState = testLockStateOf(ctx.graph, ctx.id);
+    if (lockState?.manifest == null ||
+        lockState?.manifestPosition == null ||
+        lockState?.manifestDigest == null) {
+      return fail(
+        'test_lock.required',
+        '"${kindSpec.name}" "${ctx.id}" must have a sealed test-lock manifest before passing code review.',
+        'Lock tests before submitting and passing code review.',
+      );
+    }
+    final verified = await verifyLockedTree(
+      graph: ctx.graph,
+      id: ctx.id,
+      comparison: comparison,
+      commit: expectedCandidate,
+      lockState: lockState!,
+      requirePendingRemoved: true,
+    );
+    if (verified.diagnostics.isNotEmpty) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: verified.diagnostics,
+      );
+    }
+    passTestLockProof = verified.proof;
+  }
+
+  final storedReport = <String, Object?>{
+    'id': ctx.id,
+    'revision': stored.revision,
+    'submit': expectedSubmit,
+    'round': expectedRound,
+    'candidate': expectedCandidate,
+    'reports': applied.reports,
+    if (passTestLockProof != null) 'testLock': passTestLockProof,
+  };
+
+  final sectionEdits = <String, String>{};
+  final adviceSecName = ctx.transition.adviceSection;
+  if (applied.advice.isNotEmpty && adviceSecName != null) {
+    final existingNotes = (stored.item.sections[adviceSecName] ?? '')
+        .trimRight();
+    final block = applied.advice.join('\n');
+    sectionEdits[adviceSecName] = existingNotes.isEmpty
+        ? block
+        : '$existingNotes\n\n$block';
+  }
+
+  return (
+    eventFields: <String, Object?>{'report': storedReport},
+    sectionEdits: sectionEdits,
+    extraResultData: <String, Object?>{'verdict': storedReport},
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Applies normalized role reports without changing the prior replay state.
+({
+  CodeReviewReplayState? next,
+  List<Fields> reports,
+  List<String> advice,
+  Diagnostic? error,
+})
+applyCodeReviewVerdict({
+  required CodeReviewReplayState prior,
+  required List<Fields> reports,
+  required ActorPair lead,
+  required VerdictRole verdict,
+  required int position,
+  required bool entersRelease,
+  required String id,
+  required String field,
+}) {
+  ({
+    CodeReviewReplayState? next,
+    List<Fields> reports,
+    List<String> advice,
+    Diagnostic? error,
+  })
+  fail(String rule, String reason, String repair) => (
+    next: null,
+    reports: const <Fields>[],
+    advice: const <String>[],
+    error: Diagnostic(
+      location: id,
+      field: field,
+      rule: rule,
+      reason: reason,
+      repair: repair,
+    ),
+  );
+
+  final submission = prior.latestSubmission;
+  if (submission == null || prior.latestSubmitPosition == null) {
+    return fail(
+      'code_review.no_submission',
+      'Item "$id" has no active code review submission.',
+      'Submit code before recording a verdict.',
+    );
+  }
+  final expectedCandidate = submission['candidate'];
+  final expectedRound = prior.currentRound;
+  if (expectedCandidate is! String || expectedRound < 1) {
+    return fail(
+      'code_review.invalid_submission',
+      'Active submission for "$id" is missing candidate or valid round.',
+      'Restore the active submission.',
+    );
+  }
+  if (prior.excluded.contains(lead)) {
+    return fail(
+      'code_review.excluded_actor',
+      'Actor "${lead.person}"${lead.agent != null ? ' (${lead.agent})' : ''} is excluded from reviewing "$id".',
+      'Run the verdict as an independent reviewer.',
+    );
+  }
+  if (reports.isEmpty) {
+    return fail(
+      'code_review.invalid_reports',
+      'Verdict envelope "reports" must be a non-empty list.',
+      'Include one report per selected reviewer.',
+    );
+  }
+
+  final expectedReviewers = prior.pinnedReviewers;
+  final expectedReviewerById = <String, Fields>{
+    for (final r in expectedReviewers)
+      if (r['id'] is String) r['id'] as String: r,
+  };
+
+  final seenRoles = <String>{};
+  final reportsByRole = <String, Fields>{};
+  final adviceLines = <String>[];
+  final nextOpenByRole = <String, List<Fields>>{
+    for (final entry in prior.openBlockersByRole.entries)
+      entry.key: List<Fields>.from(entry.value),
+  };
+  var leadParticipated = false;
+
+  for (final rawReport in reports) {
+    final role = rawReport['reviewer'];
+    if (role is! String || !expectedReviewerById.containsKey(role)) {
+      return fail(
+        'code_review.unknown_reviewer',
+        'Role report references unselected reviewer "$role".',
+        'Submit reports only for: ${expectedReviewerById.keys.join(', ')}.',
+      );
+    }
+    if (!seenRoles.add(role)) {
+      return fail(
+        'code_review.duplicate_reviewer',
+        'Duplicate report for reviewer "$role".',
+        'Submit exactly one report per selected reviewer.',
+      );
+    }
+
+    final person = rawReport['person'];
+    final agent = rawReport['agent'];
+    if (person is! String || person.trim().isEmpty) {
+      return fail(
+        'code_review.invalid_actor',
+        'Report for "$role" requires a nonblank "person".',
+        'Set "person" on the report for "$role".',
+      );
+    }
+    if (agent != null && (agent is! String || agent.trim().isEmpty)) {
+      return fail(
+        'code_review.invalid_actor',
+        'Report for "$role" has invalid "agent".',
+        'Provide a nonblank string or omit "agent".',
+      );
+    }
+    final reportActor = ActorPair(person, agent as String?);
+    if (prior.excluded.contains(reportActor)) {
+      return fail(
+        'code_review.excluded_actor',
+        'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "$id".',
+        'Use an independent reviewer who did not implement or submit the story.',
+      );
+    }
+    if (reportActor == lead) {
+      leadParticipated = true;
+    }
+
+    final rawFindings = rawReport['findings'];
+    if (rawFindings is! List) {
+      return fail(
+        'code_review.invalid_findings',
+        'Report for "$role" "findings" must be a list.',
+        'Pass a list of findings (empty if none).',
+      );
+    }
+    final newBlockers = <Fields>[];
+    final normalizedFindings = <Fields>[];
+    for (var i = 0; i < rawFindings.length; i++) {
+      final f = rawFindings[i];
+      if (f is! Map<String, Object?>) {
+        return fail(
+          'code_review.finding_shape',
+          'Finding ${i + 1} for "$role" must be an object.',
+          'Provide a structured finding object.',
+        );
+      }
+      final findingId = f['id'];
+      final severity = f['severity'];
+      final cls = f['class'];
+      final inChangedScope = f['inChangedScope'];
+      final effect = f['effect'];
+      final at = f['at'];
+      if (findingId is! String ||
+          findingId.trim().isEmpty ||
+          severity is! String ||
+          !validReviewSeverities.contains(severity) ||
+          cls is! String ||
+          !validReviewClasses.contains(cls) ||
+          inChangedScope is! bool ||
+          effect is! String ||
+          effect.trim().isEmpty ||
+          at is! Map<String, Object?>) {
+        return fail(
+          'code_review.finding_shape',
+          'Finding ${i + 1} for "$role" is missing valid normalized finding fields.',
+          'Provide valid id, severity, class, inChangedScope, effect, and at.',
+        );
+      }
+      final side = at['side'];
+      final line = at['line'];
+      final unit = at['unit'];
+      if (side is! String ||
+          (side != 'old' && side != 'new') ||
+          line is! int ||
+          line < 1 ||
+          unit is! Map<String, Object?> ||
+          unit['path'] is! String ||
+          (unit['path'] as String).trim().isEmpty) {
+        return fail(
+          'code_review.invalid_citation',
+          'Finding ${i + 1} for "$role" has an invalid citation.',
+          'Provide valid side, positive line, and unit path.',
+        );
+      }
+      final unitPath = unit['path'] as String;
+      normalizedFindings.add(f);
       if (isBlockingReviewFinding(
         severity: severity,
         findingClass: cls,
         inChangedScope: inChangedScope,
       )) {
-        remainingOpenBlockers++;
+        newBlockers.add(f);
       } else {
         adviceLines.add(
           '- [$findingId] (${escapeControlChars(severity)}/${escapeControlChars(cls)}) '
@@ -2278,7 +1950,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       }
     }
 
-    // Validate decisions against this role's open blockers from prior rounds.
     final rawDecisions = rawReport['decisions'];
     if (rawDecisions is! List) {
       return fail(
@@ -2287,11 +1958,12 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         'Pass a list of decisions for open blockers.',
       );
     }
-    final roleOpenBlockers = state.openBlockersByRole[role] ?? const <Fields>[];
+    final roleOpenBlockers = prior.openBlockersByRole[role] ?? const <Fields>[];
     final openIdsForRole = <String>{
       for (final b in roleOpenBlockers) b['id'] as String,
     };
     final decidedIds = <String>{};
+    final closedIds = <String>{};
     final normalizedDecisions = <Fields>[];
     for (final d in rawDecisions) {
       if (d is! Map<String, Object?>) {
@@ -2342,9 +2014,10 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         );
       }
       normalizedDecisions.add({'id': did, 'result': result, 'reason': reason});
-      if (result == 'open') {
-        remainingOpenBlockers++;
-      } else if (result == 'advice') {
+      if (result == 'resolved' || result == 'advice') {
+        closedIds.add(did);
+      }
+      if (result == 'advice') {
         adviceLines.add('- [$did] (advice): ${escapeControlChars(reason)}');
       }
     }
@@ -2357,13 +2030,19 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       );
     }
 
+    nextOpenByRole[role] = <Fields>[
+      for (final b in roleOpenBlockers)
+        if (!closedIds.contains(b['id'])) b,
+      ...newBlockers,
+    ];
+
     final reviewerEntry = expectedReviewerById[role]!;
     reportsByRole[role] = <String, Object?>{
       'reviewer': role,
       'person': person,
       if (agent != null) 'agent': agent,
-      'reason': reviewerEntry['reason'],
-      'skill': reviewerEntry['skill'],
+      'reason': rawReport['reason'] ?? reviewerEntry['reason'],
+      'skill': rawReport['skill'] ?? reviewerEntry['skill'],
       'findings': normalizedFindings,
       'decisions': normalizedDecisions,
     };
@@ -2387,7 +2066,11 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     );
   }
 
-  final isPass = ctx.transition.verdictRole == VerdictRole.pass;
+  var remainingOpenBlockers = 0;
+  for (final list in nextOpenByRole.values) {
+    remainingOpenBlockers += list.length;
+  }
+  final isPass = verdict == VerdictRole.pass;
   if (isPass && remainingOpenBlockers > 0) {
     return fail(
       'code_review.open_blockers',
@@ -2403,173 +2086,341 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     );
   }
 
-  Fields? passTestLockProof;
-  final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (isPass && kindSpec.testLock != null) {
-    final lockState = testLockStateOf(ctx.graph, ctx.id);
-    if (lockState?.manifest == null ||
-        lockState?.manifestPosition == null ||
-        lockState?.manifestDigest == null) {
-      return fail(
-        'test_lock.required',
-        '"${kindSpec.name}" "${ctx.id}" must have a sealed test-lock manifest before passing code review.',
-        'Lock tests before submitting and passing code review.',
-      );
+  final next = prior.copy()
+    ..completedRounds = expectedRound
+    ..lastReviewedCandidate = expectedCandidate;
+  next.openBlockersByRole
+    ..clear()
+    ..addAll(nextOpenByRole);
+  if (isPass) {
+    next.latestPassPosition = position;
+    next.latestPassCandidate = expectedCandidate;
+    final subDigest = submission['candidateTreeDigest'];
+    next.latestPassTreeDigest = subDigest is String ? subDigest : null;
+  } else if (verdict == VerdictRole.request) {
+    if (!entersRelease) {
+      next.batchRound = (prior.batchRound == 0 ? 1 : prior.batchRound) + 1;
     }
-    final verified = await verifyLockedTree(
-      graph: ctx.graph,
-      id: ctx.id,
-      comparison: comparison,
-      commit: expectedCandidate,
-      lockState: lockState!,
-      requirePendingRemoved: true,
-    );
-    if (verified.diagnostics.isNotEmpty) {
-      return (
-        eventFields: const <String, Object?>{},
-        sectionEdits: const <String, String>{},
-        extraResultData: const <String, Object?>{},
-        diagnostics: verified.diagnostics,
-      );
-    }
-    passTestLockProof = verified.proof;
   }
 
   final orderedReports = <Fields>[
-    for (final r in expectedReviewers) reportsByRole[r['id'] as String]!,
+    for (final r in expectedReviewers)
+      if (r['id'] is String && reportsByRole.containsKey(r['id']))
+        reportsByRole[r['id'] as String]!,
   ];
-  final storedReport = <String, Object?>{
-    'id': ctx.id,
-    'revision': stored.revision,
-    'submit': expectedSubmit,
-    'round': expectedRound,
-    'candidate': expectedCandidate,
-    'reports': orderedReports,
-    if (passTestLockProof != null) 'testLock': passTestLockProof,
-  };
-
-  final sectionEdits = <String, String>{};
-  final adviceSecName = ctx.transition.adviceSection;
-  if (adviceLines.isNotEmpty && adviceSecName != null) {
-    final existingNotes = (stored.item.sections[adviceSecName] ?? '')
-        .trimRight();
-    final block = adviceLines.join('\n');
-    sectionEdits[adviceSecName] = existingNotes.isEmpty
-        ? block
-        : '$existingNotes\n\n$block';
-  }
-
   return (
-    eventFields: <String, Object?>{'report': storedReport},
-    sectionEdits: sectionEdits,
-    extraResultData: <String, Object?>{'verdict': storedReport},
-    diagnostics: const <Diagnostic>[],
+    next: next,
+    reports: orderedReports,
+    advice: adviceLines,
+    error: null,
   );
 }
 
 /// Replay invariant for `pass-code` and `request-code` events.
 Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
+  final reportField = '${ctx.fieldLabel}.report';
+  Diagnostic fail(
+    String rule,
+    String reason,
+    String repair, [
+    String? suffix,
+  ]) => Diagnostic(
+    location: ctx.id,
+    field: suffix == null ? reportField : '$reportField.$suffix',
+    rule: rule,
+    reason: reason,
+    repair: repair,
+  );
+
   final report = ctx.event['report'];
   if (report is! Map<String, Object?>) {
-    return Diagnostic(
-      location: ctx.id,
-      field: '${ctx.fieldLabel}.report',
-      rule: 'code_review.missing_report',
-      reason: '"${ctx.action}" event is missing its structured "report".',
-      repair: 'Restore the protected verdict event.',
+    return fail(
+      'code_review.missing_report',
+      '"${ctx.action}" event is missing its structured "report".',
+      'Restore the protected verdict event.',
+    );
+  }
+  for (final k in report.keys) {
+    if (!_storedVerdictEnvelopeKeys.contains(k)) {
+      return fail(
+        'code_review.unknown_key',
+        'Stored verdict report contains unsupported key "$k".',
+        'Restore a valid stored verdict report.',
+        k,
+      );
+    }
+  }
+  for (final k in _verdictEnvelopeKeys) {
+    if (!report.containsKey(k)) {
+      return fail(
+        'code_review.missing_key',
+        'Stored verdict report is missing required key "$k".',
+        'Restore a valid stored verdict report.',
+        k,
+      );
+    }
+  }
+
+  final st = _stateFor(ctx.state);
+  final submission = st.latestSubmission;
+  if (submission == null || st.latestSubmitPosition == null) {
+    return fail(
+      'code_review.no_submission',
+      'Item "${ctx.id}" has no active code review submission.',
+      'Restore the preceding submit-code event.',
     );
   }
 
-  final round = report['round'];
-  final candidate = report['candidate'];
-  final reports = report['reports'];
-  if (round is! int ||
-      candidate is! String ||
-      reports is! List ||
-      reports.isEmpty) {
-    return Diagnostic(
-      location: ctx.id,
-      field: '${ctx.fieldLabel}.report',
-      rule: 'code_review.invalid_report',
-      reason:
-          '"${ctx.action}" report is missing required round, candidate, or reports.',
-      repair: 'Restore the protected verdict report.',
+  final expectedSubmit = st.latestSubmitPosition!;
+  final expectedRound = st.currentRound;
+  final expectedCandidate = submission['candidate'];
+  final revision = report['revision'];
+  if (revision is! String || revision.trim().isEmpty) {
+    return fail(
+      'code_review.invalid_report',
+      'Stored verdict report has an invalid revision.',
+      'Restore a nonblank revision on the verdict report.',
+      'revision',
+    );
+  }
+  if (report['id'] != ctx.id ||
+      report['submit'] != expectedSubmit ||
+      report['round'] != expectedRound ||
+      report['candidate'] != expectedCandidate) {
+    return fail(
+      'code_review.envelope_mismatch',
+      'Stored verdict report identity does not match the active submission.',
+      'Restore matching id, submit, round, and candidate on the verdict report.',
     );
   }
 
-  if (ctx.transition.verdictRole == VerdictRole.pass) {
+  final rawReports = report['reports'];
+  if (rawReports is! List || rawReports.isEmpty) {
+    return fail(
+      'code_review.invalid_reports',
+      'Stored verdict report "reports" must be a non-empty list.',
+      'Restore one report per selected reviewer.',
+      'reports',
+    );
+  }
+
+  final expectedReviewerById = <String, Fields>{
+    for (final r in st.pinnedReviewers)
+      if (r['id'] is String) r['id'] as String: r,
+  };
+
+  final normalizedReports = <Fields>[];
+  for (var ri = 0; ri < rawReports.length; ri++) {
+    final rawRoleReport = rawReports[ri];
+    if (rawRoleReport is! Map<String, Object?>) {
+      return fail(
+        'code_review.invalid_report',
+        'Stored role report #${ri + 1} must be an object.',
+        'Restore valid role report objects.',
+        'reports[$ri]',
+      );
+    }
+    for (final k in rawRoleReport.keys) {
+      if (!_storedRoleReportKeys.contains(k)) {
+        return fail(
+          'code_review.unknown_key',
+          'Stored role report #${ri + 1} contains unsupported key "$k".',
+          'Restore valid stored role report keys.',
+          'reports[$ri].$k',
+        );
+      }
+    }
+    for (final k in _storedRoleReportKeys) {
+      if (k == 'agent') continue;
+      if (!rawRoleReport.containsKey(k)) {
+        return fail(
+          'code_review.missing_key',
+          'Stored role report #${ri + 1} is missing required key "$k".',
+          'Restore all required keys on the stored role report.',
+          'reports[$ri].$k',
+        );
+      }
+    }
+
+    final role = rawRoleReport['reviewer'];
+    if (role is! String || !expectedReviewerById.containsKey(role)) {
+      return fail(
+        'code_review.unknown_reviewer',
+        'Stored role report references unselected reviewer "$role".',
+        'Restore reports only for selected reviewers.',
+        'reports[$ri].reviewer',
+      );
+    }
+    final reviewerEntry = expectedReviewerById[role]!;
+    if (rawRoleReport['reason'] != reviewerEntry['reason']) {
+      return fail(
+        'code_review.report_mismatch',
+        'Stored role report for "$role" reason does not match selected reviewer reason.',
+        'Restore the pinned selection reason for "$role".',
+        'reports[$ri].reason',
+      );
+    }
+    final rawSkill = rawRoleReport['skill'];
+    if (rawSkill is! Map<String, Object?> ||
+        _canonicalJsonDigest(rawSkill) !=
+            _canonicalJsonDigest(reviewerEntry['skill'])) {
+      return fail(
+        'code_review.report_mismatch',
+        'Stored role report for "$role" skill does not match selected reviewer skill.',
+        'Restore the pinned skill metadata for "$role".',
+        'reports[$ri].skill',
+      );
+    }
+
+    final rawFindings = rawRoleReport['findings'];
+    if (rawFindings is! List) {
+      return fail(
+        'code_review.invalid_findings',
+        'Stored role report for "$role" "findings" must be a list.',
+        'Restore a list of findings for "$role".',
+        'reports[$ri].findings',
+      );
+    }
+    final validatedFindings = <Fields>[];
+    for (var fi = 0; fi < rawFindings.length; fi++) {
+      final f = rawFindings[fi];
+      if (f is! Map<String, Object?>) {
+        return fail(
+          'code_review.finding_shape',
+          'Stored finding ${fi + 1} for "$role" must be an object.',
+          'Restore valid finding objects.',
+          'reports[$ri].findings[$fi]',
+        );
+      }
+      for (final k in f.keys) {
+        if (!_storedFindingKeys.contains(k)) {
+          return fail(
+            'code_review.finding_shape',
+            'Stored finding ${fi + 1} for "$role" has unsupported key "$k".',
+            'Restore valid stored finding keys.',
+            'reports[$ri].findings[$fi].$k',
+          );
+        }
+      }
+      final expectedId = '$expectedRound.$role.${fi + 1}';
+      if (f['id'] != expectedId) {
+        return fail(
+          'code_review.invalid_finding_id',
+          'Stored finding ${fi + 1} for "$role" has id "${f['id']}", expected "$expectedId".',
+          'Restore canonical finding ID "$expectedId".',
+          'reports[$ri].findings[$fi].id',
+        );
+      }
+      if (f['inChangedScope'] is! bool) {
+        return fail(
+          'code_review.invalid_scope',
+          'Stored finding ${fi + 1} for "$role" requires a boolean "inChangedScope".',
+          'Restore explicit boolean inChangedScope on stored findings.',
+          'reports[$ri].findings[$fi].inChangedScope',
+        );
+      }
+      final coreView = <String, Object?>{
+        for (final k in reviewFindingKeys)
+          if (f.containsKey(k)) k: f[k],
+      };
+      final coreCheck = validateReviewFindingCore(
+        coreView,
+        label: 'Stored finding ${fi + 1} for "$role"',
+        fail: (rule, reason, repair) =>
+            fail(rule, reason, repair, 'reports[$ri].findings[$fi]'),
+        rulePrefix: 'code_review',
+      );
+      if (coreCheck.diagnostic != null) {
+        return coreCheck.diagnostic!;
+      }
+      final core = coreCheck.finding!;
+      final unit = core.unit;
+      if (unit is! Map<String, Object?>) {
+        return fail(
+          'code_review.invalid_citation',
+          'Stored finding ${fi + 1} for "$role" citation unit must be an object.',
+          'Restore {path, kind} for unit.',
+          'reports[$ri].findings[$fi].at.unit',
+        );
+      }
+      for (final k in unit.keys) {
+        if (!_codeUnitKeys.contains(k)) {
+          return fail(
+            'code_review.invalid_citation',
+            'Stored finding ${fi + 1} for "$role" citation unit has unsupported key "$k".',
+            'Allowed unit keys are: path, kind.',
+            'reports[$ri].findings[$fi].at.unit.$k',
+          );
+        }
+      }
+      final unitPath = unit['path'];
+      final unitKind = unit['kind'];
+      if (unitPath is! String ||
+          unitPath.trim().isEmpty ||
+          unitKind is! String ||
+          (unitKind != 'content' && unitKind != 'metadata')) {
+        return fail(
+          'code_review.invalid_citation',
+          'Stored finding ${fi + 1} for "$role" citation unit must specify nonblank path and kind "content" or "metadata".',
+          'Restore valid unit path and kind.',
+          'reports[$ri].findings[$fi].at.unit',
+        );
+      }
+      if (unitKind == 'metadata' && (core.side != 'new' || core.line != 1)) {
+        return fail(
+          'code_review.invalid_citation',
+          'Stored finding ${fi + 1} for "$role" metadata citation must use side "new" and line 1.',
+          'Restore side "new" and line 1 for metadata citations.',
+          'reports[$ri].findings[$fi].at',
+        );
+      }
+      validatedFindings.add(f);
+    }
+
+    normalizedReports.add(<String, Object?>{
+      'reviewer': role,
+      'person': rawRoleReport['person'],
+      if (rawRoleReport.containsKey('agent')) 'agent': rawRoleReport['agent'],
+      'reason': rawRoleReport['reason'],
+      'skill': rawRoleReport['skill'],
+      'findings': validatedFindings,
+      'decisions': rawRoleReport['decisions'],
+    });
+  }
+
+  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final releaseStepId = st.pinnedPolicy?['release'];
+  final releaseStatus = releaseStepId is String
+      ? ctx.workflow.steps[releaseStepId]?.status
+      : null;
+  final entersRelease =
+      releaseStatus != null && ctx.event['to'] == releaseStatus;
+
+  final applied = applyCodeReviewVerdict(
+    prior: st,
+    reports: normalizedReports,
+    lead: ctx.actor,
+    verdict: verdictRole,
+    position: ctx.position,
+    entersRelease: entersRelease,
+    id: ctx.id,
+    field: reportField,
+  );
+  if (applied.error != null) {
+    return applied.error!;
+  }
+
+  if (verdictRole == VerdictRole.pass) {
     final lockProofErr = replayTestLockProof(
       ctx: ctx,
       rawProof: report['testLock'],
-      expectedCommit: candidate,
+      expectedCommit: expectedCandidate as String,
       requirePendingRemoved: true,
     );
     if (lockProofErr != null) return lockProofErr;
   }
 
-  final st = _stateFor(ctx.state);
-  st.completedRounds = round;
-  st.lastReviewedCandidate = candidate;
-
-  for (final rawRoleReport in reports) {
-    if (rawRoleReport is! Map<String, Object?>) continue;
-    final role = rawRoleReport['reviewer'];
-    if (role is! String) continue;
-    final openList = st.openBlockersByRole.putIfAbsent(role, () => <Fields>[]);
-
-    final decisions = rawRoleReport['decisions'];
-    if (decisions is List) {
-      final closedIds = <String>{};
-      for (final d in decisions) {
-        if (d is Map<String, Object?>) {
-          final id = d['id'];
-          final res = d['result'];
-          if (id is String && (res == 'resolved' || res == 'advice')) {
-            closedIds.add(id);
-          }
-        }
-      }
-      openList.removeWhere((b) => closedIds.contains(b['id']));
-    }
-
-    final findings = rawRoleReport['findings'];
-    if (findings is List) {
-      for (final f in findings) {
-        if (f is Map<String, Object?>) {
-          final severity = f['severity'];
-          final cls = f['class'];
-          final inChangedScope = f['inChangedScope'] is bool
-              ? f['inChangedScope'] as bool
-              : (round == 1);
-          if (severity is String &&
-              cls is String &&
-              isBlockingReviewFinding(
-                severity: severity,
-                findingClass: cls,
-                inChangedScope: inChangedScope,
-              )) {
-            openList.add(f);
-          }
-        }
-      }
-    }
-  }
-
-  if (ctx.transition.verdictRole == VerdictRole.pass) {
-    st.latestPassPosition = ctx.position;
-    st.latestPassCandidate = candidate;
-    final subDigest = st.latestSubmission?['candidateTreeDigest'];
-    st.latestPassTreeDigest = subDigest is String ? subDigest : null;
-  } else if (ctx.transition.verdictRole == VerdictRole.request) {
-    final releaseStepId = st.pinnedPolicy?['release'];
-    final releaseStatus = releaseStepId is String
-        ? ctx.workflow.steps[releaseStepId]?.status
-        : null;
-    if (ctx.event['to'] != releaseStatus) {
-      st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
-    }
-  }
-
+  ctx.state[codeReviewStateKey] = applied.next!;
   return null;
 }
 
@@ -2806,42 +2657,6 @@ Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   return null;
 }
 
-String _reviewedTreeDigestFromMap(Map<String, TreeEntry> filteredTree) {
-  final paths = filteredTree.keys.toList()..sort();
-  final entries = <Map<String, Object?>>[
-    for (final p in paths)
-      {
-        'path': p,
-        'mode': filteredTree[p]!.mode,
-        'object': filteredTree[p]!.object,
-      },
-  ];
-  return sha256.convert(utf8.encode(jsonEncode(entries))).toString();
-}
-
-Future<String> _reviewedTreeDigest(
-  ComparisonSource comparison,
-  String commit,
-) async {
-  final raw = await comparison.tree(commit);
-  final filtered = <String, TreeEntry>{
-    for (final e in raw.entries)
-      if (!isCodeReviewExcludedPath(e.key)) e.key: e.value,
-  };
-  return _reviewedTreeDigestFromMap(filtered);
-}
-
-Future<bool> _sameReviewedTree(
-  ComparisonSource comparison,
-  String commitA,
-  String commitB,
-) async {
-  if (commitA == commitB) return true;
-  final a = await _reviewedTreeDigest(comparison, commitA);
-  final b = await _reviewedTreeDigest(comparison, commitB);
-  return a == b;
-}
-
 const Set<String> _finishDirectKeys = {
   'pass',
   'candidate',
@@ -3044,106 +2859,24 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
   }
 
   // Verify Git ancestry, PR merge parents, and tree equivalence outside lock.
-  late final String passTreeDigest;
-  late final String testedTreeDigest;
-  late final Fields ancestryProof;
-  try {
-    final headBefore = await comparison.head();
-    passTreeDigest = await _reviewedTreeDigest(comparison, latestCandidate);
-    final headDescends = await comparison.isAncestor(
-      latestCandidate,
-      headBefore,
-    );
-    final checkoutTreeDigest = await _reviewedTreeDigest(
-      comparison,
-      headBefore,
-    );
-    if (!headDescends || checkoutTreeDigest != passTreeDigest) {
-      return fail(
-        'code_review.checkout_mismatch',
-        'Repository HEAD "$headBefore" does not match the reviewed tree of "$latestCandidate".',
-        'Check out a commit descending from "$latestCandidate" with the same reviewed tree.',
-      );
-    }
-
-    if (checkout == 'direct') {
-      final testedDescends = await comparison.isAncestor(
-        latestCandidate,
-        tested,
-      );
-      testedTreeDigest = await _reviewedTreeDigest(comparison, tested);
-      if (!testedDescends || testedTreeDigest != passTreeDigest) {
-        return fail(
-          'code_review.tested_mismatch',
-          'Tested commit "$tested" does not descend from "$latestCandidate" with the same reviewed tree.',
-          'Run CI on "$latestCandidate" or a descendant with an identical reviewed tree.',
-        );
-      }
-      ancestryProof = <String, Object?>{
-        'checkedHead': headBefore,
-        'headDescendsFromCandidate': true,
-        'testedDescendsFromCandidate': true,
-      };
-    } else {
-      if (tested == prHead || tested == latestCandidate) {
-        return fail(
-          'code_review.merge_not_distinct',
-          'PR merge tested commit "$tested" must be distinct from head "$prHead" and candidate "$latestCandidate".',
-          'Record the actual merge commit SHA tested by CI.',
-        );
-      }
-      final prHeadDescends = await comparison.isAncestor(
-        latestCandidate,
-        prHead!,
-      );
-      final prHeadTreeDigest = await _reviewedTreeDigest(comparison, prHead);
-      if (!prHeadDescends || prHeadTreeDigest != passTreeDigest) {
-        return fail(
-          'code_review.head_mismatch',
-          'PR head "$prHead" does not descend from "$latestCandidate" with the same reviewed tree.',
-          'Ensure the PR head matches the reviewed tree.',
-        );
-      }
-      final mergeParents = await comparison.parents(tested);
-      if (mergeParents.length < 2 || mergeParents[1] != prHead) {
-        return fail(
-          'code_review.merge_parent_mismatch',
-          'PR merge commit "$tested" must be a merge commit whose second parent is "$prHead".',
-          'Record the actual PR merge commit with second parent "$prHead".',
-        );
-      }
-      testedTreeDigest = await _reviewedTreeDigest(comparison, tested);
-      if (testedTreeDigest != passTreeDigest) {
-        return fail(
-          'code_review.merge_tree_mismatch',
-          'PR merge commit "$tested" tree differs from the reviewed candidate "$latestCandidate".',
-          'Rebase or re-review if the target branch altered the merged tree.',
-        );
-      }
-      ancestryProof = <String, Object?>{
-        'checkedHead': headBefore,
-        'headDescendsFromCandidate': true,
-        'prHeadDescendsFromCandidate': true,
-        'mergeSecondParentMatchesHead': true,
-        'mergeParents': mergeParents,
-      };
-    }
-
-    final headAfter = await comparison.head();
-    if (headAfter != headBefore) {
-      return fail(
-        'code_review.head_moved',
-        'Repository HEAD moved from "$headBefore" to "$headAfter" during finish verification.',
-        'Keep HEAD stable and retry finish.',
-      );
-    }
-  } on FormatException catch (error) {
-    return fail(
-      'code_review.git_error',
-      error.message,
-      'Ensure all referenced commits exist in the local Git repository.',
+  final proof = await finishEvidence(
+    comparison: comparison,
+    id: ctx.id,
+    candidate: latestCandidate,
+    tested: tested,
+    prHead: prHead,
+  );
+  if (proof.error != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: [proof.error!],
     );
   }
+  final passTreeDigest = proof.passTreeDigest!;
+  final testedTreeDigest = proof.testedTreeDigest!;
+  final ancestryProof = proof.ancestry!;
 
   Fields? passTestLockProof;
   Fields? testedTestLockProof;
@@ -3493,20 +3226,19 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     );
   }
 
-  try {
-    final currentHead = await comparison.head();
-    if (currentHead != candidate) {
-      return fail(
-        'code_review.head_mismatch',
-        'Repository HEAD "$currentHead" does not match candidate "$candidate".',
-        'Check out "$candidate" or withdraw and resubmit before accepting.',
-      );
-    }
-  } on FormatException catch (error) {
-    return fail(
-      'code_review.git_error',
-      error.message,
-      'Ensure repository HEAD is readable and retry.',
+  final headErr = await verifyExactCheckout(
+    comparison: comparison,
+    id: ctx.id,
+    candidate: candidate,
+  );
+  if (headErr != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      approvalSubject: null,
+      promptSection: null,
+      diagnostics: [headErr],
     );
   }
 

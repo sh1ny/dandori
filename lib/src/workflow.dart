@@ -234,6 +234,7 @@ class SkillSpec {
     required this.version,
     required this.directory,
     required this.sha256,
+    this.companions = const {},
     this.sourceLayer,
     this.resourcePath,
     this.instructions,
@@ -244,6 +245,7 @@ class SkillSpec {
   final String version;
   final String directory;
   final String sha256;
+  final Map<String, String> companions;
   final String? sourceLayer;
   final String? resourcePath;
   final String? instructions;
@@ -257,6 +259,7 @@ class SkillSpec {
     version: version,
     directory: directory,
     sha256: sha256,
+    companions: companions,
     sourceLayer: sourceLayer,
     resourcePath: resourcePath,
     instructions: normalizedInstructions,

@@ -23,7 +23,10 @@
           "effect": "The reader throws instead of returning an empty map.",
           "at": {
             "side": "new",
-            "path": "lib/src/example.dart",
+            "unit": {
+              "path": "lib/src/example.dart",
+              "kind": "content"
+            },
             "line": 12
           }
         }
