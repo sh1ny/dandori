@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
 import 'configuration.dart';
 import 'integrity.dart';
+import 'json_strict.dart';
 import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -14,6 +16,28 @@ import 'yaml_subset.dart' as yaml_subset;
 const String _receiptFileName = '.dandori-skills-receipt.json';
 const String _stageDirName = '.dandori-skills-stage';
 const String _journalFileName = '.dandori-skills-setup-journal.json';
+const String _projectReceiptFileName = '.dandori-setup.json';
+const String _agentsFileName = 'AGENTS.md';
+const int _setupDocumentMaxBytes = 1024 * 1024;
+const int _projectReceiptVersion = 1;
+
+const String _agentsBlockBegin = '<!-- dandori:begin -->';
+const String _agentsBlockEnd = '<!-- dandori:end -->';
+const String _currentAgentsBlockLf =
+    '$_agentsBlockBegin\n'
+    '## Dandori\n'
+    '\n'
+    'Run `dandori prime` before planning, reviewing, or changing records in this project.\n'
+    'Follow its rules and the step skill it names, and leave person-only decisions to the person at a terminal.\n'
+    '$_agentsBlockEnd\n';
+
+final String _currentAgentsBlockDigest = _sha256Lf(_currentAgentsBlockLf);
+
+/// Catalog of normalized LF SHA-256 fingerprints for current and all previously
+/// released managed `AGENTS.md` blocks, independent of the selected workflow.
+final Set<String> _knownAgentsBlockDigests = <String>{
+  _currentAgentsBlockDigest,
+};
 
 typedef DiskSkillResourceLocation = ({
   String baseDir,
@@ -392,12 +416,41 @@ Future<Result> runSetupCommand({
     );
   }
 
-  // Pre-flight check every target root, destination, and receipt before any write.
+  // Pre-flight check every target root, AGENTS.md, project receipt, and
+  // skill receipts before any write.
   final rootPlans = <String, _RootPlan>{};
   final journalPath = _journalPathFor(projectRoot);
   final previousPendingRoots = _readJournalPendingRoots(journalPath);
 
+  final _ProjectReceipt? existingProjectReceipt;
+  final _AgentsBlockPlan agentsPlan;
   try {
+    final projectReceiptPath = _resolveSafeDiskPath(
+      projectRoot,
+      const [_projectReceiptFileName],
+      label: 'Project setup receipt "$_projectReceiptFileName"',
+      allowMissing: true,
+    );
+    existingProjectReceipt = _readProjectReceipt(projectReceiptPath);
+
+    final agentsPath = _resolveSafeDiskPath(
+      projectRoot,
+      const [_agentsFileName],
+      label: 'Project instructions "$_agentsFileName"',
+      allowMissing: true,
+    );
+    final existingAgentsBytes = _readBoundedRegularFile(
+      agentsPath,
+      label: 'Project instructions "$_agentsFileName"',
+    );
+    agentsPlan = _planAgentsBlockTransform(
+      existingBytes: existingAgentsBytes,
+      receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
+      receiptCreatedFile:
+          existingProjectReceipt?.instructionsCreatedFile ?? false,
+      remove: false,
+    );
+
     for (final relRoot in targetRoots) {
       rootPlans[relRoot] = _inspectRoot(
         projectRoot: projectRoot,
@@ -419,6 +472,28 @@ Future<Result> runSetupCommand({
     );
   }
 
+  // Reconcile participating roots: drop stale missing roots from existing receipt,
+  // then union with current target roots.
+  final reconciledExistingRoots = <String>[
+    if (existingProjectReceipt != null)
+      for (final r in existingProjectReceipt.roots)
+        if (_skillRootExists(projectRoot, r)) r,
+  ];
+  final desiredRoots = <String>[
+    ...reconciledExistingRoots,
+    for (final r in targetRoots)
+      if (!reconciledExistingRoots.contains(r)) r,
+  ];
+  final desiredProjectReceipt = _ProjectReceipt(
+    version: _projectReceiptVersion,
+    roots: desiredRoots,
+    instructionsSha256: agentsPlan.newBlockDigest,
+    instructionsCreatedFile: agentsPlan.createdFile,
+  );
+  final projectReceiptNeedsWrite =
+      existingProjectReceipt == null ||
+      !existingProjectReceipt.equals(desiredProjectReceipt);
+
   final skillsPayload = [
     for (final s in workflow.skills)
       {
@@ -436,8 +511,15 @@ Future<Result> runSetupCommand({
         for (final name in s.files.keys) '$relRoot/${s.id}/$name',
       ],
   ];
+  final instructionsPayload = <String, Object?>{
+    'path': _agentsFileName,
+    'operation': agentsPlan.operation,
+    'adopted': agentsPlan.adopted,
+    'block': _currentAgentsBlockLf,
+  };
   const trustNotice =
-      'Inspect project-supplied workflow skills before trusting or running them.';
+      'Inspect project-supplied workflow skills before trusting or running them. '
+      'Keep .dandori-setup.json local and out of Git.';
 
   if (dryRun) {
     final data = <String, Object?>{
@@ -447,6 +529,8 @@ Future<Result> runSetupCommand({
       'roots': targetRoots,
       'skills': skillsPayload,
       'destinations': destinations,
+      'instructions': instructionsPayload,
+      'localFiles': const [_projectReceiptFileName],
       'writes': 0,
       'updatedRoots': const <String>[],
       'recoveredRoots': const <String>[],
@@ -465,8 +549,13 @@ Future<Result> runSetupCommand({
     for (final relRoot in targetRoots)
       if (rootPlans[relRoot]!.needsWrite) relRoot,
   ];
+  final agentsNeedsWrite =
+      agentsPlan.operation == 'create' || agentsPlan.operation == 'update';
 
-  if (rootsToPublish.isEmpty && previousPendingRoots.isEmpty) {
+  if (rootsToPublish.isEmpty &&
+      previousPendingRoots.isEmpty &&
+      !agentsNeedsWrite &&
+      !projectReceiptNeedsWrite) {
     final data = <String, Object?>{
       'workflow': workflow.id ?? 'default',
       'dryRun': false,
@@ -474,6 +563,8 @@ Future<Result> runSetupCommand({
       'roots': targetRoots,
       'skills': skillsPayload,
       'destinations': destinations,
+      'instructions': instructionsPayload,
+      'localFiles': const [_projectReceiptFileName],
       'writes': 0,
       'updatedRoots': const <String>[],
       'recoveredRoots': const <String>[],
@@ -506,7 +597,9 @@ Future<Result> runSetupCommand({
       rootPins.putIfAbsent(s.id, () => <String>{}).add(s.sha256);
     }
   }
-  _writeJournal(journalPath, remainingPending);
+  if (remainingPending.isNotEmpty) {
+    _writeJournal(journalPath, remainingPending);
+  }
 
   final completedRoots = <String>[];
   final updatedRoots = <String>[];
@@ -535,9 +628,41 @@ Future<Result> runSetupCommand({
         _writeJournal(journalPath, remainingPending);
       }
     }
+
+    if (agentsNeedsWrite) {
+      final agentsPath = _joinPath(projectRoot, _agentsFileName);
+      _replaceFileAtomicallyWithCheck(
+        targetPath: agentsPath,
+        expectedOriginalBytes: agentsPlan.originalBytes,
+        newBytes: agentsPlan.desiredBytes!,
+        label: 'Project instructions "$_agentsFileName"',
+      );
+      totalWrites++;
+    }
+
+    if (projectReceiptNeedsWrite) {
+      final projectReceiptPath = _joinPath(
+        projectRoot,
+        _projectReceiptFileName,
+      );
+      _writeProjectReceiptAtomically(projectReceiptPath, desiredProjectReceipt);
+      totalWrites++;
+    }
+
     if (remainingPending.isEmpty) {
       _deleteFileIfExists(journalPath);
     }
+  } on FormatException catch (error) {
+    return _setupError(
+      code: 1,
+      json: jsonRequested,
+      diagnostic: Diagnostic(
+        location: 'setup',
+        rule: 'setup.conflict',
+        reason: error.message,
+        repair: 'Inspect the concurrent change and re-run dandori setup.',
+      ),
+    );
   } on FileSystemException catch (error) {
     final diag = Diagnostic(
       location: error.path ?? 'setup',
@@ -574,6 +699,8 @@ Future<Result> runSetupCommand({
     'roots': targetRoots,
     'skills': skillsPayload,
     'destinations': destinations,
+    'instructions': instructionsPayload,
+    'localFiles': const [_projectReceiptFileName],
     'writes': totalWrites,
     'updatedRoots': updatedRoots,
     'recoveredRoots': recoveredRoots,
@@ -1179,10 +1306,21 @@ String _renderSetupPlain(Map<String, Object?> data) {
   final buffer = StringBuffer();
   final dryRun = data['dryRun'] == true;
   buffer.writeln(dryRun ? 'Setup preview (dry run)' : 'Setup complete');
-  buffer.writeln('Workflow: ${data['workflow']}');
-  buffer.writeln('Roots: ${(data['roots'] as List).join(', ')}');
+  if (data['workflow'] != null) {
+    buffer.writeln('Workflow: ${data['workflow']}');
+  }
+  final roots = (data['roots'] as List?)?.cast<String>() ?? const <String>[];
+  buffer.writeln('Roots: ${roots.join(', ')}');
+  final instructions = data['instructions'] as Map<String, Object?>?;
+  if (instructions != null) {
+    final adopted = instructions['adopted'] == true ? ' (adopted)' : '';
+    buffer.writeln(
+      'Instructions: ${instructions['path']} (${instructions['operation']}$adopted)',
+    );
+  }
   buffer.writeln('Writes: ${data['writes']}');
-  final skills = (data['skills'] as List).cast<Map<String, Object?>>();
+  final skills =
+      (data['skills'] as List?)?.cast<Map<String, Object?>>() ?? const [];
   for (final s in skills) {
     buffer.writeln(
       '- ${s['id']}@${s['version']} (${s['source']}) sha256=${s['sha256']}',
@@ -1210,4 +1348,495 @@ Result _setupError({
     );
   }
   return (code: code, out: '', err: '${diagnostic.reason}\n');
+}
+
+String _sha256Lf(String text) =>
+    sha256.convert(utf8.encode(text.replaceAll('\r\n', '\n'))).toString();
+
+bool _bytesEqual(List<int>? a, List<int>? b) {
+  if (a == null || b == null) return a == null && b == null;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+bool _skillRootExists(String projectRoot, String relRoot) {
+  final absRoot = _joinSegments(projectRoot, relRoot.split('/'));
+  return FileSystemEntity.typeSync(absRoot, followLinks: false) ==
+      FileSystemEntityType.directory;
+}
+
+List<int>? _readBoundedRegularFile(String path, {required String label}) {
+  final type = FileSystemEntity.typeSync(path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return null;
+  if (type == FileSystemEntityType.link) {
+    throw FormatException(
+      '$label "$path" must not be a symbolic link or junction.',
+    );
+  }
+  if (type != FileSystemEntityType.file) {
+    throw FormatException('$label "$path" is not a regular file.');
+  }
+  final file = File(path);
+  final len = file.lengthSync();
+  if (len > _setupDocumentMaxBytes) {
+    throw FormatException(
+      '$label "$path" exceeds the $_setupDocumentMaxBytes-byte limit ($len bytes).',
+    );
+  }
+  final bytes = file.readAsBytesSync();
+  if (bytes.length > _setupDocumentMaxBytes) {
+    throw FormatException(
+      '$label "$path" exceeds the $_setupDocumentMaxBytes-byte limit.',
+    );
+  }
+  return bytes;
+}
+
+class _ProjectReceipt {
+  const _ProjectReceipt({
+    required this.version,
+    required this.roots,
+    this.instructionsSha256,
+    this.instructionsCreatedFile = false,
+  });
+
+  final int version;
+  final List<String> roots;
+  final String? instructionsSha256;
+  final bool instructionsCreatedFile;
+
+  bool equals(_ProjectReceipt other) {
+    if (version != other.version) return false;
+    if (instructionsSha256 != other.instructionsSha256) return false;
+    if (instructionsCreatedFile != other.instructionsCreatedFile) return false;
+    if (roots.length != other.roots.length) return false;
+    for (var i = 0; i < roots.length; i++) {
+      if (roots[i] != other.roots[i]) return false;
+    }
+    return true;
+  }
+
+  Map<String, Object?> toJson() => {
+    'version': version,
+    'roots': roots,
+    if (instructionsSha256 != null)
+      'instructions': {
+        'path': _agentsFileName,
+        'sha256': instructionsSha256,
+        'createdFile': instructionsCreatedFile,
+      },
+  };
+}
+
+final Set<String> _knownSkillRoots = setupAgentTargetRoots.values.toSet();
+
+_ProjectReceipt? _readProjectReceipt(String receiptPath) {
+  final bytes = _readBoundedRegularFile(
+    receiptPath,
+    label: 'Project setup receipt "$_projectReceiptFileName"',
+  );
+  if (bytes == null) return null;
+  final String text;
+  try {
+    text = utf8.decode(bytes, allowMalformed: false);
+  } on FormatException catch (e) {
+    throw FormatException(
+      'Project setup receipt "$receiptPath" is not valid UTF-8: ${e.message}',
+    );
+  }
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(text, maxDepth: 64);
+  } on FormatException catch (e) {
+    throw FormatException(
+      'Corrupt project setup receipt "$receiptPath": ${e.message}',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    throw FormatException(
+      'Project setup receipt "$receiptPath" must be a JSON object.',
+    );
+  }
+  final version = decoded['version'];
+  if (version is! int || version != _projectReceiptVersion) {
+    throw FormatException(
+      'Unsupported project setup receipt version "$version" in "$receiptPath".',
+    );
+  }
+  final rawRoots = decoded['roots'];
+  if (rawRoots is! List) {
+    throw FormatException(
+      'Project setup receipt "$receiptPath" must contain a "roots" list.',
+    );
+  }
+  final roots = <String>[];
+  for (final item in rawRoots) {
+    if (item is! String || !_knownSkillRoots.contains(item)) {
+      throw FormatException(
+        'Project setup receipt "$receiptPath" contains invalid skill root "$item".',
+      );
+    }
+    if (!roots.contains(item)) {
+      roots.add(item);
+    }
+  }
+
+  String? instructionsSha256;
+  var instructionsCreatedFile = false;
+  final rawInstructions = decoded['instructions'];
+  if (rawInstructions != null) {
+    if (rawInstructions is! Map<String, Object?>) {
+      throw FormatException(
+        'Project setup receipt "$receiptPath" has invalid "instructions" field.',
+      );
+    }
+    if (rawInstructions['path'] != _agentsFileName) {
+      throw FormatException(
+        'Project setup receipt "$receiptPath" has invalid instructions path "${rawInstructions['path']}".',
+      );
+    }
+    final sha = rawInstructions['sha256'];
+    if (sha is! String || sha.length != 64) {
+      throw FormatException(
+        'Project setup receipt "$receiptPath" has invalid instructions digest.',
+      );
+    }
+    final created = rawInstructions['createdFile'];
+    if (created is! bool) {
+      throw FormatException(
+        'Project setup receipt "$receiptPath" has invalid "createdFile" flag.',
+      );
+    }
+    instructionsSha256 = sha;
+    instructionsCreatedFile = created;
+  }
+
+  return _ProjectReceipt(
+    version: version,
+    roots: roots,
+    instructionsSha256: instructionsSha256,
+    instructionsCreatedFile: instructionsCreatedFile,
+  );
+}
+
+void _writeProjectReceiptAtomically(String path, _ProjectReceipt receipt) {
+  final text =
+      '${const JsonEncoder.withIndent('  ').convert(receipt.toJson())}\n';
+  final bytes = utf8.encode(text);
+  _writeFileAtomicallySameDir(path, bytes);
+}
+
+class _AgentsBlockPlan {
+  const _AgentsBlockPlan({
+    required this.operation,
+    required this.adopted,
+    required this.createdFile,
+    required this.originalBytes,
+    required this.desiredBytes,
+    required this.newBlockDigest,
+    this.deleteFile = false,
+  });
+
+  final String operation; // create | update | remove | unchanged
+  final bool adopted;
+  final bool createdFile;
+  final List<int>? originalBytes;
+  final List<int>? desiredBytes;
+  final String? newBlockDigest;
+  final bool deleteFile;
+}
+
+typedef _TextLineSpan = ({
+  int start,
+  int endAfterEol,
+  String content,
+  String eol,
+});
+
+List<_TextLineSpan> _scanLines(String text) {
+  final lines = <_TextLineSpan>[];
+  var pos = 0;
+  while (pos < text.length) {
+    final start = pos;
+    final lf = text.indexOf('\n', pos);
+    if (lf == -1) {
+      lines.add((
+        start: start,
+        endAfterEol: text.length,
+        content: text.substring(start),
+        eol: '',
+      ));
+      break;
+    }
+    if (lf > start && text.codeUnitAt(lf - 1) == 0x0D) {
+      lines.add((
+        start: start,
+        endAfterEol: lf + 1,
+        content: text.substring(start, lf - 1),
+        eol: '\r\n',
+      ));
+    } else {
+      lines.add((
+        start: start,
+        endAfterEol: lf + 1,
+        content: text.substring(start, lf),
+        eol: '\n',
+      ));
+    }
+    pos = lf + 1;
+  }
+  return lines;
+}
+
+/// Pure byte transform for managed `AGENTS.md` instructions. Performs no I/O.
+_AgentsBlockPlan _planAgentsBlockTransform({
+  required List<int>? existingBytes,
+  required String? receiptBlockDigest,
+  required bool receiptCreatedFile,
+  required bool remove,
+}) {
+  if (existingBytes == null) {
+    if (receiptBlockDigest != null) {
+      throw FormatException(
+        'Expected managed Dandori instruction block in "$_agentsFileName", but the file is missing.',
+      );
+    }
+    if (remove) {
+      return const _AgentsBlockPlan(
+        operation: 'unchanged',
+        adopted: false,
+        createdFile: false,
+        originalBytes: null,
+        desiredBytes: null,
+        newBlockDigest: null,
+      );
+    }
+    final desired = utf8.encode(_currentAgentsBlockLf);
+    return _AgentsBlockPlan(
+      operation: 'create',
+      adopted: false,
+      createdFile: true,
+      originalBytes: null,
+      desiredBytes: desired,
+      newBlockDigest: _currentAgentsBlockDigest,
+    );
+  }
+
+  if (existingBytes.length > _setupDocumentMaxBytes) {
+    throw FormatException(
+      'Project instructions "$_agentsFileName" exceeds the $_setupDocumentMaxBytes-byte limit.',
+    );
+  }
+
+  final hasBom =
+      existingBytes.length >= 3 &&
+      existingBytes[0] == 0xEF &&
+      existingBytes[1] == 0xBB &&
+      existingBytes[2] == 0xBF;
+  final bodyBytes = hasBom ? existingBytes.sublist(3) : existingBytes;
+  final String text;
+  try {
+    text = utf8.decode(bodyBytes, allowMalformed: false);
+  } on FormatException catch (e) {
+    throw FormatException(
+      'Project instructions "$_agentsFileName" is not valid UTF-8: ${e.message}',
+    );
+  }
+
+  final lines = _scanLines(text);
+  final begins = <_TextLineSpan>[];
+  final ends = <_TextLineSpan>[];
+  for (final line in lines) {
+    if (line.content == _agentsBlockBegin) {
+      begins.add(line);
+    } else if (line.content == _agentsBlockEnd) {
+      ends.add(line);
+    }
+  }
+
+  if (begins.isEmpty && ends.isEmpty) {
+    if (receiptBlockDigest != null) {
+      throw FormatException(
+        'Expected managed Dandori instruction block in "$_agentsFileName", but its markers were removed.',
+      );
+    }
+    if (remove) {
+      return _AgentsBlockPlan(
+        operation: 'unchanged',
+        adopted: false,
+        createdFile: false,
+        originalBytes: existingBytes,
+        desiredBytes: existingBytes,
+        newBlockDigest: null,
+      );
+    }
+    final firstEol = lines.isNotEmpty && lines.first.eol.isNotEmpty
+        ? lines.first.eol
+        : '\n';
+    final renderedBlock = firstEol == '\r\n'
+        ? _currentAgentsBlockLf.replaceAll('\n', '\r\n')
+        : _currentAgentsBlockLf;
+    final desired = <int>[
+      if (hasBom) ...const [0xEF, 0xBB, 0xBF],
+      ...utf8.encode(renderedBlock),
+      ...bodyBytes,
+    ];
+    if (desired.length > _setupDocumentMaxBytes) {
+      throw FormatException(
+        'Updated "$_agentsFileName" would exceed the $_setupDocumentMaxBytes-byte limit.',
+      );
+    }
+    return _AgentsBlockPlan(
+      operation: 'update',
+      adopted: false,
+      createdFile: false,
+      originalBytes: existingBytes,
+      desiredBytes: desired,
+      newBlockDigest: _currentAgentsBlockDigest,
+    );
+  }
+
+  if (begins.length != 1 ||
+      ends.length != 1 ||
+      begins.single.start >= ends.single.start) {
+    throw FormatException(
+      'Ambiguous or malformed Dandori instruction markers in "$_agentsFileName".',
+    );
+  }
+
+  final beginLine = begins.single;
+  final endLine = ends.single;
+  final existingSpan = text.substring(beginLine.start, endLine.endAfterEol);
+  final spanDigest = _sha256Lf(existingSpan);
+
+  final recognized = receiptBlockDigest != null
+      ? (spanDigest == receiptBlockDigest ||
+            _knownAgentsBlockDigests.contains(spanDigest))
+      : _knownAgentsBlockDigests.contains(spanDigest);
+  if (!recognized) {
+    throw FormatException(
+      'Dandori instruction block in "$_agentsFileName" is unrecognized or locally edited.',
+    );
+  }
+
+  final adopted = receiptBlockDigest == null;
+  final ownsFile = receiptBlockDigest != null && receiptCreatedFile;
+
+  if (remove) {
+    final remainingText =
+        text.substring(0, beginLine.start) +
+        text.substring(endLine.endAfterEol);
+    if (ownsFile && remainingText.isEmpty && !hasBom) {
+      return _AgentsBlockPlan(
+        operation: 'remove',
+        adopted: adopted,
+        createdFile: false,
+        originalBytes: existingBytes,
+        desiredBytes: null,
+        newBlockDigest: null,
+        deleteFile: true,
+      );
+    }
+    final remainingBytes = <int>[
+      if (hasBom) ...const [0xEF, 0xBB, 0xBF],
+      ...utf8.encode(remainingText),
+    ];
+    return _AgentsBlockPlan(
+      operation: 'remove',
+      adopted: adopted,
+      createdFile: false,
+      originalBytes: existingBytes,
+      desiredBytes: remainingBytes,
+      newBlockDigest: null,
+      deleteFile: false,
+    );
+  }
+
+  if (spanDigest == _currentAgentsBlockDigest) {
+    return _AgentsBlockPlan(
+      operation: 'unchanged',
+      adopted: adopted,
+      createdFile: ownsFile,
+      originalBytes: existingBytes,
+      desiredBytes: existingBytes,
+      newBlockDigest: _currentAgentsBlockDigest,
+    );
+  }
+
+  final blockEol = beginLine.eol == '\r\n' ? '\r\n' : '\n';
+  final renderedReplacement = blockEol == '\r\n'
+      ? _currentAgentsBlockLf.replaceAll('\n', '\r\n')
+      : _currentAgentsBlockLf;
+  final updatedText =
+      text.substring(0, beginLine.start) +
+      renderedReplacement +
+      text.substring(endLine.endAfterEol);
+  final desired = <int>[
+    if (hasBom) ...const [0xEF, 0xBB, 0xBF],
+    ...utf8.encode(updatedText),
+  ];
+  if (desired.length > _setupDocumentMaxBytes) {
+    throw FormatException(
+      'Updated "$_agentsFileName" would exceed the $_setupDocumentMaxBytes-byte limit.',
+    );
+  }
+  return _AgentsBlockPlan(
+    operation: 'update',
+    adopted: adopted,
+    createdFile: ownsFile,
+    originalBytes: existingBytes,
+    desiredBytes: desired,
+    newBlockDigest: _currentAgentsBlockDigest,
+  );
+}
+
+void _replaceFileAtomicallyWithCheck({
+  required String targetPath,
+  required List<int>? expectedOriginalBytes,
+  required List<int> newBytes,
+  required String label,
+}) {
+  final currentBytes = _readBoundedRegularFile(targetPath, label: label);
+  if (!_bytesEqual(currentBytes, expectedOriginalBytes)) {
+    throw FormatException(
+      '$label "$targetPath" changed concurrently before publication; aborting without overwriting.',
+    );
+  }
+  _writeFileAtomicallySameDir(targetPath, newBytes);
+}
+
+void _writeFileAtomicallySameDir(String targetPath, List<int> bytes) {
+  final targetFile = File(targetPath);
+  final parentDir = targetFile.parent;
+  if (!parentDir.existsSync()) {
+    parentDir.createSync(recursive: true);
+  }
+  final random = Random.secure();
+  final nonce = List.generate(
+    8,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+  final tempFile = File(_joinPath(parentDir.path, '.dandori-setup-$nonce.tmp'));
+  RandomAccessFile? handle;
+  try {
+    handle = tempFile.openSync(mode: FileMode.writeOnly);
+    handle.writeFromSync(bytes);
+    handle.flushSync();
+    handle.closeSync();
+    handle = null;
+    tempFile.renameSync(targetPath);
+  } on FileSystemException {
+    if (handle != null) {
+      try {
+        handle.closeSync();
+      } on FileSystemException {
+        // Best-effort close.
+      }
+    }
+    _deleteFileIfExists(tempFile.path);
+    rethrow;
+  }
 }
