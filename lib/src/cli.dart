@@ -173,8 +173,7 @@ Future<int> runCli(
     final capturedRootPath = rootPath;
     final hadProjectSource = projectSource != null;
     Future<List<WorkflowSource>> rereadSources(
-      List<String> referencedResourcePaths,
-      Map<String, DiskSkillResourceLocation> resourceLocations,
+      List<BoundDiskSkillResource> boundResources,
     ) async {
       final list = <WorkflowSource>[];
       if (capturedRootPath != null) {
@@ -195,14 +194,10 @@ Future<int> runCli(
         final bytes = await _readExplicitPatch(p.displayName, p.fullPath);
         list.add((name: p.displayName, bytes: bytes));
       }
-      for (final resPath in referencedResourcePaths) {
-        final location = resourceLocations[resPath];
-        if (location == null) {
-          throw StateError(
-            'Missing disk location for referenced workflow resource "$resPath".',
-          );
-        }
-        list.add(await rereadDiskSkillResource(resPath, location));
+      for (final entry in boundResources) {
+        list.add(
+          await rereadDiskSkillResource(entry.resourcePath, entry.location),
+        );
       }
       return list;
     }

@@ -193,9 +193,10 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
   List<WorkflowHandler> handlers = const [],
   Map<String, String> plugins = const {},
   PluginHost? host,
-  Future<List<WorkflowSource>> Function()? rereadSources,
-  Future<List<WorkflowSource>> Function(List<String> referencedResourcePaths)?
-  rereadSourcesForReferenced,
+  Future<List<WorkflowSource>> Function() Function(
+    List<String> referencedResourcePaths,
+  )?
+  buildRereadSources,
   String? projectRoot,
 }) async {
   final copiedResources = <String, WorkflowSource>{};
@@ -251,13 +252,9 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
         ),
   ]);
 
-  final effectiveRereadSources =
-      rereadSources ??
-      (rereadSourcesForReferenced != null
-          ? () => rereadSourcesForReferenced(
-              List<String>.unmodifiable(compiled.referencedResourcePaths),
-            )
-          : null);
+  final effectiveRereadSources = buildRereadSources?.call(
+    List<String>.unmodifiable(compiled.referencedResourcePaths),
+  );
 
   final warnings = <Fields>[];
   if (projectRoot != null) {
@@ -312,7 +309,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
     handlers: handlers,
     plugins: plugins,
     host: host,
-    rereadSources: rereadSources,
+    buildRereadSources: rereadSources == null ? null : (_) => rereadSources,
     projectRoot: projectRoot,
   );
 }

@@ -26,6 +26,32 @@ typedef DiskSkillDiscovery = ({
   Map<String, DiskSkillResourceLocation> locations,
 });
 
+typedef BoundDiskSkillResource = ({
+  String resourcePath,
+  DiskSkillResourceLocation location,
+});
+
+/// Binds compiler-ordered [referencedResourcePaths] to their discovered disk
+/// [locations] once at load time. Throws [StateError] naming the unmatched
+/// path if discovery and compilation disagree.
+List<BoundDiskSkillResource> bindDiskSkillResources(
+  List<String> referencedResourcePaths,
+  Map<String, DiskSkillResourceLocation> locations,
+) {
+  final bound = <BoundDiskSkillResource>[];
+  for (final resPath in referencedResourcePaths) {
+    final location = locations[normalizeResourcePath(resPath)];
+    if (location == null) {
+      throw StateError(
+        'Internal workflow resource mismatch: compiler referenced "$resPath", '
+        'which has no discovered disk location.',
+      );
+    }
+    bound.add((resourcePath: resPath, location: location));
+  }
+  return List<BoundDiskSkillResource>.unmodifiable(bound);
+}
+
 /// Collects non-bundled skill `SKILL.md` and companion resources from disk
 /// relative to their declaring YAML layer, rejecting symbolic links and
 /// junctions.
@@ -192,8 +218,7 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
   String? projectRoot,
   WorkflowComposer compose = composeEffectiveWorkflow,
   Future<List<WorkflowSource>> Function(
-    List<String> referencedResourcePaths,
-    Map<String, DiskSkillResourceLocation> resourceLocations,
+    List<BoundDiskSkillResource> boundResources,
   )?
   rereadSources,
 }) async {
@@ -210,10 +235,15 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
     resources: discovery.resources,
     plugins: plugins,
     projectRoot: projectRoot,
-    rereadSourcesForReferenced: rereadSources == null
+    buildRereadSources: rereadSources == null
         ? null
-        : (referencedPaths) =>
-              rereadSources(referencedPaths, discovery.locations),
+        : (referencedPaths) {
+            final bound = bindDiskSkillResources(
+              referencedPaths,
+              discovery.locations,
+            );
+            return () => rereadSources(bound);
+          },
   );
 }
 
