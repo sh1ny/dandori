@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 
 import 'configuration.dart';
 import 'integrity.dart';
+import 'json_splice.dart';
 import 'json_strict.dart';
 import 'skills.dart';
 import 'types.dart';
@@ -274,7 +275,7 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
 
 final String setupHelpText =
     'Usage:\n'
-    '  dandori setup --agent <$setupAgentTargetPipe> [--agent ...] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n'
+    '  dandori setup --agent <$setupAgentTargetPipe> [--agent ...] [--no-session-hook | --session-hook] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n'
     '  dandori setup --uninstall [--dry-run] [--json] [--root <dir>]\n'
     '  dandori setup --default-person <NAME> [--dry-run] [--json]\n'
     '  dandori setup --clear-person [--dry-run] [--json]\n';
@@ -301,6 +302,7 @@ Future<Result> runSetupCommand({
   var uninstall = false;
   var seenJson = false;
   var seenDryRun = false;
+  bool? sessionHookFlag;
   var i = 1; // skip 'setup'
   while (i < arguments.length) {
     final token = arguments[i];
@@ -355,6 +357,24 @@ Future<Result> runSetupCommand({
         );
       }
       uninstall = true;
+      i++;
+      continue;
+    }
+    if (token == '--session-hook' || token == '--no-session-hook') {
+      if (sessionHookFlag != null) {
+        return _setupError(
+          code: 2,
+          json: jsonRequested,
+          diagnostic: Diagnostic(
+            location: 'setup',
+            field: token.substring(2),
+            rule: 'cli.usage',
+            reason: 'Pass at most one of "--session-hook" or "--no-session-hook", at most once.',
+            repair: 'Remove the duplicate or conflicting session hook option.',
+          ),
+        );
+      }
+      sessionHookFlag = token == '--session-hook';
       i++;
       continue;
     }
@@ -417,7 +437,7 @@ Future<Result> runSetupCommand({
   }
 
   if (uninstall) {
-    if (agents.isNotEmpty) {
+    if (agents.isNotEmpty || sessionHookFlag != null) {
       return _setupError(
         code: 2,
         json: jsonRequested,
@@ -425,7 +445,7 @@ Future<Result> runSetupCommand({
           location: 'setup',
           field: 'uninstall',
           rule: 'cli.usage',
-          reason: 'Option "--uninstall" cannot be combined with "--agent".',
+          reason: 'Option "--uninstall" cannot be combined with "--agent", "--session-hook", or "--no-session-hook".',
           repair: 'Run "dandori setup --uninstall [--dry-run] [--json]".',
         ),
       );
@@ -448,6 +468,21 @@ Future<Result> runSetupCommand({
         reason:
             'Setup requires at least one "--agent" target or "--uninstall".',
         repair: 'Pass "--agent" with one or more of: $setupAgentTargetList.',
+      ),
+    );
+  }
+
+  if (sessionHookFlag != null && !agents.contains('claude')) {
+    return _setupError(
+      code: 2,
+      json: jsonRequested,
+      diagnostic: Diagnostic(
+        location: 'setup',
+        field: sessionHookFlag ? 'session-hook' : 'no-session-hook',
+        rule: 'cli.usage',
+        reason:
+            'Session hook options require an explicit "--agent claude" target.',
+        repair: 'Include "--agent claude" when passing --session-hook or --no-session-hook.',
       ),
     );
   }
@@ -503,8 +538,12 @@ Future<Result> runSetupCommand({
         existingJournal?.pendingRoots ??
         const <String, Map<String, Set<String>>>{};
 
+    final hasClaude = agents.contains('claude');
     final _ProjectReceipt? existingProjectReceipt;
     final _AgentsBlockPlan agentsPlan;
+    final ClaudeHookPlan hookPlan;
+    final bool? desiredClaudeChoice;
+    final String claudeChoiceSource;
     try {
       if (existingJournal != null && existingJournal.operation != null) {
         if (existingJournal.operation != 'install') {
@@ -529,6 +568,30 @@ Future<Result> runSetupCommand({
         allowMissing: true,
       );
       existingProjectReceipt = _readProjectReceipt(projectReceiptPath);
+
+      if (sessionHookFlag != null) {
+        desiredClaudeChoice = sessionHookFlag;
+        claudeChoiceSource = 'flag';
+      } else if (existingProjectReceipt?.claudeSessionHook != null) {
+        desiredClaudeChoice = existingProjectReceipt!.claudeSessionHook!;
+        claudeChoiceSource = 'saved';
+      } else if (hasClaude) {
+        desiredClaudeChoice = true;
+        claudeChoiceSource = 'default';
+      } else {
+        desiredClaudeChoice = null;
+        claudeChoiceSource = 'default';
+      }
+
+      if (existingJournal != null &&
+          existingJournal.claudeSessionHook != null &&
+          existingJournal.claudeSessionHook != desiredClaudeChoice) {
+        throw FormatException(
+          'An interrupted install journal at "$journalPath" recorded a different '
+          'Claude session hook preference (${existingJournal.claudeSessionHook}); '
+          're-run the interrupted command to recover.',
+        );
+      }
 
       final agentsPath = _resolveSafeDiskPath(
         projectRoot,
@@ -562,6 +625,77 @@ Future<Result> runSetupCommand({
             existingProjectReceipt?.instructionsCreatedFile ?? false,
         remove: false,
       );
+
+      final needsHookInspect =
+          hasClaude ||
+          existingProjectReceipt?.hook != null ||
+          existingJournal?.hookBeforeRaw != null ||
+          existingJournal?.hookAfterRaw != null;
+      if (needsHookInspect) {
+        final settingsPath = _resolveSafeDiskPath(
+          projectRoot,
+          const ['.claude', 'settings.local.json'],
+          label: 'Claude local settings "$claudeSettingsRelPath"',
+          allowMissing: true,
+        );
+        final existingSettingsBytes = _readBoundedRegularFile(
+          settingsPath,
+          label: 'Claude local settings "$claudeSettingsRelPath"',
+        );
+        var hookAlreadyApplied = false;
+        if (existingJournal != null &&
+            (existingJournal.hookBeforeRaw != null ||
+                existingJournal.hookAfterRaw != null)) {
+          final currentHookRaw = existingSettingsBytes == null
+              ? null
+              : sha256.convert(existingSettingsBytes).toString();
+          final matchesBefore = currentHookRaw == existingJournal.hookBeforeRaw;
+          final matchesAfter = currentHookRaw == existingJournal.hookAfterRaw;
+          if (!matchesBefore && !matchesAfter) {
+            throw FormatException(
+              'Claude local settings "$claudeSettingsRelPath" changed to an unexpected state '
+              'while recovering "$journalPath"; inspect it before retrying.',
+            );
+          }
+          if (!matchesBefore && matchesAfter) {
+            hookAlreadyApplied = true;
+          }
+        }
+        if (hookAlreadyApplied) {
+          hookPlan = ClaudeHookPlan(
+            operation: 'unchanged',
+            observedPresent: desiredClaudeChoice == true,
+            reconciledAbsence: false,
+            originalBytes: existingSettingsBytes,
+            desiredBytes: existingSettingsBytes,
+            deleteFile: false,
+            newOwnership: desiredClaudeChoice == true
+                ? existingJournal?.hookAfterOwnership
+                : null,
+          );
+        } else {
+          final hookAction = hasClaude
+              ? (desiredClaudeChoice == true
+                    ? ClaudeHookAction.ensureInstalled
+                    : ClaudeHookAction.ensureRemoved)
+              : ClaudeHookAction.reconcileOnly;
+          hookPlan = planClaudeHookTransform(
+            existingBytes: existingSettingsBytes,
+            receiptOwnership: existingProjectReceipt?.hook,
+            action: hookAction,
+          );
+        }
+      } else {
+        hookPlan = const ClaudeHookPlan(
+          operation: 'unchanged',
+          observedPresent: false,
+          reconciledAbsence: false,
+          originalBytes: null,
+          desiredBytes: null,
+          deleteFile: false,
+          newOwnership: null,
+        );
+      }
 
       for (final relRoot in targetRoots) {
         rootPlans[relRoot] = _inspectRoot(
@@ -601,6 +735,8 @@ Future<Result> runSetupCommand({
       roots: desiredRoots,
       instructionsSha256: agentsPlan.newBlockDigest,
       instructionsCreatedFile: agentsPlan.createdFile,
+      claudeSessionHook: desiredClaudeChoice,
+      hook: hookPlan.newOwnership,
     );
     final projectReceiptNeedsWrite =
         existingProjectReceipt == null ||
@@ -629,9 +765,33 @@ Future<Result> runSetupCommand({
       'adopted': agentsPlan.adopted,
       'block': _currentAgentsBlockLf,
     };
-    const trustNotice =
-        'Inspect project-supplied workflow skills before trusting or running them. '
-        'Keep .dandori-setup.json local and out of Git.';
+    final sessionHookPayload = hasClaude || existingProjectReceipt?.hook != null
+        ? <String, Object?>{
+            'path': claudeSettingsRelPath,
+            'command': claudeSessionHookCommand,
+            'scope': 'checkout-local',
+            'requiresPath': true,
+            'enabled': desiredClaudeChoice ?? true,
+            'source': claudeChoiceSource,
+            'observedPresent': hookPlan.observedPresent,
+            'reconciledAbsence': hookPlan.reconciledAbsence,
+            'operation': hookPlan.operation,
+            'preferenceChanged':
+                existingProjectReceipt?.claudeSessionHook !=
+                desiredClaudeChoice,
+          }
+        : null;
+    final localFiles = <String>[
+      _projectReceiptFileName,
+      if (hasClaude) claudeSettingsRelPath,
+    ];
+    final trustNotice = hasClaude
+        ? 'Inspect project-supplied workflow skills before trusting or running them. '
+              'The Claude SessionStart hook runs "$claudeSessionHookCommand" locally '
+              'from "$claudeSettingsRelPath" (requires dandori on PATH and project trust). '
+              'Keep .dandori-setup.json and .claude/settings.local.json local and out of Git.'
+        : 'Inspect project-supplied workflow skills before trusting or running them. '
+              'Keep .dandori-setup.json local and out of Git.';
 
     if (dryRun) {
       final data = <String, Object?>{
@@ -642,7 +802,8 @@ Future<Result> runSetupCommand({
         'skills': skillsPayload,
         'destinations': destinations,
         'instructions': instructionsPayload,
-        'localFiles': const [_projectReceiptFileName],
+        if (sessionHookPayload != null) 'sessionHook': sessionHookPayload,
+        'localFiles': localFiles,
         'writes': 0,
         'updatedRoots': const <String>[],
         'recoveredRoots': const <String>[],
@@ -663,10 +824,12 @@ Future<Result> runSetupCommand({
     ];
     final agentsNeedsWrite =
         agentsPlan.operation == 'create' || agentsPlan.operation == 'update';
+    final hookNeedsWrite = hookPlan.operation != 'unchanged';
 
     if (rootsToPublish.isEmpty &&
         existingJournal == null &&
         !agentsNeedsWrite &&
+        !hookNeedsWrite &&
         !projectReceiptNeedsWrite) {
       final data = <String, Object?>{
         'workflow': workflow.id ?? 'default',
@@ -676,7 +839,8 @@ Future<Result> runSetupCommand({
         'skills': skillsPayload,
         'destinations': destinations,
         'instructions': instructionsPayload,
-        'localFiles': const [_projectReceiptFileName],
+        if (sessionHookPayload != null) 'sessionHook': sessionHookPayload,
+        'localFiles': localFiles,
         'writes': 0,
         'updatedRoots': const <String>[],
         'recoveredRoots': const <String>[],
@@ -714,16 +878,24 @@ Future<Result> runSetupCommand({
     final instructionsAfterRaw = agentsPlan.desiredBytes == null
         ? null
         : sha256.convert(agentsPlan.desiredBytes!).toString();
-    _writeSetupJournal(
-      journalPath,
-      _SetupJournal(
-        operation: 'install',
-        targets: targetRoots,
-        pendingRoots: remainingPending,
-        instructionsBeforeRaw: instructionsBeforeRaw,
-        instructionsAfterRaw: instructionsAfterRaw,
-      ),
+    final hookBeforeRaw = hookPlan.originalBytes == null
+        ? null
+        : sha256.convert(hookPlan.originalBytes!).toString();
+    final hookAfterRaw = hookPlan.deleteFile || hookPlan.desiredBytes == null
+        ? null
+        : sha256.convert(hookPlan.desiredBytes!).toString();
+    _SetupJournal currentJournal() => _SetupJournal(
+      operation: 'install',
+      targets: targetRoots,
+      pendingRoots: remainingPending,
+      instructionsBeforeRaw: instructionsBeforeRaw,
+      instructionsAfterRaw: instructionsAfterRaw,
+      claudeSessionHook: desiredClaudeChoice,
+      hookBeforeRaw: hookNeedsWrite ? hookBeforeRaw : null,
+      hookAfterRaw: hookNeedsWrite ? hookAfterRaw : null,
+      hookAfterOwnership: hookPlan.newOwnership,
     );
+    _writeSetupJournal(journalPath, currentJournal());
 
     final completedRoots = <String>[];
     final updatedRoots = <String>[];
@@ -746,16 +918,7 @@ Future<Result> runSetupCommand({
           recoveredRoots.add(relRoot);
         }
         remainingPending.remove(relRoot);
-        _writeSetupJournal(
-          journalPath,
-          _SetupJournal(
-            operation: 'install',
-            targets: targetRoots,
-            pendingRoots: remainingPending,
-            instructionsBeforeRaw: instructionsBeforeRaw,
-            instructionsAfterRaw: instructionsAfterRaw,
-          ),
-        );
+        _writeSetupJournal(journalPath, currentJournal());
       }
 
       if (agentsNeedsWrite) {
@@ -766,6 +929,11 @@ Future<Result> runSetupCommand({
           newBytes: agentsPlan.desiredBytes!,
           label: 'Project instructions "$_agentsFileName"',
         );
+        totalWrites++;
+      }
+
+      if (hookNeedsWrite) {
+        _applyClaudeHookPlan(projectRoot, hookPlan);
         totalWrites++;
       }
 
@@ -832,7 +1000,8 @@ Future<Result> runSetupCommand({
       'skills': skillsPayload,
       'destinations': destinations,
       'instructions': instructionsPayload,
-      'localFiles': const [_projectReceiptFileName],
+      if (sessionHookPayload != null) 'sessionHook': sessionHookPayload,
+      'localFiles': localFiles,
       'writes': totalWrites,
       'updatedRoots': updatedRoots,
       'recoveredRoots': recoveredRoots,
@@ -1344,6 +1513,10 @@ class _SetupJournal {
     required this.pendingRoots,
     this.instructionsBeforeRaw,
     this.instructionsAfterRaw,
+    this.claudeSessionHook,
+    this.hookBeforeRaw,
+    this.hookAfterRaw,
+    this.hookAfterOwnership,
   });
 
   final String?
@@ -1352,6 +1525,10 @@ class _SetupJournal {
   final Map<String, Map<String, Set<String>>> pendingRoots;
   final String? instructionsBeforeRaw;
   final String? instructionsAfterRaw;
+  final bool? claudeSessionHook;
+  final String? hookBeforeRaw;
+  final String? hookAfterRaw;
+  final ClaudeHookOwnership? hookAfterOwnership;
 }
 
 _SetupJournal? _readSetupJournal(String journalPath) {
@@ -1380,6 +1557,14 @@ _SetupJournal? _readSetupJournal(String journalPath) {
       : null;
   final instructionsBeforeRaw = decoded['instructionsBeforeRaw'] as String?;
   final instructionsAfterRaw = decoded['instructionsAfterRaw'] as String?;
+  final rawClaudeChoice = decoded['claudeSessionHook'];
+  final claudeSessionHook = rawClaudeChoice is bool ? rawClaudeChoice : null;
+  final hookBeforeRaw = decoded['hookBeforeRaw'] as String?;
+  final hookAfterRaw = decoded['hookAfterRaw'] as String?;
+  final hookAfterOwnership = _parseHookOwnership(
+    decoded['hookAfterOwnership'],
+    journalPath,
+  );
 
   final pendingRoots = <String, Map<String, Set<String>>>{};
   final raw = decoded['pendingRoots'];
@@ -1411,6 +1596,10 @@ _SetupJournal? _readSetupJournal(String journalPath) {
     pendingRoots: pendingRoots,
     instructionsBeforeRaw: instructionsBeforeRaw,
     instructionsAfterRaw: instructionsAfterRaw,
+    claudeSessionHook: claudeSessionHook,
+    hookBeforeRaw: hookBeforeRaw,
+    hookAfterRaw: hookAfterRaw,
+    hookAfterOwnership: hookAfterOwnership,
   );
 }
 
@@ -1430,6 +1619,12 @@ void _writeSetupJournal(String journalPath, _SetupJournal journal) {
       'instructionsBeforeRaw': journal.instructionsBeforeRaw,
     if (journal.instructionsAfterRaw != null)
       'instructionsAfterRaw': journal.instructionsAfterRaw,
+    if (journal.claudeSessionHook != null)
+      'claudeSessionHook': journal.claudeSessionHook,
+    if (journal.hookBeforeRaw != null) 'hookBeforeRaw': journal.hookBeforeRaw,
+    if (journal.hookAfterRaw != null) 'hookAfterRaw': journal.hookAfterRaw,
+    if (journal.hookAfterOwnership != null)
+      'hookAfterOwnership': journal.hookAfterOwnership!.toJson(),
   };
   final file = File(journalPath);
   file.writeAsStringSync('${jsonEncode(payload)}\n', flush: true);
@@ -1590,17 +1785,24 @@ class _ProjectReceipt {
     required this.roots,
     this.instructionsSha256,
     this.instructionsCreatedFile = false,
+    this.claudeSessionHook,
+    this.hook,
   });
 
   final int version;
   final List<String> roots;
   final String? instructionsSha256;
   final bool instructionsCreatedFile;
+  final bool? claudeSessionHook;
+  final ClaudeHookOwnership? hook;
 
   bool equals(_ProjectReceipt other) {
     if (version != other.version) return false;
     if (instructionsSha256 != other.instructionsSha256) return false;
     if (instructionsCreatedFile != other.instructionsCreatedFile) return false;
+    if (claudeSessionHook != other.claudeSessionHook) return false;
+    if ((hook == null) != (other.hook == null)) return false;
+    if (hook != null && !hook!.equals(other.hook!)) return false;
     if (roots.length != other.roots.length) return false;
     for (var i = 0; i < roots.length; i++) {
       if (roots[i] != other.roots[i]) return false;
@@ -1617,7 +1819,42 @@ class _ProjectReceipt {
         'sha256': instructionsSha256,
         'createdFile': instructionsCreatedFile,
       },
+    if (claudeSessionHook != null) 'claudeSessionHook': claudeSessionHook,
+    if (hook != null) 'hook': hook!.toJson(),
   };
+}
+
+ClaudeHookOwnership? _parseHookOwnership(Object? raw, String sourcePath) {
+  if (raw == null) return null;
+  if (raw is! Map<String, Object?>) {
+    throw FormatException(
+      'Setup metadata "$sourcePath" has invalid "hook" field.',
+    );
+  }
+  if (raw['path'] != claudeSettingsRelPath) {
+    throw FormatException(
+      'Setup metadata "$sourcePath" has invalid hook path "${raw['path']}".',
+    );
+  }
+  final sha = raw['sha256'];
+  final createdFile = raw['createdFile'];
+  final createdHooks = raw['createdHooks'];
+  final createdSessionStart = raw['createdSessionStart'];
+  if (sha is! String ||
+      sha.length != 64 ||
+      createdFile is! bool ||
+      createdHooks is! bool ||
+      createdSessionStart is! bool) {
+    throw FormatException(
+      'Setup metadata "$sourcePath" has malformed hook ownership fields.',
+    );
+  }
+  return ClaudeHookOwnership(
+    sha256: sha,
+    createdFile: createdFile,
+    createdHooks: createdHooks,
+    createdSessionStart: createdSessionStart,
+  );
 }
 
 final Set<String> _knownSkillRoots = setupAgentTargetRoots.values.toSet();
@@ -1703,11 +1940,27 @@ _ProjectReceipt? _readProjectReceipt(String receiptPath) {
     instructionsCreatedFile = created;
   }
 
+  bool? claudeSessionHook;
+  if (decoded.containsKey('claudeSessionHook') &&
+      decoded['claudeSessionHook'] != null) {
+    final rawChoice = decoded['claudeSessionHook'];
+    if (rawChoice is! bool) {
+      throw FormatException(
+        'Project setup receipt "$receiptPath" has invalid "claudeSessionHook" value.',
+      );
+    }
+    claudeSessionHook = rawChoice;
+  }
+
+  final hook = _parseHookOwnership(decoded['hook'], receiptPath);
+
   return _ProjectReceipt(
     version: version,
     roots: roots,
     instructionsSha256: instructionsSha256,
     instructionsCreatedFile: instructionsCreatedFile,
+    claudeSessionHook: claudeSessionHook,
+    hook: hook,
   );
 }
 
@@ -2178,6 +2431,7 @@ Future<Result> _runUninstallCommand({
     final _SetupJournal? existingJournal;
     final _ProjectReceipt? existingProjectReceipt;
     final _AgentsBlockPlan agentsPlan;
+    final ClaudeHookPlan hookPlan;
     final rootPlans = <_UninstallRootPlan>[];
 
     try {
@@ -2242,6 +2496,64 @@ Future<Result> _runUninstallCommand({
                   existingProjectReceipt?.instructionsCreatedFile ?? false,
               remove: true,
             );
+
+      final needsHookUninstall =
+          existingProjectReceipt?.hook != null ||
+          existingJournal?.hookBeforeRaw != null;
+      if (needsHookUninstall) {
+        final settingsPath = _resolveSafeDiskPath(
+          projectRoot,
+          const ['.claude', 'settings.local.json'],
+          label: 'Claude local settings "$claudeSettingsRelPath"',
+          allowMissing: true,
+        );
+        final existingSettingsBytes = _readBoundedRegularFile(
+          settingsPath,
+          label: 'Claude local settings "$claudeSettingsRelPath"',
+        );
+        var hookAlreadyRemoved = false;
+        if (existingJournal != null && existingJournal.hookBeforeRaw != null) {
+          final currentHookRaw = existingSettingsBytes == null
+              ? null
+              : sha256.convert(existingSettingsBytes).toString();
+          final matchesBefore = currentHookRaw == existingJournal.hookBeforeRaw;
+          final matchesAfter = currentHookRaw == existingJournal.hookAfterRaw;
+          if (!matchesBefore && !matchesAfter) {
+            throw FormatException(
+              'Claude local settings "$claudeSettingsRelPath" changed to an unexpected state '
+              'while recovering uninstall journal "$journalPath".',
+            );
+          }
+          if (!matchesBefore && matchesAfter) {
+            hookAlreadyRemoved = true;
+          }
+        }
+        hookPlan = hookAlreadyRemoved
+            ? ClaudeHookPlan(
+                operation: 'unchanged',
+                observedPresent: false,
+                reconciledAbsence: false,
+                originalBytes: existingSettingsBytes,
+                desiredBytes: existingSettingsBytes,
+                deleteFile: false,
+                newOwnership: null,
+              )
+            : planClaudeHookTransform(
+                existingBytes: existingSettingsBytes,
+                receiptOwnership: existingProjectReceipt?.hook,
+                action: ClaudeHookAction.ensureRemoved,
+              );
+      } else {
+        hookPlan = const ClaudeHookPlan(
+          operation: 'unchanged',
+          observedPresent: false,
+          reconciledAbsence: false,
+          originalBytes: null,
+          desiredBytes: null,
+          deleteFile: false,
+          newOwnership: null,
+        );
+      }
 
       final candidateRoots = <String>[
         for (final r in _knownSkillRoots.toList()..sort()) r,
@@ -2379,9 +2691,11 @@ Future<Result> _runUninstallCommand({
     }
 
     final agentsNeedsChange = agentsPlan.operation == 'remove';
+    final hookNeedsChange = hookPlan.operation == 'remove';
     final hasProjectReceipt = existingProjectReceipt != null;
     if (rootPlans.isEmpty &&
         !agentsNeedsChange &&
+        !hookNeedsChange &&
         !hasProjectReceipt &&
         existingJournal == null) {
       final data = <String, Object?>{
@@ -2409,6 +2723,12 @@ Future<Result> _runUninstallCommand({
     final instructionsAfterRaw = agentsPlan.desiredBytes == null
         ? null
         : sha256.convert(agentsPlan.desiredBytes!).toString();
+    final hookBeforeRaw = hookPlan.originalBytes == null
+        ? null
+        : sha256.convert(hookPlan.originalBytes!).toString();
+    final hookAfterRaw = hookPlan.deleteFile || hookPlan.desiredBytes == null
+        ? null
+        : sha256.convert(hookPlan.desiredBytes!).toString();
     _writeSetupJournal(
       journalPath,
       _SetupJournal(
@@ -2417,6 +2737,8 @@ Future<Result> _runUninstallCommand({
         pendingRoots: const {},
         instructionsBeforeRaw: instructionsBeforeRaw,
         instructionsAfterRaw: instructionsAfterRaw,
+        hookBeforeRaw: hookNeedsChange ? hookBeforeRaw : null,
+        hookAfterRaw: hookNeedsChange ? hookAfterRaw : null,
       ),
     );
 
@@ -2490,6 +2812,11 @@ Future<Result> _runUninstallCommand({
         totalWrites++;
       }
 
+      if (hookNeedsChange) {
+        _applyClaudeHookPlan(projectRoot, hookPlan);
+        totalWrites++;
+      }
+
       final projectReceiptPath = _joinPath(
         projectRoot,
         _projectReceiptFileName,
@@ -2551,5 +2878,32 @@ Future<Result> _runUninstallCommand({
     projectRoot: projectRoot,
     jsonRequested: jsonRequested,
     action: executeUninstall,
+  );
+}
+
+void _applyClaudeHookPlan(String projectRoot, ClaudeHookPlan plan) {
+  final settingsPath = _joinSegments(projectRoot, const [
+    '.claude',
+    'settings.local.json',
+  ]);
+  if (plan.deleteFile) {
+    _deleteFileWithCheck(
+      targetPath: settingsPath,
+      expectedOriginalBytes: plan.originalBytes,
+      label: 'Claude local settings "$claudeSettingsRelPath"',
+    );
+    final claudeDir = Directory(_joinPath(projectRoot, '.claude'));
+    if (FileSystemEntity.typeSync(claudeDir.path, followLinks: false) ==
+            FileSystemEntityType.directory &&
+        claudeDir.listSync().isEmpty) {
+      claudeDir.deleteSync();
+    }
+    return;
+  }
+  _replaceFileAtomicallyWithCheck(
+    targetPath: settingsPath,
+    expectedOriginalBytes: plan.originalBytes,
+    newBytes: plan.desiredBytes!,
+    label: 'Claude local settings "$claudeSettingsRelPath"',
   );
 }
