@@ -32,6 +32,12 @@ Use a full ID or a unique prefix of 8 to 32 lowercase hexadecimal digits, option
 
 ## Inspect
 
+### prime
+
+`prime [--person NAME] [--json]` briefs an agent from one read-only workflow snapshot without creating or modifying `.dandori/`. It returns store state (`absent` or `present`), resolved person and `personSource` (`explicit`, `saved`, or `ask`), stable rule IDs, workflow-derived restricted actions, and live items grouped into `agent`, `personOnly`, and `waiting` with their next command and step skill.
+
+`prime --session` emits a compact plain-text briefing capped at 8 KiB UTF-8 with project prose excluded. It accepts no `--json`, `--person`, `--patch`, or `--plugin` flags. If the exact hook invocation `dandori prime --session` fails due to a lock, broken store, or configuration error, it prints one fixed manual-retry line to stdout and exits `0`.
+
 ### check
 
 `check` validates records, history, locks and relationships across the store. On success it gives counts by kind. Use it after [changing a workflow](custom-workflows.md).
@@ -178,4 +184,8 @@ For a workflow that routes exhausted rounds to `decision`, the owner supplies `-
 
 ## setup
 
-`setup --agent TARGET [--agent TARGET ...] [--dry-run] [--json]` installs the active workflow's skills. `claude` and `omp` use `.claude/skills`; `codex` and `agy` use `.agents/skills`. Select each target once. Can run before the first record. See [preview and installation](recipes.md#install-workflow-skills).
+`setup --agent TARGET [--agent TARGET ...] [--no-session-hook | --session-hook] [--dry-run] [--json]` installs the active workflow's pinned skills, manages one `<!-- dandori:begin -->` ... `<!-- dandori:end -->` pointer block in `AGENTS.md`, and writes checkout-local ownership to `.dandori-setup.json`. `claude` and `omp` share `.claude/skills`; `codex` and `agy` share `.agents/skills`. Select each target once. Only an explicit `--agent claude` manages the local `SessionStart` hook (`dandori prime --session`) in `.claude/settings.local.json`. Pass `--no-session-hook` to disable and remember off across upgrades, or `--session-hook` to restore it (both require `--agent claude`).
+
+`setup --uninstall [--dry-run] [--json]` removes all receipt-owned skill files across both roots, the recognized `AGENTS.md` block, the owned local Claude hook, and `.dandori-setup.json` without loading the project workflow. It leaves unrelated files and your saved account person preference untouched.
+
+`setup --default-person NAME [--dry-run] [--json]` saves your account-wide default person name in `dandori/person.json` under your OS config directory (`APPDATA` on Windows, `XDG_CONFIG_HOME` or `HOME/.config` on macOS and Linux). `setup --clear-person [--dry-run] [--json]` removes it. Both are standalone and cannot be combined with `--agent`, `--uninstall`, `--root`, `--patch`, or `--plugin`. See [Install Dandori](install.md) and [setup recipes](recipes.md#install-configure-and-remove-project-setup).

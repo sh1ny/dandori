@@ -50,6 +50,7 @@ evidenceFields:
   - {id: acceptance, kind: structuredJson}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
 skills:
+  - {id: dandori, version: "1.0.0", directory: skills/dandori, sha256: 1501a8486446d8cbdb20024461216871272566dc6b51fe71ebe644aad48e661a}
   - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
   - {id: dandori-breakdown, version: "1.2.0", directory: skills/dandori-breakdown, sha256: f7f581069f8a0cc3a5c0c01977ec4710a558a547ffb97a34c6d617a7fcd9a7ea}
   - {id: dandori-closure, version: "1.2.0", directory: skills/dandori-closure, sha256: 303e0c7c25cd56b55d3a13d445eecb851b6aaf40731efa0e6ed03b8f99704a20}
