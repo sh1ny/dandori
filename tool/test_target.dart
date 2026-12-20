@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dandori/dandori.dart';
 import 'package:dandori/src/setup.dart' show collectDiskSkillResources;
 import 'package:dandori/src/store.dart' show MarkdownStore;
@@ -178,6 +179,109 @@ Future<WorkflowSource?> _readProjectWorkflow(String rootPath) async {
   return (name: workflowFile.path, bytes: bytes);
 }
 
+/// Verifies that every file under `<root>/.dandori/` (excluding `.dandori/.lock`)
+/// in the working tree matches the committed tree at [checkout] byte-for-byte,
+/// with no modified, added, deleted, or symlinked store files.
+Future<void> verifyCommittedStoreMatchesWorkingTree({
+  required String rootPath,
+  required ComparisonSource source,
+  required String checkout,
+}) async {
+  final rootDir = Directory(rootPath).absolute;
+  final dandoriDir = Directory.fromUri(rootDir.uri.resolve('.dandori'));
+  final dirType = FileSystemEntity.typeSync(
+    dandoriDir.path,
+    followLinks: false,
+  );
+  if (dirType != FileSystemEntityType.directory) {
+    throw FormatException(
+      'Expected regular ".dandori" directory under "$rootPath" (found $dirType).',
+    );
+  }
+
+  final workingFiles = <String, File>{};
+  final stack = <({Directory dir, String prefix})>[
+    (dir: dandoriDir, prefix: '.dandori'),
+  ];
+  while (stack.isNotEmpty) {
+    final current = stack.removeLast();
+    final entries = current.dir.listSync(recursive: false, followLinks: false)
+      ..sort((a, b) => a.path.compareTo(b.path));
+    for (final entity in entries) {
+      final rawPath = entity.path;
+      final normalized = rawPath.replaceAll('\\', '/');
+      final trimmed = normalized.endsWith('/')
+          ? normalized.substring(0, normalized.length - 1)
+          : normalized;
+      final slash = trimmed.lastIndexOf('/');
+      final name = slash == -1 ? trimmed : trimmed.substring(slash + 1);
+      final relPath = '${current.prefix}/$name';
+      if (relPath == '.dandori/.lock') continue;
+
+      final type = FileSystemEntity.typeSync(rawPath, followLinks: false);
+      if (type == FileSystemEntityType.link) {
+        throw FormatException(
+          'Symbolic link "$relPath" is not allowed in ".dandori" store.',
+        );
+      }
+      if (type == FileSystemEntityType.directory) {
+        stack.add((dir: Directory(rawPath), prefix: relPath));
+      } else if (type == FileSystemEntityType.file) {
+        workingFiles[relPath] = File(rawPath);
+      } else {
+        throw FormatException(
+          'Unsupported filesystem entry "$relPath" ($type) in ".dandori" store.',
+        );
+      }
+    }
+  }
+
+  final committedTree = await source.tree(checkout);
+  final committedStoreEntries = <String, TreeEntry>{};
+  for (final entry in committedTree.entries) {
+    if (!entry.key.startsWith('.dandori/') || entry.key == '.dandori/.lock') {
+      continue;
+    }
+    if (entry.value.mode != '100644' && entry.value.mode != '100755') {
+      throw FormatException(
+        'Committed store path "${entry.key}" has non-regular mode "${entry.value.mode}" in "$checkout".',
+      );
+    }
+    committedStoreEntries[entry.key] = entry.value;
+  }
+
+  for (final relPath in workingFiles.keys) {
+    if (!committedStoreEntries.containsKey(relPath)) {
+      throw FormatException(
+        'Uncommitted store file "$relPath" is not present in checkout "$checkout".',
+      );
+    }
+  }
+  final blobDigestCache = <String, String>{};
+  for (final entry in committedStoreEntries.entries) {
+    final workingFile = workingFiles[entry.key];
+    if (workingFile == null) {
+      throw FormatException(
+        'Committed store file "${entry.key}" is missing from the working tree.',
+      );
+    }
+    final oid = entry.value.object;
+    var committedDigest = blobDigestCache[oid];
+    if (committedDigest == null) {
+      committedDigest = sha256.convert(await source.blob(oid)).toString();
+      blobDigestCache[oid] = committedDigest;
+    }
+    final workingDigest = sha256
+        .convert(await workingFile.readAsBytes())
+        .toString();
+    if (workingDigest != committedDigest) {
+      throw FormatException(
+        'Working store file "${entry.key}" differs from committed checkout "$checkout".',
+      );
+    }
+  }
+}
+
 void _appendStepSummary(String? summaryPath, String content) {
   final trimmed = summaryPath?.trim();
   if (trimmed == null || trimmed.isEmpty) return;
@@ -232,9 +336,19 @@ Future<void> main(List<String> args) async {
 
   final root = Directory.current.absolute.path;
   final ComparisonSource source = gitComparison(root);
+  final expectedCheckout = Platform.environment['DANDORI_CI_CHECKOUT_SHA']
+      ?.trim();
   final ConfiguredWorkflow configured;
   final List<String> discovered;
   try {
+    if (expectedCheckout == null || expectedCheckout.isEmpty) {
+      throw const FormatException('Missing DANDORI_CI_CHECKOUT_SHA.');
+    }
+    await verifyCommittedStoreMatchesWorkingTree(
+      rootPath: root,
+      source: source,
+      checkout: expectedCheckout,
+    );
     final projectSource = await _readProjectWorkflow(root);
     final diskResources = await collectDiskSkillResources(
       project: projectSource,

@@ -2465,7 +2465,7 @@ Diagnostic? checkTestLockUpgradeSnapshot(SnapshotCheckContext ctx) {
   if (files.isEmpty) {
     return Diagnostic(
       location: ctx.id,
-      rule: 'test_lock.already_assigned',
+      rule: 'test_lock.empty_manifest',
       reason:
           '"${kindSpec.name}" "${ctx.id}" has an empty test-lock manifest and needs no task binding upgrade.',
       repair: 'Do not run "${ctx.action}" on an empty manifest.',
@@ -2527,9 +2527,13 @@ Future<TransitionPrepareResult> prepareTestLockUpgradeAsync(
   }
 
   final manifestFiles = (manifest['files'] as List).cast<Fields>();
-  if (manifestFiles.isEmpty ||
-      lockState.upgrade != null ||
-      _manifestHasTaskAssignments(manifest)) {
+  if (manifestFiles.isEmpty) {
+    return fail(
+      'test_lock.empty_manifest',
+      '"${kindSpec.name}" "${ctx.id}" has an empty test-lock manifest and needs no task binding upgrade.',
+    );
+  }
+  if (lockState.upgrade != null || _manifestHasTaskAssignments(manifest)) {
     return fail(
       'test_lock.already_assigned',
       '"${kindSpec.name}" "${ctx.id}" already has sealed task assignments.',

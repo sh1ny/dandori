@@ -890,6 +890,13 @@ transitions:
       - {id: test-lock-upgrade, name: testLockUpgrade}
     edges:
       - {id: upgrade-open, from: change-v1-open, to: change-v1-open, loop: test-lock-upgrades}
+      - {id: upgrade-blocked, from: change-v1-blocked, to: change-v1-blocked, loop: test-lock-upgrades}
+      - {id: upgrade-awaiting, from: change-v1-awaiting-code-acceptance, to: change-v1-awaiting-code-acceptance, loop: test-lock-upgrades}
+      - {id: upgrade-code-review, from: change-v1-code-review, to: change-v1-code-review, loop: test-lock-upgrades}
+      - {id: upgrade-fixing, from: change-v1-fixing, to: change-v1-fixing, loop: test-lock-upgrades}
+      - {id: upgrade-reviewed, from: change-v1-reviewed, to: change-v1-reviewed, loop: test-lock-upgrades}
+      - {id: upgrade-handoff, from: change-v1-handoff, to: change-v1-handoff, loop: test-lock-upgrades}
+      - {id: upgrade-decision, from: change-v1-decision, to: change-v1-decision, loop: test-lock-upgrades}
   - id: change-v1-approve-test
     command: approve-test
     actor: owner
@@ -1238,6 +1245,12 @@ transitions:
       - {id: test-lock-upgrade, name: testLockUpgrade}
     edges:
       - {id: upgrade-open, from: story-v3-open, to: story-v3-open, loop: test-lock-upgrades}
+      - {id: upgrade-blocked, from: story-v3-blocked, to: story-v3-blocked, loop: test-lock-upgrades}
+      - {id: upgrade-review, from: story-v3-review, to: story-v3-review, loop: test-lock-upgrades}
+      - {id: upgrade-fixing, from: story-v3-fixing, to: story-v3-fixing, loop: test-lock-upgrades}
+      - {id: upgrade-reviewed, from: story-v3-reviewed, to: story-v3-reviewed, loop: test-lock-upgrades}
+      - {id: upgrade-handoff, from: story-v3-handoff, to: story-v3-handoff, loop: test-lock-upgrades}
+      - {id: upgrade-decision, from: story-v3-decision, to: story-v3-decision, loop: test-lock-upgrades}
   - id: story-v3-approve-test
     command: approve-test
     actor: owner
