@@ -77,6 +77,33 @@ class CodeReviewReplayState {
   int batchRound = 0;
   bool hasSubmitted = false;
   bool codeAccepted = false;
+
+  CodeReviewReplayState copy() {
+    final clone = CodeReviewReplayState()
+      ..pinnedBase = pinnedBase
+      ..implementer = implementer
+      ..excluded.addAll(excluded)
+      ..pinnedRank = pinnedRank
+      ..pinnedHits.addAll(pinnedHits)
+      ..pinnedSupplement.addAll(pinnedSupplement)
+      ..pinnedReviewers.addAll(pinnedReviewers)
+      ..pinnedPolicy = pinnedPolicy
+      ..latestSubmission = latestSubmission
+      ..latestSubmitPosition = latestSubmitPosition
+      ..latestPassPosition = latestPassPosition
+      ..latestPassCandidate = latestPassCandidate
+      ..latestPassTreeDigest = latestPassTreeDigest
+      ..lastReviewedCandidate = lastReviewedCandidate
+      ..completedRounds = completedRounds
+      ..currentRound = currentRound
+      ..batchRound = batchRound
+      ..hasSubmitted = hasSubmitted
+      ..codeAccepted = codeAccepted;
+    for (final entry in openBlockersByRole.entries) {
+      clone.openBlockersByRole[entry.key] = List<Fields>.from(entry.value);
+    }
+    return clone;
+  }
 }
 
 CodeReviewReplayState _stateFor(Map<String, Object?> state) =>
@@ -1827,7 +1854,357 @@ applyCodeReviewVerdict({
   required bool entersRelease,
   required String id,
   required String field,
-}) => throw UnimplementedError();
+}) {
+  ({
+    CodeReviewReplayState? next,
+    List<Fields> reports,
+    List<String> advice,
+    Diagnostic? error,
+  })
+  fail(String rule, String reason, String repair) => (
+    next: null,
+    reports: const <Fields>[],
+    advice: const <String>[],
+    error: Diagnostic(
+      location: id,
+      field: field,
+      rule: rule,
+      reason: reason,
+      repair: repair,
+    ),
+  );
+
+  final submission = prior.latestSubmission;
+  if (submission == null || prior.latestSubmitPosition == null) {
+    return fail(
+      'code_review.no_submission',
+      'Item "$id" has no active code review submission.',
+      'Submit code before recording a verdict.',
+    );
+  }
+  final expectedCandidate = submission['candidate'];
+  final expectedRound = prior.currentRound;
+  if (expectedCandidate is! String || expectedRound < 1) {
+    return fail(
+      'code_review.invalid_submission',
+      'Active submission for "$id" is missing candidate or valid round.',
+      'Restore the active submission.',
+    );
+  }
+  if (prior.excluded.contains(lead)) {
+    return fail(
+      'code_review.excluded_actor',
+      'Actor "${lead.person}"${lead.agent != null ? ' (${lead.agent})' : ''} is excluded from reviewing "$id".',
+      'Run the verdict as an independent reviewer.',
+    );
+  }
+  if (reports.isEmpty) {
+    return fail(
+      'code_review.invalid_reports',
+      'Verdict envelope "reports" must be a non-empty list.',
+      'Include one report per selected reviewer.',
+    );
+  }
+
+  final expectedReviewers = prior.pinnedReviewers;
+  final expectedReviewerById = <String, Fields>{
+    for (final r in expectedReviewers)
+      if (r['id'] is String) r['id'] as String: r,
+  };
+
+  final seenRoles = <String>{};
+  final reportsByRole = <String, Fields>{};
+  final adviceLines = <String>[];
+  final nextOpenByRole = <String, List<Fields>>{
+    for (final entry in prior.openBlockersByRole.entries)
+      entry.key: List<Fields>.from(entry.value),
+  };
+  var leadParticipated = false;
+
+  for (final rawReport in reports) {
+    final role = rawReport['reviewer'];
+    if (role is! String || !expectedReviewerById.containsKey(role)) {
+      return fail(
+        'code_review.unknown_reviewer',
+        'Role report references unselected reviewer "$role".',
+        'Submit reports only for: ${expectedReviewerById.keys.join(', ')}.',
+      );
+    }
+    if (!seenRoles.add(role)) {
+      return fail(
+        'code_review.duplicate_reviewer',
+        'Duplicate report for reviewer "$role".',
+        'Submit exactly one report per selected reviewer.',
+      );
+    }
+
+    final person = rawReport['person'];
+    final agent = rawReport['agent'];
+    if (person is! String || person.trim().isEmpty) {
+      return fail(
+        'code_review.invalid_actor',
+        'Report for "$role" requires a nonblank "person".',
+        'Set "person" on the report for "$role".',
+      );
+    }
+    if (agent != null && (agent is! String || agent.trim().isEmpty)) {
+      return fail(
+        'code_review.invalid_actor',
+        'Report for "$role" has invalid "agent".',
+        'Provide a nonblank string or omit "agent".',
+      );
+    }
+    final reportActor = ActorPair(person, agent as String?);
+    if (prior.excluded.contains(reportActor)) {
+      return fail(
+        'code_review.excluded_actor',
+        'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "$id".',
+        'Use an independent reviewer who did not implement or submit the story.',
+      );
+    }
+    if (reportActor == lead) {
+      leadParticipated = true;
+    }
+
+    final rawFindings = rawReport['findings'];
+    if (rawFindings is! List) {
+      return fail(
+        'code_review.invalid_findings',
+        'Report for "$role" "findings" must be a list.',
+        'Pass a list of findings (empty if none).',
+      );
+    }
+    final newBlockers = <Fields>[];
+    final normalizedFindings = <Fields>[];
+    for (var i = 0; i < rawFindings.length; i++) {
+      final f = rawFindings[i];
+      if (f is! Map<String, Object?>) {
+        return fail(
+          'code_review.finding_shape',
+          'Finding ${i + 1} for "$role" must be an object.',
+          'Provide a structured finding object.',
+        );
+      }
+      final findingId = f['id'];
+      final severity = f['severity'];
+      final cls = f['class'];
+      final inChangedScope = f['inChangedScope'];
+      final effect = f['effect'];
+      final at = f['at'];
+      if (findingId is! String ||
+          findingId.trim().isEmpty ||
+          severity is! String ||
+          !validReviewSeverities.contains(severity) ||
+          cls is! String ||
+          !validReviewClasses.contains(cls) ||
+          inChangedScope is! bool ||
+          effect is! String ||
+          effect.trim().isEmpty ||
+          at is! Map<String, Object?>) {
+        return fail(
+          'code_review.finding_shape',
+          'Finding ${i + 1} for "$role" is missing valid normalized finding fields.',
+          'Provide valid id, severity, class, inChangedScope, effect, and at.',
+        );
+      }
+      final side = at['side'];
+      final line = at['line'];
+      final unit = at['unit'];
+      if (side is! String ||
+          (side != 'old' && side != 'new') ||
+          line is! int ||
+          line < 1 ||
+          unit is! Map<String, Object?> ||
+          unit['path'] is! String ||
+          (unit['path'] as String).trim().isEmpty) {
+        return fail(
+          'code_review.invalid_citation',
+          'Finding ${i + 1} for "$role" has an invalid citation.',
+          'Provide valid side, positive line, and unit path.',
+        );
+      }
+      final unitPath = unit['path'] as String;
+      normalizedFindings.add(f);
+      if (isBlockingReviewFinding(
+        severity: severity,
+        findingClass: cls,
+        inChangedScope: inChangedScope,
+      )) {
+        newBlockers.add(f);
+      } else {
+        adviceLines.add(
+          '- [$findingId] (${escapeControlChars(severity)}/${escapeControlChars(cls)}) '
+          '${escapeControlChars(unitPath)}:$side:$line: '
+          '${escapeControlChars(effect)}',
+        );
+      }
+    }
+
+    final rawDecisions = rawReport['decisions'];
+    if (rawDecisions is! List) {
+      return fail(
+        'code_review.invalid_decisions',
+        'Report for "$role" "decisions" must be a list.',
+        'Pass a list of decisions for open blockers.',
+      );
+    }
+    final roleOpenBlockers = prior.openBlockersByRole[role] ?? const <Fields>[];
+    final openIdsForRole = <String>{
+      for (final b in roleOpenBlockers) b['id'] as String,
+    };
+    final decidedIds = <String>{};
+    final closedIds = <String>{};
+    final normalizedDecisions = <Fields>[];
+    for (final d in rawDecisions) {
+      if (d is! Map<String, Object?>) {
+        return fail(
+          'code_review.invalid_decision',
+          'Each decision for "$role" must be an object.',
+          'Pass {id, result, reason} for each decision.',
+        );
+      }
+      for (final k in d.keys) {
+        if (!reviewDecisionKeys.contains(k)) {
+          return fail(
+            'code_review.invalid_decision',
+            'Decision for "$role" has unsupported key "$k".',
+            'Allowed decision keys are: id, result, reason.',
+          );
+        }
+      }
+      final did = d['id'];
+      final result = d['result'];
+      final reason = d['reason'];
+      if (did is! String || !openIdsForRole.contains(did)) {
+        return fail(
+          'code_review.unknown_decision',
+          'Decision "$did" on "$role" does not reference an open blocker owned by "$role".',
+          'Decide only open blockers belonging to "$role".',
+        );
+      }
+      if (!decidedIds.add(did)) {
+        return fail(
+          'code_review.duplicate_decision',
+          'Duplicate decision for "$did" on "$role".',
+          'Provide exactly one decision per open blocker.',
+        );
+      }
+      if (result is! String || !validReviewDecisionResults.contains(result)) {
+        return fail(
+          'code_review.invalid_decision',
+          'Decision "$did" has invalid result "$result".',
+          'Use one of: open, resolved, advice.',
+        );
+      }
+      if (reason is! String || reason.trim().isEmpty) {
+        return fail(
+          'code_review.invalid_decision',
+          'Decision "$did" requires a nonblank "reason".',
+          'Provide a nonblank reason for the decision.',
+        );
+      }
+      normalizedDecisions.add({'id': did, 'result': result, 'reason': reason});
+      if (result == 'resolved' || result == 'advice') {
+        closedIds.add(did);
+      }
+      if (result == 'advice') {
+        adviceLines.add('- [$did] (advice): ${escapeControlChars(reason)}');
+      }
+    }
+    if (decidedIds.length != openIdsForRole.length) {
+      final missing = openIdsForRole.difference(decidedIds).toList()..sort();
+      return fail(
+        'code_review.missing_decisions',
+        'Report for "$role" is missing decisions for open blockers: ${missing.join(', ')}.',
+        'Decide every open blocker belonging to "$role".',
+      );
+    }
+
+    nextOpenByRole[role] = <Fields>[
+      for (final b in roleOpenBlockers)
+        if (!closedIds.contains(b['id'])) b,
+      ...newBlockers,
+    ];
+
+    final reviewerEntry = expectedReviewerById[role]!;
+    reportsByRole[role] = <String, Object?>{
+      'reviewer': role,
+      'person': person,
+      if (agent != null) 'agent': agent,
+      'reason': rawReport['reason'] ?? reviewerEntry['reason'],
+      'skill': rawReport['skill'] ?? reviewerEntry['skill'],
+      'findings': normalizedFindings,
+      'decisions': normalizedDecisions,
+    };
+  }
+
+  if (seenRoles.length != expectedReviewerById.length) {
+    final missing = expectedReviewerById.keys
+        .where((r) => !seenRoles.contains(r))
+        .toList();
+    return fail(
+      'code_review.missing_reviewers',
+      'Verdict envelope is missing reports for: ${missing.join(', ')}.',
+      'Include one report for every selected reviewer.',
+    );
+  }
+  if (!leadParticipated) {
+    return fail(
+      'code_review.lead_not_participant',
+      'The lead submitting the verdict must match at least one participating reviewer report.',
+      'Run the verdict as one of the participating reviewers.',
+    );
+  }
+
+  var remainingOpenBlockers = 0;
+  for (final list in nextOpenByRole.values) {
+    remainingOpenBlockers += list.length;
+  }
+  final isPass = verdict == VerdictRole.pass;
+  if (isPass && remainingOpenBlockers > 0) {
+    return fail(
+      'code_review.open_blockers',
+      'Cannot pass code review while $remainingOpenBlockers blocking finding(s) remain open.',
+      'Request changes when blocking findings remain open.',
+    );
+  }
+  if (!isPass && remainingOpenBlockers == 0) {
+    return fail(
+      'code_review.no_blockers',
+      'Cannot request code changes with no open blocking findings.',
+      'Pass code review when no blocking findings remain open.',
+    );
+  }
+
+  final next = prior.copy()
+    ..completedRounds = expectedRound
+    ..lastReviewedCandidate = expectedCandidate;
+  next.openBlockersByRole
+    ..clear()
+    ..addAll(nextOpenByRole);
+  if (isPass) {
+    next.latestPassPosition = position;
+    next.latestPassCandidate = expectedCandidate;
+    final subDigest = submission['candidateTreeDigest'];
+    next.latestPassTreeDigest = subDigest is String ? subDigest : null;
+  } else if (verdict == VerdictRole.request) {
+    if (!entersRelease) {
+      next.batchRound = (prior.batchRound == 0 ? 1 : prior.batchRound) + 1;
+    }
+  }
+
+  final orderedReports = <Fields>[
+    for (final r in expectedReviewers)
+      if (r['id'] is String && reportsByRole.containsKey(r['id']))
+        reportsByRole[r['id'] as String]!,
+  ];
+  return (
+    next: next,
+    reports: orderedReports,
+    advice: adviceLines,
+    error: null,
+  );
+}
 
 /// Replay invariant for `pass-code` and `request-code` events.
 Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
