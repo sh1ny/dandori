@@ -92,27 +92,75 @@ Future<List<WorkflowSource>> collectDiskSkillResources({
     if (sourceLayer == 'default.yaml') continue;
 
     validateSkillDirectory(directory, id);
-    final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
-    if (!seenResourcePaths.add(resourcePath)) continue;
-
     final baseDir = layerBaseDirs[normalizeResourcePath(sourceLayer)];
     if (baseDir == null) continue;
 
-    final filePath = _resolveSafeDiskPath(baseDir, [
-      ...directory.split('/'),
-      'SKILL.md',
-    ], label: 'Skill "$id" source');
-    final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
-    if (fileType == FileSystemEntityType.notFound) {
-      throw FormatException('Missing skill file "$filePath" for skill "$id".');
+    final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
+    if (seenResourcePaths.add(resourcePath)) {
+      final filePath = _resolveSafeDiskPath(baseDir, [
+        ...directory.split('/'),
+        'SKILL.md',
+      ], label: 'Skill "$id" source');
+      final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
+      if (fileType == FileSystemEntityType.notFound) {
+        throw FormatException(
+          'Missing skill file "$filePath" for skill "$id".',
+        );
+      }
+      if (fileType != FileSystemEntityType.file) {
+        throw FormatException(
+          'Skill "$id" source "$filePath" is not a regular file.',
+        );
+      }
+      final bytes = await File(filePath).readAsBytes();
+      resources.add((name: resourcePath, bytes: bytes));
     }
-    if (fileType != FileSystemEntityType.file) {
-      throw FormatException(
-        'Skill "$id" source "$filePath" is not a regular file.',
-      );
+
+    final companionsNode = item['companions'];
+    if (companionsNode is yaml_subset.YamlListNode) {
+      final seenCompLower = <String>{};
+      for (final compItem in companionsNode.items) {
+        if (compItem is! yaml_subset.YamlMapNode) continue;
+        final nameNode = compItem['name'];
+        if (nameNode is! yaml_subset.YamlScalarNode ||
+            nameNode.value is! String) {
+          continue;
+        }
+        final compName = nameNode.value as String;
+        validateSkillCompanionName(compName, id);
+        if (!seenCompLower.add(compName.toLowerCase())) {
+          throw FormatException(
+            'Skill "$id" declares duplicate or case-colliding companion "$compName".',
+          );
+        }
+        final compResourcePath = resolveSkillCompanionResourcePath(
+          sourceLayer,
+          directory,
+          compName,
+        );
+        if (!seenResourcePaths.add(compResourcePath)) continue;
+        final compFilePath = _resolveSafeDiskPath(baseDir, [
+          ...directory.split('/'),
+          compName,
+        ], label: 'Skill "$id" companion "$compName" source');
+        final compType = FileSystemEntity.typeSync(
+          compFilePath,
+          followLinks: false,
+        );
+        if (compType == FileSystemEntityType.notFound) {
+          throw FormatException(
+            'Missing companion file "$compFilePath" for skill "$id".',
+          );
+        }
+        if (compType != FileSystemEntityType.file) {
+          throw FormatException(
+            'Skill "$id" companion "$compName" source "$compFilePath" is not a regular file.',
+          );
+        }
+        final compBytes = await File(compFilePath).readAsBytes();
+        resources.add((name: compResourcePath, bytes: compBytes));
+      }
     }
-    final bytes = await File(filePath).readAsBytes();
-    resources.add((name: resourcePath, bytes: bytes));
   }
 
   return resources;
@@ -581,6 +629,10 @@ _RootPlan _inspectRoot({
     final journaledPinSet = journaledPins?[skill.id];
     final hasJournaledPins =
         journaledPinSet != null && journaledPinSet.isNotEmpty;
+    final desiredCompanionDigests = <String, String>{
+      for (final e in skill.files.entries)
+        e.key: sha256.convert(utf8.encode(e.value)).toString(),
+    };
 
     if (managed == null) {
       if (dirType != FileSystemEntityType.notFound) {
@@ -594,7 +646,29 @@ _RootPlan _inspectRoot({
         if (hasJournaledPins && fileType == FileSystemEntityType.file) {
           final currentDigest = _digestFileLf(skillFilePath);
           if (journaledPinSet.contains(currentDigest)) {
-            if (currentDigest != skill.sha256) {
+            var needsWrite = currentDigest != skill.sha256;
+            for (final entry in desiredCompanionDigests.entries) {
+              final companionPath = _resolveSafeDiskPath(
+                absRoot,
+                [skill.id, entry.key],
+                label: 'Skill companion "$relRoot/${skill.id}/${entry.key}"',
+                allowMissing: true,
+              );
+              final cType = FileSystemEntity.typeSync(
+                companionPath,
+                followLinks: false,
+              );
+              if (cType == FileSystemEntityType.notFound) {
+                needsWrite = true;
+              } else if (cType != FileSystemEntityType.file) {
+                throw FormatException(
+                  'Managed skill file "$companionPath" is not a regular file.',
+                );
+              } else if (_digestFileLf(companionPath) != entry.value) {
+                needsWrite = true;
+              }
+            }
+            if (needsWrite) {
               skillsToWrite.add(skill);
             }
             continue;
@@ -608,42 +682,40 @@ _RootPlan _inspectRoot({
       continue;
     }
 
-    if (fileType == FileSystemEntityType.notFound) {
-      // Repair missing managed file.
-      skillsToWrite.add(skill);
-      continue;
-    }
-    if (fileType != FileSystemEntityType.file) {
-      throw FormatException(
-        'Managed skill path "$skillFilePath" is not a regular file.',
-      );
-    }
-
-    final currentDigest = _digestFileLf(skillFilePath);
-    if (currentDigest != managed.installedSha256) {
-      if (hasJournaledPins && journaledPinSet.contains(currentDigest)) {
-        if (currentDigest != skill.sha256) {
-          skillsToWrite.add(skill);
-        }
-        continue;
-      }
-      throw FormatException(
-        'Managed skill "$relRoot/${skill.id}/SKILL.md" has local edits; '
-        'revert or remove it before running dandori setup.',
-      );
-    }
-    if (skill.version == managed.version && skill.sha256 != managed.sha256) {
+    if (skill.version == managed.version &&
+        (skill.sha256 != managed.sha256 ||
+            !_companionMapsEqual(desiredCompanionDigests, managed.files))) {
       throw FormatException(
         'Skill "${skill.id}" bytes changed without a new version (still "${skill.version}"); '
         'bump the skill version to update.',
       );
     }
 
+    var mainNeedsWrite = false;
+    if (fileType == FileSystemEntityType.notFound) {
+      // Repair missing managed file.
+      mainNeedsWrite = true;
+    } else if (fileType != FileSystemEntityType.file) {
+      throw FormatException(
+        'Managed skill path "$skillFilePath" is not a regular file.',
+      );
+    } else {
+      final currentDigest = _digestFileLf(skillFilePath);
+      if (currentDigest != managed.installedSha256) {
+        if (hasJournaledPins && journaledPinSet.contains(currentDigest)) {
+          if (currentDigest != skill.sha256) {
+            mainNeedsWrite = true;
+          }
+        } else {
+          throw FormatException(
+            'Managed skill "$relRoot/${skill.id}/SKILL.md" has local edits; '
+            'revert or remove it before running dandori setup.',
+          );
+        }
+      }
+    }
+
     var companionNeedsWrite = false;
-    final desiredCompanionDigests = <String, String>{
-      for (final e in skill.files.entries)
-        e.key: sha256.convert(utf8.encode(e.value)).toString(),
-    };
     final allCompanionNames = <String>{
       ...managed.files.keys,
       ...desiredCompanionDigests.keys,
@@ -663,6 +735,12 @@ _RootPlan _inspectRoot({
       final expectedNew = desiredCompanionDigests[name];
       if (expectedOld == null) {
         if (cType != FileSystemEntityType.notFound) {
+          if (hasJournaledPins &&
+              cType == FileSystemEntityType.file &&
+              expectedNew != null &&
+              _digestFileLf(companionPath) == expectedNew) {
+            continue;
+          }
           throw FormatException(
             'Refusing to overwrite unrelated file "$companionPath" not managed by dandori setup.',
           );
@@ -677,20 +755,26 @@ _RootPlan _inspectRoot({
           );
         } else {
           final currentCompanionDigest = _digestFileLf(companionPath);
-          if (currentCompanionDigest != expectedOld) {
+          if (currentCompanionDigest == expectedOld) {
+            if (expectedNew != expectedOld) {
+              companionNeedsWrite = true;
+            }
+          } else if (hasJournaledPins &&
+              expectedNew != null &&
+              currentCompanionDigest == expectedNew) {
+            // Companion already updated before interruption.
+          } else {
             throw FormatException(
               'Managed skill file "$relRoot/${skill.id}/$name" has local edits; '
               'revert or remove it before running dandori setup.',
             );
           }
-          if (expectedNew != expectedOld) {
-            companionNeedsWrite = true;
-          }
         }
       }
     }
 
-    if (skill.version != managed.version ||
+    if (mainNeedsWrite ||
+        skill.version != managed.version ||
         skill.sha256 != managed.sha256 ||
         companionNeedsWrite) {
       skillsToWrite.add(skill);
@@ -1007,6 +1091,14 @@ void _deleteFileIfExists(String path) {
 String _digestFileLf(String path) {
   final text = File(path).readAsStringSync().replaceAll('\r\n', '\n');
   return sha256.convert(utf8.encode(text)).toString();
+}
+
+bool _companionMapsEqual(Map<String, String> a, Map<String, String> b) {
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (b[entry.key] != entry.value) return false;
+  }
+  return true;
 }
 
 String _resolveSafeDiskPath(
