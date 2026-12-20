@@ -4,7 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dandori/dandori.dart';
 import 'package:dandori/src/configuration.dart'
     show WorkflowComposer, composeEffectiveWorkflow;
-import 'package:dandori/src/setup.dart' show collectDiskSkillResources;
+import 'package:dandori/src/setup.dart' show loadDiskWorkflow;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 import 'package:dandori/src/test_lock.dart' show validateTestLockPath;
 
@@ -305,16 +305,12 @@ Future<ConfiguredWorkflow> loadCiWorkflow(
   WorkflowComposer compose = composeEffectiveWorkflow,
 }) async {
   final projectSource = await _readProjectWorkflow(root);
-  final diskResources = await collectDiskSkillResources(
+  return loadDiskWorkflow(
     project: projectSource,
     projectDiskPath: projectSource?.name,
-    patches: const [],
-  );
-  return loadWorkflow(
-    project: projectSource,
     comparison: source,
-    resources: diskResources,
     projectRoot: root,
+    compose: compose,
   );
 }
 

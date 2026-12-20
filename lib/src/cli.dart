@@ -165,17 +165,20 @@ Future<int> runCli(
           for (var i = 0; i < patchSources.length; i++)
             (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
         ],
+        compose: compose,
       );
       return await emit(result);
     }
 
     final capturedRootPath = rootPath;
     final hadProjectSource = projectSource != null;
-    Future<List<WorkflowSource>> rereadSources() async {
+    Future<List<WorkflowSource>> rereadSources(
+      List<String> referencedResourcePaths,
+      Map<String, DiskSkillResourceLocation> resourceLocations,
+    ) async {
       final list = <WorkflowSource>[];
-      WorkflowSource? currentProject;
       if (capturedRootPath != null) {
-        currentProject = await _readProjectWorkflow(capturedRootPath);
+        final currentProject = await _readProjectWorkflow(capturedRootPath);
         if (currentProject != null) {
           list.add(currentProject);
         } else if (hadProjectSource) {
@@ -188,39 +191,35 @@ Future<int> runCli(
           );
         }
       }
-      final currentPatches = <({WorkflowSource source, String fullPath})>[];
       for (final p in resolvedPatches) {
         final bytes = await _readExplicitPatch(p.displayName, p.fullPath);
-        final src = (name: p.displayName, bytes: bytes);
-        list.add(src);
-        currentPatches.add((source: src, fullPath: p.fullPath));
+        list.add((name: p.displayName, bytes: bytes));
       }
-      final currentSkills = await collectDiskSkillResources(
-        project: currentProject,
-        projectDiskPath: currentProject?.name,
-        patches: currentPatches,
-      );
-      list.addAll(currentSkills);
+      for (final resPath in referencedResourcePaths) {
+        final location = resourceLocations[resPath];
+        if (location == null) {
+          throw StateError(
+            'Missing disk location for referenced workflow resource "$resPath".',
+          );
+        }
+        list.add(await rereadDiskSkillResource(resPath, location));
+      }
       return list;
     }
 
     final ConfiguredWorkflow configured;
     try {
-      final diskSkillResources = await collectDiskSkillResources(
+      configured = await loadDiskWorkflow(
         project: projectSource,
         projectDiskPath: projectDiskPath,
         patches: [
           for (var i = 0; i < patchSources.length; i++)
             (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
         ],
-      );
-      configured = await loadWorkflow(
-        project: projectSource,
         comparison: rootPath != null ? gitComparison(rootPath) : null,
-        resources: diskSkillResources,
-        patches: patchSources,
         plugins: pluginGrants,
         projectRoot: rootPath,
+        compose: compose,
         rereadSources: rereadSources,
       );
     } on FormatException catch (error) {
