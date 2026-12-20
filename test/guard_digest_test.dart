@@ -1,21 +1,21 @@
-import 'support/planning.dart';
+import 'package:dandori/src/engine.dart' show DandoriEngine;
+
+import 'support/guard.dart';
+
+class IncompatibleCodec extends MarkdownCodec {
+  IncompatibleCodec(Workflow workflow) : super(workflow: workflow);
+  @override
+  String encode(Item item) {
+    if (item.fields['kind'] == 'task')
+      throw const FormatException('Unsupported generated format');
+    return super.encode(item);
+  }
+}
 
 final notesLayer = layer(
   '  - {op: set, path: "kinds[id=task].formats[id=task-v3].sections[id=notes].defaultText", value: Reissued}',
   'generation.yaml',
 );
-
-Fields receiptOf(Item root) =>
-    history(root).lastWhere((e) => e.containsKey('release'))['release']
-        as Fields;
-Item altered(Item root, void Function(Fields) mutate) {
-  final copy = change(
-    root,
-    fields: {'history': jsonDecode(jsonEncode(history(root)))},
-  );
-  mutate(receiptOf(copy));
-  return copy;
-}
 
 Future<Result> repair(
   ConfiguredWorkflow runner,
@@ -119,9 +119,13 @@ void main() {
     final event = history(root).last;
     expect(result.code, 1);
     expect(db.writes, 0);
+    final rules = rows(
+      jsonDecode(result.out) as Fields,
+      'errors',
+    ).map((e) => e['rule']);
+    expect(rules, contains('release.source_drift'));
+    expect(rules, isNot(contains('release.digest_mismatch')));
     for (final value in [
-      'release.digest_mismatch',
-      'release.source_drift',
       c.id,
       entry['id'],
       entry['digest'],
@@ -135,6 +139,59 @@ void main() {
     }
     expect((await repair(c.s.runner, db, c.s, c.id)).code, 0);
     expect(db.writes, 2);
+  });
+  test(
+    'valid receipt with an incompatible encoder reports derivation failure',
+    () async {
+      final c = await released();
+      final db = Memory([c.s.item(c.id)]);
+      final engine = DandoriEngine(
+        codec: IncompatibleCodec(c.s.runner.codec.workflow),
+      );
+      final result = await engine.run(
+        [...edit(db.rows.single), '--json'],
+        store: db,
+        terminal: c.s,
+        now: () => c.s.now,
+        readText: (_) async => utf8.encode('Retry'),
+      );
+      expect(result.code, 1);
+      expect(
+        rows(jsonDecode(result.out) as Fields, 'errors').map((e) => e['rule']),
+        ['release.derivation_failed'],
+      );
+      expect(db.writes, 0);
+    },
+  );
+  test(
+    'an occupied ID under a different parent is not a completed release',
+    () async {
+      final c = await released();
+      final expected = idOf(children(c).single);
+      final occupant = work(expected, parent: planId);
+      final db = Memory([plan(), occupant, c.s.item(c.id)]);
+      final result = await repair(c.s.runner, db, c.s, c.id);
+      refused(result, 'release.wrong_parent');
+      expect(db.get(expected)!.item, occupant);
+      expect(db.writes, 0);
+    },
+  );
+  test('legacy rows without receipts do not acquire generated children or rewrites', () async {
+    final db = Memory([
+      plan(),
+      work(epicId),
+      work(storyId, parent: epicId),
+      work(first, parent: storyId),
+    ]);
+    final prior = db.rows.skip(1).map((r) => encodeMarkdown(r.item)).toList();
+    final out = await repair(await loadWorkflow(), db, Session(), planId);
+    expect(out.code, 0, reason: out.out);
+    expect(db.writes, 1);
+    expect(db.rows.skip(1).map((r) => encodeMarkdown(r.item)), prior);
+    expect(
+      history(db.get(planId)!.item).every((e) => !e.containsKey('release')),
+      true,
+    );
   });
   for (final fault in ['digest', 'count', 'duplicate', 'malformed']) {
     test(
@@ -163,9 +220,20 @@ void main() {
         expect(result.code, 1, reason: result.out);
         expect(db.writes, 0);
         expect(result.out, contains(c.id));
-        expect(result.out, isNot(contains('release.source_drift')));
+        final rule = switch (fault) {
+          'digest' => 'release.digest_mismatch',
+          'count' => 'release.count_mismatch',
+          'duplicate' => 'release.duplicate_id',
+          _ => 'release.invalid_receipt',
+        };
+        expect(
+          rows(
+            jsonDecode(result.out) as Fields,
+            'errors',
+          ).map((e) => e['rule']),
+          [rule],
+        );
         if (fault == 'digest') {
-          expect(result.out, contains('release.digest_mismatch'));
           expect(result.out, contains(idOf(children(c).last)));
         }
       },

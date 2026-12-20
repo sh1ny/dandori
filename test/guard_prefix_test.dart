@@ -5,7 +5,6 @@ import 'package:dandori/src/store.dart' show StorageException;
 
 import 'support/guard.dart';
 import 'support/native.dart';
-import 'guard_digest_test.dart' show receiptOf;
 
 class Interrupted extends Memory {
   Interrupted(super.initial, this.cut, this.after);
@@ -70,24 +69,17 @@ void main() {
             expect(out.code, 3, reason: out.out);
             expect(db.attempts, hasLength(at));
             expect(db.attempts.first, c.id);
-            expect(out.out, contains(db.attempts.last));
-            void checkRecoveryAdvice() {
+            void checkWriteFailure() {
               final error = rows(jsonDecode(out.out) as Fields, 'errors').first;
-              expect(
-                (error['repair'] as String).toLowerCase(),
-                matches(
-                  RegExp(
-                    're-?read|inspect|check .*store|verify .*store|dandori (show|check)',
-                  ),
-                ),
-              );
+              expect(error['location'], db.attempts.last);
+              expect(error['rule'], 'store.write_uncertain');
             }
 
             expect(db.writes, after ? at : at - 1);
             expect(c.s.prompts, hasLength(accept ? 1 : 0));
             if (db.writes == 0) {
               expect(db.get(c.id)!.item, original);
-              checkRecoveryAdvice();
+              checkWriteFailure();
               return;
             }
             final root = db.get(c.id)!.item;
@@ -111,13 +103,24 @@ void main() {
                 c.s,
                 args,
                 text: 'Preview',
-                json: false,
               );
               expect(read.code, 0, reason: read.err);
               expect(fresh.writes, 0);
-              if (db.writes < 4 &&
-                  ['show', 'list', 'check'].contains(args.first))
-                expect(read.out.toLowerCase(), contains('release pending'));
+              if (['show', 'list', 'check'].contains(args.first)) {
+                final missing = expected.skip(db.writes - 1).toList();
+                if (missing.isEmpty) {
+                  expect(data(read), isNot(contains('releasePending')));
+                } else {
+                  expect(
+                    data(read)['releasePending'],
+                    args.first == 'show'
+                        ? missing
+                        : [
+                            {'root': c.id, 'missing': missing},
+                          ],
+                  );
+                }
+              }
             }
             for (final text in ['First', 'Second']) {
               final live = await command(
@@ -133,7 +136,7 @@ void main() {
             }
             expect(fresh.writes, 4 - db.writes + 2);
             expect(c.s.prompts, hasLength(accept ? 1 : 0));
-            checkRecoveryAdvice();
+            checkWriteFailure();
           },
         );
       }

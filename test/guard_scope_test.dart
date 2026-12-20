@@ -1,5 +1,4 @@
 import 'support/guard.dart';
-import 'guard_digest_test.dart' show altered, receiptOf;
 
 class Repairs extends Memory {
   Repairs(super.initial);
@@ -178,6 +177,91 @@ void main() {
       expect(db.get(c.id)!.item.sections['Notes'], 'Hand edit');
     },
   );
+  for (final ambiguous in [false, true]) {
+    test(
+      'reserved prefix participates in global resolution, ambiguous=$ambiguous',
+      () async {
+        final c = await released();
+        final broken = altered(c.s.item(c.id), (receipt) {
+          rows(receipt, 'children').single['id'] = first;
+          rows(receipt, 'children').single['digest'] = '0' * 64;
+        });
+        final db = Repairs([
+          broken,
+          plan(),
+          if (ambiguous) work('t-44444444${'a' * 24}'),
+        ]);
+        final result = await command(c.s.runner, db, c.s, [
+          'start',
+          't-44444444',
+          '--person',
+          owner,
+          '--revision',
+          '0' * 64,
+        ]);
+        refused(
+          result,
+          ambiguous ? 'discovery.ambiguous_id' : 'release.digest_mismatch',
+        );
+        expect(result.out, contains(first));
+        expect(db.written, isEmpty);
+      },
+    );
+  }
+  for (final generated in [false, true]) {
+    test(
+      'ID allocation skips missing reserved ID, generated=$generated',
+      () async {
+        final pending = await released();
+        final blocked = altered(pending.s.item(pending.id), (receipt) {
+          rows(receipt, 'children').single['id'] = first;
+          rows(receipt, 'children').single['digest'] = '0' * 64;
+        });
+        final c = await proposalScene();
+        final db = Repairs([blocked, plan(), c.s.item(c.id)]);
+        final ids = [first, second].iterator;
+        final args = generated
+            ? publish(c)
+            : [
+                'create',
+                '--kind',
+                'task',
+                '--parent',
+                planId,
+                '--person',
+                owner,
+                '--agent',
+                author,
+                '--summary',
+                'Independent task',
+                '--field',
+                'complexity="simple"',
+                '--text-file',
+                '-',
+              ];
+        final result = await command(
+          c.s.runner,
+          db,
+          c.s,
+          args,
+          text: generated ? payload(c) : body(taskBody()),
+          split: true,
+          nextId: (prefix) {
+            expect(prefix, 't');
+            expect(ids.moveNext(), true, reason: 'Unexpected extra allocation');
+            return ids.current;
+          },
+        );
+        expect(result.code, 0, reason: result.out);
+        expect(db.written, [if (generated) c.id, second]);
+        expect(db.get(first), isNull);
+        expect(
+          db.get(second)!.item.fields['parent'],
+          generated ? c.id : planId,
+        );
+      },
+    );
+  }
   test('reserved child IDs and their parent stay blocked without overwriting progress', () async {
     final c = await released(
       input: brief(bullets: ['simple | Read.', 'simple | Send.']),

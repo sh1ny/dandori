@@ -3,8 +3,6 @@ library;
 
 import 'support/guard.dart';
 import 'support/editorial.dart' show EditorialHost;
-import 'guard_direct_test.dart' show immediate;
-import 'approval_providers_test.dart' show Decisions, selection;
 
 Future<void> codeRoutes(bool split, Set<String> routes, bool changeKind) async {
   final c = changeKind
@@ -254,10 +252,91 @@ void main() {
       },
     );
   }
+  test(
+    'a competing create takes the exact staged ID during the unlocked gap',
+    () async {
+      final s = Session();
+      final id = 'c-${'b' * 32}';
+      final yaml = chapter.replaceFirst(
+        '  - {id: writing, formatRef: chapter-v1, status: draft}',
+        '''  - id: writing
+    formatRef: chapter-v1
+    status: draft
+    triggers:
+      - {id: begin, on: enter, actions: [{id: record, name: local.mark}]}''',
+      );
+      final plain = await compileBook();
+      final winner = Book(plain);
+      await winner.run(createChapter());
+      final occupied = change(
+        winner.item,
+        fields: {'id': id},
+        text: {'Notes': 'Won the race'},
+      );
+      var calls = 0;
+      final runner = await compileBook(
+        yaml: yaml,
+        handlers: [
+          (
+            name: 'local.mark',
+            kind: 'action',
+            params: {},
+            outputs: {'sections': [], 'evidence': []},
+            invoke: (args, ctx) async {
+              expect(s.store.held, false);
+              calls++;
+              await s.store.locked((snap) => snap.create(occupied));
+              return {'sections': {}, 'evidence': {}};
+            },
+          ),
+        ],
+      );
+      final result = await command(
+        runner,
+        s.store,
+        s,
+        createChapter(),
+        text: chapterBody,
+        split: true,
+        nextId: (_) => id,
+      );
+      refused(result, 'store.snapshot_changed');
+      expect(calls, 1);
+      expect(s.store.writes, 1);
+      expect(s.store.rows.single.item, occupied);
+    },
+  );
+  test('lock-tests preparation alone revalidates the snapshot without a prompt or plugin', () async {
+    final c = await story();
+    checkout(c, other, {spec: assertion});
+    final before = c.s.store.writes;
+    c.git.duringRead = () {
+      c.git.duringRead = null;
+      expect(c.s.store.held, false);
+      c.s.store.rows.add(saved(plan(id: otherPlan)));
+    };
+    final result = await command(c.s.runner, c.s.store, c.s, [
+      'lock-tests',
+      c.id,
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--revision',
+      c.s.revision(c.id),
+      '--text-file',
+      '-',
+    ], text: jsonEncode(manifest(other)));
+    refused(result, 'store.snapshot_changed');
+    expect(c.s.prompts, isEmpty);
+    expect(c.s.store.writes, before);
+    expect(c.s.store.get(otherPlan), isNotNull);
+    expect(c.events.map((e) => e['action']), ['create']);
+  });
   test('provider approval is requested anew only on explicit rerun', () async {
-    final host = Decisions();
-    final s = await host.open('orca-item');
-    final args = selection('orca-item');
+    final host = GuardApproval();
+    final s = await host.open();
+    final args = host.args;
     host.onCall = (_) {
       host.changed = true;
     };

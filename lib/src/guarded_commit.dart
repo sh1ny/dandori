@@ -6,4 +6,6 @@ import 'types.dart';
 ConfiguredWorkflow guardedCommands(
   ConfiguredWorkflow configured, {
   required Store publicationStore,
+  // Supplies full candidate IDs, before checking occupied and reserved IDs.
+  String Function(String prefix)? nextId,
 }) => throw UnimplementedError();
