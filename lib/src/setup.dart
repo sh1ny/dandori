@@ -2207,6 +2207,7 @@ Future<Result> _runUninstallCommand({
         agentsPath,
         label: 'Project instructions "$_agentsFileName"',
       );
+      var instructionsAlreadyRemoved = false;
       if (existingJournal != null &&
           existingJournal.instructionsBeforeRaw != null) {
         final currentRaw = existingAgentsBytes == null
@@ -2221,14 +2222,26 @@ Future<Result> _runUninstallCommand({
             'while recovering uninstall journal "$journalPath".',
           );
         }
+        if (!matchesBefore && matchesAfter) {
+          instructionsAlreadyRemoved = true;
+        }
       }
-      agentsPlan = _planAgentsBlockTransform(
-        existingBytes: existingAgentsBytes,
-        receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
-        receiptCreatedFile:
-            existingProjectReceipt?.instructionsCreatedFile ?? false,
-        remove: true,
-      );
+      agentsPlan = instructionsAlreadyRemoved
+          ? _AgentsBlockPlan(
+              operation: 'unchanged',
+              adopted: false,
+              createdFile: false,
+              originalBytes: existingAgentsBytes,
+              desiredBytes: existingAgentsBytes,
+              newBlockDigest: null,
+            )
+          : _planAgentsBlockTransform(
+              existingBytes: existingAgentsBytes,
+              receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
+              receiptCreatedFile:
+                  existingProjectReceipt?.instructionsCreatedFile ?? false,
+              remove: true,
+            );
 
       final candidateRoots = <String>[
         for (final r in _knownSkillRoots.toList()..sort()) r,
