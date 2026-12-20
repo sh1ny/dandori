@@ -1,15 +1,728 @@
-import 'code_review.dart' show TreeComparisonResult;
+/// Centralized comparison scope and tree-diff machinery above
+/// [ComparisonSource] for code review, finish evidence, and test locks.
+library;
+
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 import 'configuration.dart';
 import 'integrity.dart';
+import 'store.dart' show storeDirName, storeLockFileName, storePlansDirName;
 import 'types.dart';
 import 'workflow.dart';
 
+const int _maxDiffEditDistance = 4000;
+const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';
+const String _excludedLockPath = '$storeDirName/$storeLockFileName';
+
+final RegExp _pluginBindingPattern = RegExp(
+  r'\bname:\s*[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+',
+);
+
+/// A single changed line entry in an exact file diff.
+typedef DiffLineEntry = ({String path, String side, int line, String text});
+
+/// Result of comparing two Git trees through a [ComparisonSource].
+class TreeComparisonResult {
+  const TreeComparisonResult({
+    required this.base,
+    required this.candidate,
+    required this.changedLines,
+    required this.rawChangedLines,
+    required this.diffLines,
+    required this.changedPaths,
+    required this.opaqueChanges,
+    required this.eofChanges,
+    required this.signals,
+    required this.triggeredIds,
+    required this.maxRuleRank,
+    required this.treeDigest,
+    required this.candidateTreeDigest,
+  });
+
+  final String base;
+  final String candidate;
+  final int changedLines;
+  final int rawChangedLines;
+  final List<DiffLineEntry> diffLines;
+  final List<String> changedPaths;
+  final List<({String path, String kind})> opaqueChanges;
+  final List<({String path, String kind})> eofChanges;
+  final List<Fields> signals;
+  final Set<String> triggeredIds;
+  final int maxRuleRank;
+  final String treeDigest;
+  final String candidateTreeDigest;
+}
+
+bool _isCodeReviewExcludedPath(String path) {
+  if (path.startsWith(_excludedPlansPrefix)) return true;
+  if (path == _excludedLockPath) return true;
+  return false;
+}
+
+String _asciiLower(String input) {
+  final units = input.codeUnits;
+  var changed = false;
+  for (final u in units) {
+    if (u >= 0x41 && u <= 0x5A) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return input;
+  return String.fromCharCodes([
+    for (final u in units) (u >= 0x41 && u <= 0x5A) ? u + 32 : u,
+  ]);
+}
+
+bool _matchesSensitiveSegment(String path, Set<String> lowerSegments) {
+  for (final rawSeg in path.split('/')) {
+    if (rawSeg.isEmpty) continue;
+    final lowerSeg = _asciiLower(rawSeg);
+    if (lowerSegments.contains(lowerSeg)) return true;
+    final dot = lowerSeg.indexOf('.');
+    if (dot > 0 && lowerSegments.contains(lowerSeg.substring(0, dot))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Splits exact UTF-8 text into lines without normalizing CRLF to LF so
+/// line-ending differences remain visible.
+List<String> _splitExactUtf8Lines(String text) {
+  if (text.isEmpty) return const [];
+  final trimmed = text.endsWith('\n')
+      ? text.substring(0, text.length - 1)
+      : text;
+  return trimmed.split('\n');
+}
+
+/// Computes an exact line diff between [oldLines] and [newLines] using
+/// prefix/suffix trimming + Myers shortest edit script storing only the
+/// `[-d, d]` diagonal band per step. Returns `null` if the edit distance
+/// exceeds [maxEditDistance] so callers can treat huge diffs as opaque.
+List<({String side, int line, String text})>? diffTextLines(
+  List<String> oldLines,
+  List<String> newLines, {
+  int maxEditDistance = _maxDiffEditDistance,
+}) {
+  var prefix = 0;
+  final minLen = oldLines.length < newLines.length
+      ? oldLines.length
+      : newLines.length;
+  while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+    prefix++;
+  }
+  var oldEnd = oldLines.length;
+  var newEnd = newLines.length;
+  while (oldEnd > prefix &&
+      newEnd > prefix &&
+      oldLines[oldEnd - 1] == newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+
+  final a = oldLines.sublist(prefix, oldEnd);
+  final b = newLines.sublist(prefix, newEnd);
+  final n = a.length;
+  final m = b.length;
+
+  if (n == 0 && m == 0) return const [];
+  if (n == 0) {
+    return [
+      for (var j = 0; j < m; j++)
+        (side: 'new', line: prefix + j + 1, text: b[j]),
+    ];
+  }
+  if (m == 0) {
+    return [
+      for (var i = 0; i < n; i++)
+        (side: 'old', line: prefix + i + 1, text: a[i]),
+    ];
+  }
+
+  // Myers shortest edit script storing only the [-d, d] band per step (O(d^2) memory).
+  final max = n + m;
+  final limit = max < maxEditDistance ? max : maxEditDistance;
+  final offset = limit;
+  final v = List<int>.filled(2 * limit + 1, 0);
+  final trace = <List<int>>[];
+
+  var foundD = -1;
+  outer:
+  for (var d = 0; d <= limit; d++) {
+    // Snapshot only the [-d, d] band (2*d + 1 ints).
+    final band = List<int>.filled(2 * d + 1, 0);
+    for (var k = -d; k <= d; k++) {
+      band[k + d] = v[offset + k];
+    }
+    trace.add(band);
+    for (var k = -d; k <= d; k += 2) {
+      int x;
+      if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])) {
+        x = v[offset + k + 1];
+      } else {
+        x = v[offset + k - 1] + 1;
+      }
+      var y = x - k;
+      while (x < n && y < m && a[x] == b[y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        foundD = d;
+        break outer;
+      }
+    }
+  }
+  if (foundD < 0) return null;
+
+  final edits = <({String side, int line, String text})>[];
+  var x = n;
+  var y = m;
+  for (var d = foundD; d > 0; d--) {
+    final prevBand = trace[d]; // [-d, d] snapshot before step d
+    final k = x - y;
+    int prevK;
+    if (k == -d || (k != d && prevBand[k - 1 + d] < prevBand[k + 1 + d])) {
+      prevK = k + 1;
+    } else {
+      prevK = k - 1;
+    }
+    final prevX = prevBand[prevK + d];
+    final prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      x--;
+      y--;
+    }
+    if (x == prevX) {
+      edits.add((side: 'new', line: prefix + prevY + 1, text: b[prevY]));
+    } else {
+      edits.add((side: 'old', line: prefix + prevX + 1, text: a[prevX]));
+    }
+    x = prevX;
+    y = prevY;
+  }
+
+  return edits.reversed.toList(growable: false);
+}
+
+bool _isBinaryBytes(List<int> bytes) {
+  for (final b in bytes) {
+    if (b == 0) return true;
+  }
+  try {
+    utf8.decode(bytes, allowMalformed: false);
+    return false;
+  } on FormatException {
+    return true;
+  }
+}
+
+String? _opaqueModeKind(String? mode) {
+  if (mode == '120000') return 'link';
+  if (mode == '160000') return 'submodule';
+  return null;
+}
+
+String _reviewedTreeDigestFromMap(Map<String, TreeEntry> filteredTree) {
+  final paths = filteredTree.keys.toList()..sort();
+  final entries = <Map<String, Object?>>[
+    for (final p in paths)
+      {
+        'path': p,
+        'mode': filteredTree[p]!.mode,
+        'object': filteredTree[p]!.object,
+      },
+  ];
+  return sha256.convert(utf8.encode(jsonEncode(entries))).toString();
+}
+
+Future<String> reviewedTreeDigest(
+  ComparisonSource comparison,
+  String commit,
+) async {
+  final raw = await comparison.tree(commit);
+  final filtered = <String, TreeEntry>{
+    for (final e in raw.entries)
+      if (!_isCodeReviewExcludedPath(e.key)) e.key: e.value,
+  };
+  return _reviewedTreeDigestFromMap(filtered);
+}
+
+Future<bool> sameReviewedTree(
+  ComparisonSource comparison,
+  String commitA,
+  String commitB,
+) async {
+  if (commitA == commitB) return true;
+  final a = await reviewedTreeDigest(comparison, commitA);
+  final b = await reviewedTreeDigest(comparison, commitB);
+  return a == b;
+}
+
+/// Runs a read-only Git tree comparison outside any store lock.
+Future<({TreeComparisonResult? result, Diagnostic? error})> compareCodeTrees({
+  required ComparisonSource comparison,
+  required Workflow workflow,
+  required String id,
+  required String base,
+  required String candidate,
+  List<RaiseRuleSpec>? raiseRules,
+  Map<String, int>? levelRanks,
+  Set<String> sizeExcludedPaths = const {},
+  bool verifyHead = true,
+  Map<String, Map<String, TreeEntry>>? cachedTrees,
+}) async {
+  Diagnostic fail(String rule, String reason, String repair) => Diagnostic(
+    location: id,
+    field: 'report',
+    rule: rule,
+    reason: reason,
+    repair: repair,
+  );
+
+  Future<Map<String, TreeEntry>> loadTree(String commit) async {
+    final hit = cachedTrees?[commit];
+    if (hit != null) return hit;
+    final loaded = await comparison.tree(commit);
+    cachedTrees?[commit] = loaded;
+    return loaded;
+  }
+
+  try {
+    if (verifyHead) {
+      final headBefore = await comparison.head();
+      if (headBefore != candidate) {
+        return (
+          result: null,
+          error: fail(
+            'code_review.stale_checkout',
+            'Repository HEAD "$headBefore" does not match candidate "$candidate".',
+            'Check out commit "$candidate" before submitting.',
+          ),
+        );
+      }
+      final ancestor = await comparison.isAncestor(base, candidate);
+      if (!ancestor) {
+        return (
+          result: null,
+          error: fail(
+            'code_review.non_ancestor',
+            'Base commit "$base" is not an ancestor of candidate "$candidate".',
+            'Submit a candidate that descends from base "$base".',
+          ),
+        );
+      }
+    }
+
+    final rawBaseTree = await loadTree(base);
+    final rawCandTree = await loadTree(candidate);
+
+    final baseTree = <String, TreeEntry>{
+      for (final e in rawBaseTree.entries)
+        if (!_isCodeReviewExcludedPath(e.key)) e.key: e.value,
+    };
+    final candTree = <String, TreeEntry>{
+      for (final e in rawCandTree.entries)
+        if (!_isCodeReviewExcludedPath(e.key)) e.key: e.value,
+    };
+
+    final allPaths = <String>{...baseTree.keys, ...candTree.keys}.toList()
+      ..sort();
+
+    final changedPaths = <String>[];
+    final diffLines = <DiffLineEntry>[];
+    final addedLinesByPath = <String, List<String>>{};
+    final opaqueChanges = <({String path, String kind})>[];
+    final eofChanges = <({String path, String kind})>[];
+    final manifestEntries = <Map<String, Object?>>[];
+    var rawChangedLines = 0;
+    var countedChangedLines = 0;
+
+    for (final path in allPaths) {
+      final oldEntry = baseTree[path];
+      final newEntry = candTree[path];
+      if (oldEntry != null &&
+          newEntry != null &&
+          oldEntry.mode == newEntry.mode &&
+          oldEntry.object == newEntry.object) {
+        continue;
+      }
+
+      changedPaths.add(path);
+      manifestEntries.add({
+        'path': path,
+        'oldMode': oldEntry?.mode,
+        'oldObject': oldEntry?.object,
+        'newMode': newEntry?.mode,
+        'newObject': newEntry?.object,
+      });
+
+      final opaqueMode =
+          _opaqueModeKind(newEntry?.mode) ?? _opaqueModeKind(oldEntry?.mode);
+      if (opaqueMode != null) {
+        opaqueChanges.add((path: path, kind: opaqueMode));
+        continue;
+      }
+
+      final oldBytes = oldEntry == null
+          ? const <int>[]
+          : await comparison.blob(oldEntry.object);
+      final newBytes = newEntry == null
+          ? const <int>[]
+          : await comparison.blob(newEntry.object);
+
+      if ((oldEntry != null && _isBinaryBytes(oldBytes)) ||
+          (newEntry != null && _isBinaryBytes(newBytes))) {
+        opaqueChanges.add((path: path, kind: 'binary'));
+        continue;
+      }
+
+      final oldText = oldEntry == null ? '' : utf8.decode(oldBytes);
+      final newText = newEntry == null ? '' : utf8.decode(newBytes);
+      final oldLines = oldEntry == null
+          ? const <String>[]
+          : _splitExactUtf8Lines(oldText);
+      final newLines = newEntry == null
+          ? const <String>[]
+          : _splitExactUtf8Lines(newText);
+
+      final rawEdits = diffTextLines(oldLines, newLines);
+      if (rawEdits == null) {
+        opaqueChanges.add((path: path, kind: 'large-diff'));
+        continue;
+      }
+      if (oldEntry != null &&
+          newEntry != null &&
+          oldText.endsWith('\n') != newText.endsWith('\n')) {
+        eofChanges.add((
+          path: path,
+          kind: newText.endsWith('\n')
+              ? 'eof-newline-added'
+              : 'eof-newline-removed',
+        ));
+      }
+      final fileEdits = rawEdits;
+      rawChangedLines += fileEdits.length;
+      if (!sizeExcludedPaths.contains(path)) {
+        countedChangedLines += fileEdits.length;
+      }
+      final added = <String>[];
+      for (final edit in fileEdits) {
+        diffLines.add((
+          path: path,
+          side: edit.side,
+          line: edit.line,
+          text: edit.text,
+        ));
+        if (edit.side == 'new') {
+          added.add(edit.text);
+        }
+      }
+      if (added.isNotEmpty) {
+        addedLinesByPath[path] = added;
+      }
+    }
+
+    if (verifyHead) {
+      final headAfter = await comparison.head();
+      if (headAfter != candidate) {
+        return (
+          result: null,
+          error: fail(
+            'code_review.head_moved',
+            'Repository HEAD moved from "$candidate" to "$headAfter" during comparison.',
+            'Keep HEAD stable and retry submit-code.',
+          ),
+        );
+      }
+    }
+
+    // Evaluate workflow raiseRules.
+    final signals = <Fields>[];
+    final triggeredIds = <String>{};
+    final effectiveLevelRanks = <String, int>{
+      if (levelRanks != null)
+        ...levelRanks
+      else
+        for (final l in workflow.levels) l.id: l.rank,
+    };
+    final minRank = effectiveLevelRanks.values.isEmpty
+        ? 1
+        : effectiveLevelRanks.values.reduce((a, b) => a < b ? a : b);
+    var maxRuleRank = minRank;
+    final highestLevel = workflow.levels.isEmpty ? null : workflow.levels.last;
+    final highestRank = effectiveLevelRanks.values.isEmpty
+        ? maxRuleRank
+        : effectiveLevelRanks.values.reduce((a, b) => a > b ? a : b);
+
+    int rankOfLevel(String levelId) =>
+        effectiveLevelRanks[levelId] ?? maxRuleRank;
+
+    for (final rule in raiseRules ?? workflow.raiseRules) {
+      final ruleRank = rankOfLevel(rule.level);
+      switch (rule.kind) {
+        case 'changedLines':
+          if (countedChangedLines >= rule.threshold!) {
+            if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+            signals.add({
+              'rule': rule.id,
+              'kind': rule.kind,
+              'level': rule.level,
+              'lines': countedChangedLines,
+            });
+            if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+          }
+        case 'pathSegment':
+          final segSet = {for (final s in rule.segments) _asciiLower(s)};
+          for (final path in changedPaths) {
+            if (_matchesSensitiveSegment(path, segSet)) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': path,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+        case 'exactPath':
+          final pathSet = rule.paths.toSet();
+          for (final path in changedPaths) {
+            if (pathSet.contains(path)) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': path,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+        case 'addedText':
+          final literal = rule.literal!;
+          for (final entry in addedLinesByPath.entries) {
+            if (entry.value.any((line) => line.contains(literal))) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': entry.key,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+        case 'pluginBinding':
+          for (final entry in addedLinesByPath.entries) {
+            if (entry.value.any(_pluginBindingPattern.hasMatch)) {
+              if (ruleRank > maxRuleRank) maxRuleRank = ruleRank;
+              signals.add({
+                'rule': rule.id,
+                'kind': rule.kind,
+                'level': rule.level,
+                'path': entry.key,
+                if (rule.trigger != null) 'trigger': rule.trigger,
+              });
+              if (rule.trigger != null) triggeredIds.add(rule.trigger!);
+            }
+          }
+      }
+    }
+
+    for (final opaque in opaqueChanges) {
+      if (highestRank > maxRuleRank) {
+        maxRuleRank = highestRank;
+      }
+      signals.add({
+        'kind': opaque.kind,
+        'path': opaque.path,
+        if (highestLevel != null) 'level': highestLevel.id,
+      });
+    }
+
+    final treeDigest = sha256
+        .convert(utf8.encode(jsonEncode(manifestEntries)))
+        .toString();
+    final candidateTreeDigest = _reviewedTreeDigestFromMap(candTree);
+
+    return (
+      result: TreeComparisonResult(
+        base: base,
+        candidate: candidate,
+        changedLines: countedChangedLines,
+        rawChangedLines: rawChangedLines,
+        diffLines: List<DiffLineEntry>.unmodifiable(diffLines),
+        changedPaths: List<String>.unmodifiable(changedPaths),
+        opaqueChanges: List<({String path, String kind})>.unmodifiable(
+          opaqueChanges,
+        ),
+        eofChanges: List<({String path, String kind})>.unmodifiable(eofChanges),
+        signals: List<Fields>.unmodifiable(signals),
+        triggeredIds: Set<String>.unmodifiable(triggeredIds),
+        maxRuleRank: maxRuleRank,
+        treeDigest: treeDigest,
+        candidateTreeDigest: candidateTreeDigest,
+      ),
+      error: null,
+    );
+  } on FormatException catch (error) {
+    return (
+      result: null,
+      error: fail(
+        'code_review.git_error',
+        error.message,
+        'Ensure the base and candidate commits exist in the repository.',
+      ),
+    );
+  }
+}
+
+/// Compares cumulative and round scopes for code review submission, verifying
+/// stable exact HEAD and cumulative base ancestry.
+Future<
+  ({
+    TreeComparisonResult? cumulative,
+    String? roundBase,
+    String? roundTreeDigest,
+    Diagnostic? error,
+  })
+>
+compareSubmission({
+  required ComparisonSource comparison,
+  required Workflow workflow,
+  required String id,
+  required String base,
+  required String candidate,
+  String? lastReviewedCandidate,
+  List<RaiseRuleSpec>? raiseRules,
+  Map<String, int>? levelRanks,
+  Set<String> sizeExcludedPaths = const {},
+}) async {
+  final cachedTrees = <String, Map<String, TreeEntry>>{};
+  final cmp = await compareCodeTrees(
+    comparison: comparison,
+    workflow: workflow,
+    id: id,
+    base: base,
+    candidate: candidate,
+    raiseRules: raiseRules,
+    levelRanks: levelRanks,
+    sizeExcludedPaths: sizeExcludedPaths,
+    verifyHead: true,
+    cachedTrees: cachedTrees,
+  );
+  if (cmp.error != null) {
+    return (
+      cumulative: null,
+      roundBase: null,
+      roundTreeDigest: null,
+      error: cmp.error,
+    );
+  }
+  final cumulative = cmp.result!;
+  final roundBase = lastReviewedCandidate ?? base;
+  if (roundBase == base) {
+    return (
+      cumulative: cumulative,
+      roundBase: roundBase,
+      roundTreeDigest: cumulative.treeDigest,
+      error: null,
+    );
+  }
+  final roundCmp = await compareCodeTrees(
+    comparison: comparison,
+    workflow: workflow,
+    id: id,
+    base: roundBase,
+    candidate: candidate,
+    verifyHead: false,
+    cachedTrees: cachedTrees,
+  );
+  if (roundCmp.error != null) {
+    return (
+      cumulative: null,
+      roundBase: null,
+      roundTreeDigest: null,
+      error: roundCmp.error,
+    );
+  }
+  return (
+    cumulative: cumulative,
+    roundBase: roundBase,
+    roundTreeDigest: roundCmp.result!.treeDigest,
+    error: null,
+  );
+}
+
+/// Reconstructs and verifies the pinned round comparison for a role packet
+/// without reading live HEAD.
 Future<({TreeComparisonResult? result, Diagnostic? error})> comparePinnedRound({
   required ComparisonSource comparison,
   required Workflow workflow,
   required String id,
   required Fields submission,
-}) => throw UnimplementedError();
+}) async {
+  final base = submission['base'];
+  final candidate = submission['candidate'];
+  if (base is! String || candidate is! String) {
+    return (
+      result: null,
+      error: Diagnostic(
+        location: id,
+        rule: 'code_review.invalid_submission',
+        reason: 'Submission for "$id" is missing base or candidate.',
+        repair: 'Ensure the pinned submission includes base and candidate.',
+      ),
+    );
+  }
+  final roundBase = (submission['roundBase'] is String
+      ? submission['roundBase'] as String
+      : null) ?? base;
+  final expectedRoundDigest = (submission['roundTreeDigest'] is String
+      ? submission['roundTreeDigest'] as String
+      : null) ?? (submission['treeDigest'] is String
+      ? submission['treeDigest'] as String
+      : null);
+
+  final cmp = await compareCodeTrees(
+    comparison: comparison,
+    workflow: workflow,
+    id: id,
+    base: roundBase,
+    candidate: candidate,
+    verifyHead: false,
+  );
+  if (cmp.error != null) {
+    return (result: null, error: cmp.error);
+  }
+  final diffResult = cmp.result!;
+  if (expectedRoundDigest != null &&
+      diffResult.treeDigest != expectedRoundDigest) {
+    return (
+      result: null,
+      error: Diagnostic(
+        location: id,
+        rule: 'code_review.digest_mismatch',
+        reason:
+            'Reconstructed Git diff digest "${diffResult.treeDigest}" does not match pinned submission "$expectedRoundDigest".',
+        repair:
+            'Ensure the repository contains the exact committed objects for "$roundBase" and "$candidate".',
+      ),
+    );
+  }
+  return (result: diffResult, error: null);
+}
 
 /// Null for an invalid citation, otherwise whether it changed this round.
 typedef CitationLookup = bool? Function(

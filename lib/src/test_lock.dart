@@ -8,7 +8,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
-import 'code_review.dart' show diffTextLines;
+import 'comparison_scope.dart' show diffTextLines;
 import 'configuration.dart';
 import 'discovery.dart';
 import 'graph.dart';
