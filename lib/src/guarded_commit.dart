@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'checks.dart';
 import 'codec.dart';
 import 'configuration.dart' show ConfiguredWorkflow, WorkflowSource;
+import 'discovery.dart';
 import 'engine.dart' show DandoriEngine;
 import 'graph.dart';
 import 'integrity.dart';
@@ -76,10 +77,59 @@ class _ReadOnlyDiagnosticSnapshot extends _ReadOnlySnapshot
 }
 
 class GuardedView {
-  const GuardedView({required this.graph, required this.records});
+  const GuardedView({
+    required this.graph,
+    required this.records,
+    required this.releaseIndex,
+    required this.blockedRoots,
+    required this.isolatedEditedPendingRoots,
+    required this.warnings,
+  });
 
   final GraphSnapshot graph;
   final List<Stored> records;
+  final ReleaseIndex releaseIndex;
+  final Map<String, List<Diagnostic>> blockedRoots;
+  final Set<String> isolatedEditedPendingRoots;
+  final List<Fields> warnings;
+
+  Set<String> get reservedIds => {
+    ...graph.byId.keys,
+    ...releaseIndex.reservedMissingIds,
+  };
+
+  /// Returns the repair diagnostics blocking mutations of [id] (as a blocked
+  /// root, an existing child of a blocked root, or a reserved missing ID owned
+  /// by a blocked root), or null when [id] is not affected.
+  List<Diagnostic>? blockedDiagnosticsFor(String id) {
+    final direct = blockedRoots[id];
+    if (direct != null && direct.isNotEmpty) return direct;
+
+    final stored = graph.byId[id];
+    if (stored != null) {
+      final parent = stored.item.fields['parent'] as String?;
+      if (parent != null) {
+        final parentBlocked = blockedRoots[parent];
+        if (parentBlocked != null && parentBlocked.isNotEmpty) {
+          return parentBlocked;
+        }
+      }
+    }
+
+    final owners = releaseIndex.ownersByChildId[id];
+    if (owners != null && owners.isNotEmpty) {
+      final diagnostics = <Diagnostic>[];
+      for (final owner in owners.toList()..sort()) {
+        final ownerBlocked = blockedRoots[owner];
+        if (ownerBlocked != null) {
+          diagnostics.addAll(ownerBlocked);
+        }
+      }
+      if (diagnostics.isNotEmpty) return diagnostics;
+    }
+
+    return null;
+  }
 }
 
 class GuardedCommitted {
@@ -89,6 +139,7 @@ class GuardedCommitted {
     required this.preview,
     this.stored,
     this.afterGraph,
+    this.warnings = const [],
   });
 
   final String id;
@@ -96,6 +147,7 @@ class GuardedCommitted {
   final bool preview;
   final Stored? stored;
   final GraphSnapshot? afterGraph;
+  final List<Fields> warnings;
 }
 
 sealed class GuardedDecision {}
@@ -232,6 +284,7 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   required List<Stored> existingRecords,
   required String? replaceId,
   List<Item> extraCreated = const [],
+  Set<String> isolatedEditedPendingRoots = const {},
 }) {
   final workflow = codec.workflow;
   final String encoded;
@@ -293,7 +346,13 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
     ...extraStored,
   ];
   final nextGraph = analyzeGraph(nextRecords, codec, registry: registry);
-  return (revision: revision, diagnostics: nextGraph.diagnostics);
+  final diagnostics = [
+    for (final d in nextGraph.diagnostics)
+      if (!(d.rule == 'seal.unimported_edits' &&
+          isolatedEditedPendingRoots.contains(d.location)))
+        d,
+  ];
+  return (revision: revision, diagnostics: diagnostics);
 }
 
 class GuardedCommitSession {
@@ -314,6 +373,7 @@ class GuardedCommitSession {
     required bool dryRun,
     required bool json,
     required String location,
+    String? importTarget,
     required FutureOr<GuardedDecision> Function(GuardedView view) decide,
   }) => _guard.execute(
     readStore: _readStore,
@@ -322,9 +382,17 @@ class GuardedCommitSession {
     dryRun: dryRun,
     json: json,
     location: location,
+    importTarget: importTarget,
     decide: decide,
   );
 }
+
+typedef _RepairPlan = ({
+  ReleaseIndex releaseIndex,
+  Set<String> isolatedEditedPendingRoots,
+  List<({String rootId, List<Item> children})> eligible,
+  Map<String, List<Diagnostic>> blockedRoots,
+});
 
 class GuardedCommit {
   GuardedCommit({
@@ -384,14 +452,33 @@ class GuardedCommit {
     );
   }
 
-  List<Diagnostic> _checkInitialGraph(GraphSnapshot graph, GuardedMode mode) {
+  Set<String> _isolatedEditedPendingRoots(
+    GraphSnapshot graph,
+    ReleaseIndex index,
+  ) => {
+    for (final entry in index.byRoot.values)
+      if ((entry.missing.isNotEmpty || entry.errors.isNotEmpty) &&
+          (graph.byId[entry.rootId]?.changed.isNotEmpty ?? false))
+        entry.rootId,
+  };
+
+  List<Diagnostic> _checkInitialGraph(
+    GraphSnapshot graph,
+    GuardedMode mode,
+    Set<String> isolatedEditedPendingRoots,
+  ) {
     if (mode == GuardedMode.importRecord) {
       return [
         for (final d in graph.diagnostics)
           if (d.rule == 'store.not_found') d,
       ];
     }
-    return graph.isValid ? const <Diagnostic>[] : graph.diagnostics;
+    return [
+      for (final d in graph.diagnostics)
+        if (!(d.rule == 'seal.unimported_edits' &&
+            isolatedEditedPendingRoots.contains(d.location)))
+          d,
+    ];
   }
 
   Diagnostic? _prepareWriteInLock(Snapshot writeSnapshot, String location) {
@@ -407,22 +494,174 @@ class GuardedCommit {
     return null;
   }
 
-  Future<({GraphSnapshot graph, List<Diagnostic> errors})> _recoverInLock(
+  List<Diagnostic> _validateRepairItems({
+    required List<Stored> existingRecords,
+    required List<Item> repairItems,
+    required Set<String> isolatedEditedPendingRoots,
+    String? allowedImportTargetId,
+  }) {
+    final added = <Stored>[];
+    for (final child in repairItems) {
+      final String encoded;
+      try {
+        encoded = codec.encode(child);
+      } on FormatException catch (error) {
+        return [
+          Diagnostic(
+            location: child.fields['id']?.toString() ?? '<generated-child>',
+            rule: 'record.format',
+            reason: error.message,
+            repair: 'Restore the unmodified release inputs and retry.',
+          ),
+        ];
+      }
+      added.add((
+        item: child,
+        revision: codec.sha256Hex(encoded),
+        changed: const [],
+      ));
+    }
+    final projected = analyzeGraph(
+      [...existingRecords, ...added],
+      codec,
+      registry: registry,
+    );
+    return [
+      for (final d in projected.diagnostics)
+        if (!(d.rule == 'seal.unimported_edits' &&
+            (isolatedEditedPendingRoots.contains(d.location) ||
+                (allowedImportTargetId != null &&
+                    d.location == allowedImportTargetId))))
+          d,
+    ];
+  }
+
+  _RepairPlan _planRepairs(
+    GraphSnapshot graph,
+    List<Stored> existingRecords, {
+    ReleaseIndex? releaseIndex,
+    String? importTarget,
+  }) {
+    final index = releaseIndex ?? indexReleaseReceipts(graph);
+    final isolatedEdited = _isolatedEditedPendingRoots(graph, index);
+    String? allowedImportTargetId;
+    if (importTarget != null) {
+      final resolved = resolveGlobalId(
+        graph,
+        importTarget,
+        extraIds: index.reservedMissingIds,
+      );
+      if (resolved.isOk && !isolatedEdited.contains(resolved.id)) {
+        allowedImportTargetId = resolved.id;
+      }
+    }
+    final blockedRoots = <String, List<Diagnostic>>{};
+    final candidates = <({String rootId, List<Item> children})>[];
+
+    for (final rootId in graph.orderedIds) {
+      final entry = index.byRoot[rootId];
+      if (entry == null) continue;
+      if (entry.missing.isEmpty && entry.errors.isEmpty) continue;
+
+      if (isolatedEdited.contains(rootId)) {
+        final changedList = graph.byId[rootId]!.changed.join(', ');
+        blockedRoots[rootId] = [
+          Diagnostic(
+            location: rootId,
+            field: 'seal',
+            rule: 'release.edited_root',
+            reason:
+                'Pending release root "$rootId" has unimported edits ($changedList) and cannot be repaired or imported until restored.',
+            repair:
+                'Save edits separately, restore the sealed version of "$rootId", let a live command repair the release, then reapply and import permitted edits.',
+          ),
+        ];
+        continue;
+      }
+
+      final rec = reconstructPendingRelease(graph, rootId, index: index);
+      if (rec.errors.isNotEmpty) {
+        blockedRoots[rootId] = rec.errors;
+        continue;
+      }
+      if (rec.missingChildren.isNotEmpty) {
+        candidates.add((rootId: rootId, children: rec.missingChildren));
+      }
+    }
+
+    final eligible = <({String rootId, List<Item> children})>[];
+    if (candidates.isNotEmpty) {
+      final allItems = [for (final c in candidates) ...c.children];
+      final combinedDiagnostics = _validateRepairItems(
+        existingRecords: existingRecords,
+        repairItems: allItems,
+        isolatedEditedPendingRoots: isolatedEdited,
+        allowedImportTargetId: allowedImportTargetId,
+      );
+      if (combinedDiagnostics.isEmpty) {
+        eligible.addAll(candidates);
+      } else {
+        for (final c in candidates) {
+          final perRootDiagnostics = _validateRepairItems(
+            existingRecords: existingRecords,
+            repairItems: c.children,
+            isolatedEditedPendingRoots: isolatedEdited,
+            allowedImportTargetId: allowedImportTargetId,
+          );
+          if (perRootDiagnostics.isEmpty) {
+            eligible.add(c);
+          } else {
+            blockedRoots[c.rootId] = perRootDiagnostics;
+          }
+        }
+      }
+    }
+
+    return (
+      releaseIndex: index,
+      isolatedEditedPendingRoots: isolatedEdited,
+      eligible: eligible,
+      blockedRoots: blockedRoots,
+    );
+  }
+
+  List<Fields> _warningsFromBlockedRoots(
+    Map<String, List<Diagnostic>> blockedRoots,
+  ) {
+    final result = <Fields>[];
+    final sortedRoots = blockedRoots.keys.toList()..sort();
+    for (final rootId in sortedRoots) {
+      for (final d in blockedRoots[rootId]!) {
+        result.add(d.toJson());
+      }
+    }
+    return List<Fields>.unmodifiable(result);
+  }
+
+  GuardedView _buildView(
+    GraphSnapshot graph,
+    List<Stored> records,
+    _RepairPlan plan,
+  ) => GuardedView(
+    graph: graph,
+    records: records,
+    releaseIndex: plan.releaseIndex,
+    blockedRoots: plan.blockedRoots,
+    isolatedEditedPendingRoots: plan.isolatedEditedPendingRoots,
+    warnings: _warningsFromBlockedRoots(plan.blockedRoots),
+  );
+
+  Future<({GraphSnapshot graph, List<Stored> records, Diagnostic? configError})>
+  _recoverEligibleInLock(
     Snapshot writeSnapshot,
-    GraphSnapshot graph, {
+    GraphSnapshot graph,
+    List<Stored> records,
+    _RepairPlan plan, {
     required String location,
     required bool requireStoreExists,
   }) async {
-    final index = indexReleaseReceipts(graph);
-    final pendingRoots = [
-      for (final id in graph.orderedIds)
-        if (index.byRoot[id] != null &&
-            (index.byRoot[id]!.missing.isNotEmpty ||
-                index.byRoot[id]!.errors.isNotEmpty))
-          id,
-    ];
-    if (pendingRoots.isEmpty) {
-      return (graph: graph, errors: const <Diagnostic>[]);
+    if (plan.eligible.isEmpty) {
+      return (graph: graph, records: records, configError: null);
     }
     final configErr = await verifyConfigurationUnchanged(
       location: location,
@@ -430,29 +669,27 @@ class GuardedCommit {
       rereadSources: rereadSources,
     );
     if (configErr != null) {
-      return (graph: graph, errors: [configErr]);
+      return (graph: graph, records: records, configError: configErr);
     }
-    final toCreate = <Item>[];
-    for (final rootId in pendingRoots) {
-      final rec = reconstructPendingRelease(graph, rootId, index: index);
-      if (rec.errors.isNotEmpty) {
-        return (graph: graph, errors: rec.errors);
+    for (final group in plan.eligible) {
+      for (final child in group.children) {
+        await writeSnapshot.create(child);
       }
-      toCreate.addAll(rec.missingChildren);
     }
-    for (final child in toCreate) {
-      await writeSnapshot.create(child);
-    }
-    return (
-      graph: _analyze(writeSnapshot, requireStoreExists: requireStoreExists),
-      errors: const <Diagnostic>[],
+    final freshRecords = writeSnapshot.list().toList();
+    final freshGraph = _analyze(
+      writeSnapshot,
+      requireStoreExists: requireStoreExists,
     );
+    return (graph: freshGraph, records: freshRecords, configError: null);
   }
 
   Future<Result> _publishInLock({
     required Snapshot writeSnapshot,
     required GuardedPublish publish,
     required List<Stored> existingRecords,
+    required Set<String> isolatedEditedPendingRoots,
+    required List<Fields> viewWarnings,
     required bool dryRun,
     required bool json,
     required bool checkConfig,
@@ -464,6 +701,7 @@ class GuardedCommit {
       existingRecords: existingRecords,
       replaceId: publish.replaceId,
       extraCreated: publish.generatedChildren,
+      isolatedEditedPendingRoots: isolatedEditedPendingRoots,
     );
     if (validation.diagnostics.isNotEmpty) {
       return errorResult(
@@ -478,6 +716,7 @@ class GuardedCommit {
           id: publish.id,
           revision: validation.revision!,
           preview: true,
+          warnings: viewWarnings,
         ),
       );
     }
@@ -515,6 +754,7 @@ class GuardedCommit {
         preview: false,
         stored: stored,
         afterGraph: afterGraph,
+        warnings: viewWarnings,
       ),
     );
   }
@@ -547,6 +787,7 @@ class GuardedCommit {
             existingRecords: initialView.records,
             replaceId: previewDecision.replaceId,
             extraCreated: previewDecision.generatedChildren,
+            isolatedEditedPendingRoots: initialView.isolatedEditedPendingRoots,
           );
           if (validation.diagnostics.isNotEmpty) {
             return errorResult(
@@ -560,6 +801,7 @@ class GuardedCommit {
               id: previewDecision.id,
               revision: validation.revision!,
               preview: true,
+              warnings: initialView.warnings,
             ),
           );
         case GuardedStage():
@@ -603,7 +845,12 @@ class GuardedCommit {
         writeSnapshot,
         requireStoreExists: requireStoreExists,
       );
-      final freshInitialErrors = _checkInitialGraph(freshGraph, mode);
+      final freshPlan = _planRepairs(freshGraph, freshRecords);
+      final freshInitialErrors = _checkInitialGraph(
+        freshGraph,
+        mode,
+        freshPlan.isolatedEditedPendingRoots,
+      );
       if (freshInitialErrors.isNotEmpty) {
         return errorResult(
           code: 1,
@@ -611,7 +858,7 @@ class GuardedCommit {
           diagnostics: freshInitialErrors,
         );
       }
-      final freshView = GuardedView(graph: freshGraph, records: freshRecords);
+      final freshView = _buildView(freshGraph, freshRecords, freshPlan);
       final finalDecision = await continuation.onFreshGraph!(freshView);
       switch (finalDecision) {
         case GuardedDone(:final result):
@@ -621,6 +868,8 @@ class GuardedCommit {
             writeSnapshot: writeSnapshot,
             publish: finalDecision,
             existingRecords: freshRecords,
+            isolatedEditedPendingRoots: freshView.isolatedEditedPendingRoots,
+            viewWarnings: freshView.warnings,
             dryRun: false,
             json: json,
             checkConfig: false,
@@ -638,6 +887,7 @@ class GuardedCommit {
     required bool dryRun,
     required bool json,
     required String location,
+    String? importTarget,
     required FutureOr<GuardedDecision> Function(GuardedView view) decide,
   }) async {
     final requireStoreExists = mode != GuardedMode.createRoot;
@@ -647,7 +897,10 @@ class GuardedCommit {
     while (true) {
       final step = await readStore.locked((snapshot) async {
         var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
-        final initialErrors = _checkInitialGraph(graph, mode);
+        var records = snapshot.list().toList();
+        var releaseIndex = indexReleaseReceipts(graph);
+        var isolatedEdited = _isolatedEditedPendingRoots(graph, releaseIndex);
+        final initialErrors = _checkInitialGraph(graph, mode, isolatedEdited);
         if (initialErrors.isNotEmpty) {
           return (
             needsRepair: false,
@@ -663,9 +916,13 @@ class GuardedCommit {
           );
         }
 
-        if (!dryRun &&
-            !repairAttempted &&
-            inspectPendingReleases(graph).isNotEmpty) {
+        var plan = _planRepairs(
+          graph,
+          records,
+          releaseIndex: releaseIndex,
+          importTarget: importTarget,
+        );
+        if (!dryRun && !repairAttempted && plan.eligible.isNotEmpty) {
           if (!singleStore) {
             return (
               needsRepair: true,
@@ -676,19 +933,21 @@ class GuardedCommit {
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           }
-          final recovered = await _recoverInLock(
+          final recovered = await _recoverEligibleInLock(
             snapshot,
             graph,
+            records,
+            plan,
             location: location,
             requireStoreExists: requireStoreExists,
           );
-          if (recovered.errors.isNotEmpty) {
+          if (recovered.configError != null) {
             return (
               needsRepair: false,
               result: errorResult(
                 code: 1,
                 json: json,
-                diagnostics: recovered.errors,
+                diagnostics: [recovered.configError!],
               ),
               stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
@@ -697,10 +956,37 @@ class GuardedCommit {
             );
           }
           graph = recovered.graph;
+          records = recovered.records;
+          releaseIndex = indexReleaseReceipts(graph);
+          isolatedEdited = _isolatedEditedPendingRoots(graph, releaseIndex);
+          final postRepairErrors = _checkInitialGraph(
+            graph,
+            mode,
+            isolatedEdited,
+          );
+          if (postRepairErrors.isNotEmpty) {
+            return (
+              needsRepair: false,
+              result: errorResult(
+                code: 1,
+                json: json,
+                diagnostics: postRepairErrors,
+              ),
+              stage: null as GuardedStage?,
+              publish: null as GuardedPublish?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
+            );
+          }
+          plan = _planRepairs(
+            graph,
+            records,
+            releaseIndex: releaseIndex,
+            importTarget: importTarget,
+          );
         }
 
-        final records = snapshot.list().toList();
-        final view = GuardedView(graph: graph, records: records);
+        final view = _buildView(graph, records, plan);
         final decision = await decide(view);
         switch (decision) {
           case GuardedDone(:final result):
@@ -727,6 +1013,8 @@ class GuardedCommit {
                 writeSnapshot: snapshot,
                 publish: decision,
                 existingRecords: records,
+                isolatedEditedPendingRoots: view.isolatedEditedPendingRoots,
+                viewWarnings: view.warnings,
                 dryRun: dryRun,
                 json: json,
                 checkConfig: true,
@@ -747,6 +1035,7 @@ class GuardedCommit {
               existingRecords: records,
               replaceId: decision.replaceId,
               extraCreated: decision.generatedChildren,
+              isolatedEditedPendingRoots: view.isolatedEditedPendingRoots,
             );
             if (validation.diagnostics.isNotEmpty) {
               return (
@@ -770,6 +1059,7 @@ class GuardedCommit {
                     id: decision.id,
                     revision: validation.revision!,
                     preview: true,
+                    warnings: view.warnings,
                   ),
                 ),
                 stage: null as GuardedStage?,
@@ -796,21 +1086,35 @@ class GuardedCommit {
             writeSnapshot,
             requireStoreExists: requireStoreExists,
           );
-          final initialErrors = _checkInitialGraph(graph, mode);
+          final records = writeSnapshot.list().toList();
+          final releaseIndex = indexReleaseReceipts(graph);
+          final isolatedEdited = _isolatedEditedPendingRoots(
+            graph,
+            releaseIndex,
+          );
+          final initialErrors = _checkInitialGraph(graph, mode, isolatedEdited);
           if (initialErrors.isNotEmpty) {
             return errorResult(code: 1, json: json, diagnostics: initialErrors);
           }
-          final recovered = await _recoverInLock(
+          final plan = _planRepairs(
+            graph,
+            records,
+            releaseIndex: releaseIndex,
+            importTarget: importTarget,
+          );
+          final recovered = await _recoverEligibleInLock(
             writeSnapshot,
             graph,
+            records,
+            plan,
             location: location,
             requireStoreExists: requireStoreExists,
           );
-          if (recovered.errors.isNotEmpty) {
+          if (recovered.configError != null) {
             return errorResult(
               code: 1,
               json: json,
-              diagnostics: recovered.errors,
+              diagnostics: [recovered.configError!],
             );
           }
           return null;
@@ -839,6 +1143,7 @@ class GuardedCommit {
 
       final publish = step.publish!;
       final beforeFp = step.fingerprint!;
+      final initialView = step.initialView!;
       return await publicationStore.locked((writeSnapshot) async {
         final prepErr = _prepareWriteInLock(writeSnapshot, publish.id);
         final configErr = await verifyConfigurationUnchanged(
@@ -871,6 +1176,8 @@ class GuardedCommit {
           writeSnapshot: writeSnapshot,
           publish: publish,
           existingRecords: freshRecords,
+          isolatedEditedPendingRoots: initialView.isolatedEditedPendingRoots,
+          viewWarnings: initialView.warnings,
           dryRun: false,
           json: json,
           checkConfig: false,

@@ -1439,7 +1439,12 @@ class DandoriEngine {
         String? resolvedParent;
         String? rootPlanId;
         if (!kindSpec.isRoot) {
-          final parentRes = resolveGlobalId(graph, rawParent!, field: 'parent');
+          final parentRes = resolveGlobalId(
+            graph,
+            rawParent!,
+            field: 'parent',
+            extraIds: view.releaseIndex.reservedMissingIds,
+          );
           if (!parentRes.isOk) {
             return GuardedDone(
               _errorResult(
@@ -1450,6 +1455,16 @@ class DandoriEngine {
             );
           }
           resolvedParent = parentRes.id!;
+          final blockedParent = view.blockedDiagnosticsFor(resolvedParent);
+          if (blockedParent != null) {
+            return GuardedDone(
+              _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: blockedParent,
+              ),
+            );
+          }
           final parentKind = graph.kindOf(resolvedParent);
           final parentStatus = graph.statusOf(resolvedParent);
           if (!parentKind.allowedChildren.contains(kindSpec.name)) {
@@ -1534,7 +1549,12 @@ class DandoriEngine {
         final resolvedDeps = <String>[];
         final seenDeps = <String>{};
         for (final rawDep in rawDepends) {
-          final depRes = resolveGlobalId(graph, rawDep, field: 'depends');
+          final depRes = resolveGlobalId(
+            graph,
+            rawDep,
+            field: 'depends',
+            extraIds: view.releaseIndex.reservedMissingIds,
+          );
           if (!depRes.isOk) {
             return GuardedDone(
               _errorResult(
@@ -1545,6 +1565,12 @@ class DandoriEngine {
             );
           }
           final depId = depRes.id!;
+          final blockedDep = view.blockedDiagnosticsFor(depId);
+          if (blockedDep != null) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: blockedDep),
+            );
+          }
           if (!seenDeps.add(depId)) {
             return GuardedDone(
               _errorResult(
@@ -1671,7 +1697,7 @@ class DandoriEngine {
           resolvedDesigns.add(refRes.address!);
         }
 
-        final id = _generateUniqueId(kindSpec.prefix, graph.byId.keys.toSet());
+        final id = _generateUniqueId(kindSpec.prefix, view.reservedIds);
         final timestamp = formatUtcTimestamp(now());
         final initialStatus = kindSpec.initialStatus;
         final fields = <String, Object?>{
@@ -1763,6 +1789,7 @@ class DandoriEngine {
                   status: initialStatus,
                   revision: committed.revision,
                   preview: committed.preview,
+                  extraWarnings: committed.warnings,
                 ),
               );
 
@@ -1783,6 +1810,7 @@ class DandoriEngine {
             status: initialStatus,
             revision: committed.revision,
             preview: committed.preview,
+            extraWarnings: committed.warnings,
           ),
         );
       },
@@ -1911,7 +1939,11 @@ class DandoriEngine {
       decide: (view) {
         final graph = view.graph;
 
-        final resolved = resolveGlobalId(graph, args.positionals.single);
+        final resolved = resolveGlobalId(
+          graph,
+          args.positionals.single,
+          extraIds: view.releaseIndex.reservedMissingIds,
+        );
         if (!resolved.isOk) {
           return GuardedDone(
             _errorResult(
@@ -1922,6 +1954,12 @@ class DandoriEngine {
           );
         }
         final id = resolved.id!;
+        final blocked = view.blockedDiagnosticsFor(id);
+        if (blocked != null) {
+          return GuardedDone(
+            _errorResult(code: 1, json: args.json, diagnostics: blocked),
+          );
+        }
         final stored = graph.byId[id]!;
         if (stored.revision != expectedRevision) {
           return GuardedDone(
@@ -2109,6 +2147,7 @@ class DandoriEngine {
             status: status,
             revision: committed.revision,
             preview: committed.preview,
+            extraWarnings: committed.warnings,
           ),
         );
       },
@@ -2218,9 +2257,14 @@ class DandoriEngine {
       dryRun: args.dryRun,
       json: args.json,
       location: workflow.importAction,
+      importTarget: args.positionals.single,
       decide: (view) {
         final graph = view.graph;
-        final resolved = resolveGlobalId(graph, args.positionals.single);
+        final resolved = resolveGlobalId(
+          graph,
+          args.positionals.single,
+          extraIds: view.releaseIndex.reservedMissingIds,
+        );
         if (!resolved.isOk) {
           return GuardedDone(
             _errorResult(
@@ -2231,11 +2275,20 @@ class DandoriEngine {
           );
         }
         final id = resolved.id!;
+        final blocked = view.blockedDiagnosticsFor(id);
+        if (blocked != null) {
+          return GuardedDone(
+            _errorResult(code: 1, json: args.json, diagnostics: blocked),
+          );
+        }
         final target = graph.byId[id]!;
 
         final otherDiagnostics = [
           for (final d in graph.diagnostics)
-            if (!(d.location == id && d.rule == 'seal.unimported_edits')) d,
+            if (!(d.rule == 'seal.unimported_edits' &&
+                (d.location == id ||
+                    view.isolatedEditedPendingRoots.contains(d.location))))
+              d,
         ];
         if (otherDiagnostics.isNotEmpty) {
           return GuardedDone(
@@ -2395,6 +2448,7 @@ class DandoriEngine {
             status: status,
             revision: committed.revision,
             preview: committed.preview,
+            extraWarnings: committed.warnings,
           ),
         );
       },
@@ -2524,7 +2578,11 @@ class DandoriEngine {
       decide: (view) async {
         final graph = view.graph;
 
-        final resolved = resolveGlobalId(graph, targetInput);
+        final resolved = resolveGlobalId(
+          graph,
+          targetInput,
+          extraIds: view.releaseIndex.reservedMissingIds,
+        );
         if (!resolved.isOk) {
           return GuardedDone(
             _errorResult(
@@ -2536,6 +2594,12 @@ class DandoriEngine {
         }
 
         final id = resolved.id!;
+        final blocked = view.blockedDiagnosticsFor(id);
+        if (blocked != null) {
+          return GuardedDone(
+            _errorResult(code: 1, json: args.json, diagnostics: blocked),
+          );
+        }
         final stored = graph.byId[id]!;
         final kindSpec = graph.kindOf(id);
         final currentStatus = graph.statusOf(id);
@@ -2860,6 +2924,7 @@ class DandoriEngine {
           actor: actor,
           timestamp: timestamp,
           eventFields: extraEventFields,
+          reservedIds: view.releaseIndex.reservedMissingIds,
         );
         final candidate = _buildTransitionCandidate(
           graph: graph,
@@ -2904,6 +2969,7 @@ class DandoriEngine {
               note: transition.successNote,
               extraData: extraResultData,
               parentHint: parentHint,
+              extraWarnings: committed.warnings,
             );
           },
         );
@@ -3438,6 +3504,7 @@ class DandoriEngine {
               actor: actor,
               timestamp: previewTimestamp,
               eventFields: previewEventFields,
+              reservedIds: initialView.releaseIndex.reservedMissingIds,
             );
             final candidate = _buildTransitionCandidate(
               graph: initialView.graph,
@@ -3471,6 +3538,7 @@ class DandoriEngine {
                 extraPlain: needsInteractivePrompt
                     ? promptSections.join('\n')
                     : null,
+                extraWarnings: committed.warnings,
               ),
             );
           },
@@ -3602,6 +3670,7 @@ class DandoriEngine {
               actor: actor,
               timestamp: timestamp,
               eventFields: mutableEventFields,
+              reservedIds: freshView.releaseIndex.reservedMissingIds,
             );
 
             final candidate = _buildTransitionCandidate(
@@ -3650,6 +3719,7 @@ class DandoriEngine {
                   note: freshTransition.successNote,
                   extraData: finalExtraResultData,
                   parentHint: parentHint,
+                  extraWarnings: committed.warnings,
                 );
               },
             );
@@ -4071,6 +4141,7 @@ class DandoriEngine {
     required ActorPair actor,
     required String timestamp,
     required Map<String, Object?> eventFields,
+    Set<String> reservedIds = const {},
   }) {
     if (kindSpec.generatedChildKind == null) return const [];
     if (!kindSpec.canHaveChildrenIn.contains(targetStatus)) return const [];
@@ -4082,7 +4153,7 @@ class DandoriEngine {
       kindSpec.generatedChildFormat!,
     )!;
     final triageEval = evaluateItemTriage(stored.item, codec)!;
-    final existingIds = graph.byId.keys.toSet();
+    final existingIds = {...graph.byId.keys, ...reservedIds};
     final childIds = <String>[];
     for (var i = 0; i < triageEval.ratedBullets.length; i++) {
       final cid = _generateUniqueId(childKind.prefix, existingIds);
@@ -4412,6 +4483,7 @@ class DandoriEngine {
     Map<String, Object?> extraData = const {},
     String? extraPlain,
     ParentGuidance? parentHint,
+    List<Fields> extraWarnings = const [],
   }) {
     if (json) {
       return _okJson({
@@ -4424,7 +4496,7 @@ class DandoriEngine {
         for (final entry in extraData.entries)
           if (!_engineResultBaseKeys.contains(entry.key))
             entry.key: entry.value,
-      });
+      }, extraWarnings: extraWarnings);
     }
     final buffer = StringBuffer();
     if (preview) {
@@ -4455,13 +4527,18 @@ class DandoriEngine {
       buffer.writeln('Parent awaiting completion:');
       buffer.write(renderParentGuidancePlain(parentHint));
     }
-    return (code: 0, out: buffer.toString(), err: _plainWarnings());
+    return (
+      code: 0,
+      out: buffer.toString(),
+      err: _plainWarnings(extraWarnings: extraWarnings),
+    );
   }
 
-  String _plainWarnings() {
-    if (warnings.isEmpty) return '';
+  String _plainWarnings({List<Fields> extraWarnings = const []}) {
+    final all = [...warnings, ...extraWarnings];
+    if (all.isEmpty) return '';
     final buffer = StringBuffer();
-    for (final w in warnings) {
+    for (final w in all) {
       final rule = w['rule'] ?? 'warning';
       final reason = w['reason'] ?? w['path'] ?? '';
       buffer.writeln('WARNING [$rule]: $reason');
@@ -4469,12 +4546,18 @@ class DandoriEngine {
     return buffer.toString();
   }
 
-  Result _okJson(Map<String, Object?> data) => (
-    code: 0,
-    out:
-        '${jsonEncode({'ok': true, 'data': data, 'errors': const [], if (warnings.isNotEmpty) 'warnings': warnings})}\n',
-    err: '',
-  );
+  Result _okJson(
+    Map<String, Object?> data, {
+    List<Fields> extraWarnings = const [],
+  }) {
+    final allWarnings = [...warnings, ...extraWarnings];
+    return (
+      code: 0,
+      out:
+          '${jsonEncode({'ok': true, 'data': data, 'errors': const [], if (allWarnings.isNotEmpty) 'warnings': allWarnings})}\n',
+      err: '',
+    );
+  }
 
   Result _errorResult({
     required int code,
