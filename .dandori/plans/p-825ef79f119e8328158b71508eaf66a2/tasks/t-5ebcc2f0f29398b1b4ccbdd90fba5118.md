@@ -2,7 +2,7 @@
 format: 2
 id: "t-5ebcc2f0f29398b1b4ccbdd90fba5118"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Preflight all roots and owned documents, serialize publishers and recover or remove only verified content."
 parent: "s-310186284879f9e317417ddf84ab4050"
 depends: ["t-a358113c49cc4c7b0712d3b11458f859"]
@@ -10,8 +10,9 @@ design: ["p-825ef79f119e8328158b71508eaf66a2#context","p-825ef79f119e8328158b715
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-20T13:10:15Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-20T14:18:35Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-20T14:27:55Z","reason":"Implemented workflow-independent setup --uninstall, project setup OS lock, strict receipt validation, and v2 setup journal recovery; verified CI green on run 50636899476 (56aa81d)."}
 complexity: "complex"
-seal: {"metadata":"32a62be4b9277fdd6f3e877a68c5b2f0478b8c0594102a25b9bd9913cd6f565b","structure":"463353785e64d399c57ac98fdd4cbc3f9dfd6862bf611ca83970e753b9772b50","Triage":"289c411bf10c0211ce34ad25502637b9817ea1245775c7a20a84177097b1974c","Design detail":"ab05c2b6d79fd72537f2c7ea7e2ee1e691dc6ae13515eb377d9d28c8891a78c1","Work":"47413d8f1bbc453eeabdbbae1a0abe08bc1003dd82a5a29c6a5e8a423ba08fdd","Acceptance":"789485b852a1b6be0966ee1bef76cde5282862d97010f6f1b0e40f8775233d50","Notes":"f1ae22d65ec68d0f5334aa6f2e325ca0049c626d7c85cfe24838bf2011383c7e"}
+seal: {"metadata":"1feda7b400e7f9d381957246b19a3c42a935022bb34a8fbdbfa254b78ed47419","structure":"463353785e64d399c57ac98fdd4cbc3f9dfd6862bf611ca83970e753b9772b50","Triage":"289c411bf10c0211ce34ad25502637b9817ea1245775c7a20a84177097b1974c","Design detail":"ab05c2b6d79fd72537f2c7ea7e2ee1e691dc6ae13515eb377d9d28c8891a78c1","Work":"47413d8f1bbc453eeabdbbae1a0abe08bc1003dd82a5a29c6a5e8a423ba08fdd","Acceptance":"789485b852a1b6be0966ee1bef76cde5282862d97010f6f1b0e40f8775233d50","Notes":"f1ae22d65ec68d0f5334aa6f2e325ca0049c626d7c85cfe24838bf2011383c7e"}
 ---
 # Journal project publication and uninstall
 
