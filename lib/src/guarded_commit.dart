@@ -407,30 +407,45 @@ class GuardedCommit {
     return null;
   }
 
-  Future<({GraphSnapshot graph, Diagnostic? error})> _recoverInLock(
+  Future<({GraphSnapshot graph, List<Diagnostic> errors})> _recoverInLock(
     Snapshot writeSnapshot,
     GraphSnapshot graph, {
     required String location,
     required bool requireStoreExists,
   }) async {
-    final pending = inspectPendingReleases(graph);
-    if (pending.isEmpty) return (graph: graph, error: null);
+    final index = indexReleaseReceipts(graph);
+    final pendingRoots = [
+      for (final id in graph.orderedIds)
+        if (index.byRoot[id] != null &&
+            (index.byRoot[id]!.missing.isNotEmpty ||
+                index.byRoot[id]!.errors.isNotEmpty))
+          id,
+    ];
+    if (pendingRoots.isEmpty) {
+      return (graph: graph, errors: const <Diagnostic>[]);
+    }
     final configErr = await verifyConfigurationUnchanged(
       location: location,
       initialSourceDigests: initialSourceDigests,
       rereadSources: rereadSources,
     );
-    if (configErr != null) return (graph: graph, error: configErr);
-    for (final p in pending) {
-      final rec = reconstructMissingChildren(graph, p.rootId);
-      if (rec.error != null) return (graph: graph, error: rec.error);
-      for (final child in rec.missingChildren) {
-        await writeSnapshot.create(child);
+    if (configErr != null) {
+      return (graph: graph, errors: [configErr]);
+    }
+    final toCreate = <Item>[];
+    for (final rootId in pendingRoots) {
+      final rec = reconstructPendingRelease(graph, rootId, index: index);
+      if (rec.errors.isNotEmpty) {
+        return (graph: graph, errors: rec.errors);
       }
+      toCreate.addAll(rec.missingChildren);
+    }
+    for (final child in toCreate) {
+      await writeSnapshot.create(child);
     }
     return (
       graph: _analyze(writeSnapshot, requireStoreExists: requireStoreExists),
-      error: null,
+      errors: const <Diagnostic>[],
     );
   }
 
@@ -667,13 +682,13 @@ class GuardedCommit {
             location: location,
             requireStoreExists: requireStoreExists,
           );
-          if (recovered.error != null) {
+          if (recovered.errors.isNotEmpty) {
             return (
               needsRepair: false,
               result: errorResult(
                 code: 1,
                 json: json,
-                diagnostics: [recovered.error!],
+                diagnostics: recovered.errors,
               ),
               stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
@@ -791,11 +806,11 @@ class GuardedCommit {
             location: location,
             requireStoreExists: requireStoreExists,
           );
-          if (recovered.error != null) {
+          if (recovered.errors.isNotEmpty) {
             return errorResult(
               code: 1,
               json: json,
-              diagnostics: [recovered.error!],
+              diagnostics: recovered.errors,
             );
           }
           return null;
