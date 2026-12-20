@@ -651,7 +651,14 @@ class GuardedCommit {
     warnings: _warningsFromBlockedRoots(plan.blockedRoots),
   );
 
-  Future<({GraphSnapshot graph, List<Stored> records, Diagnostic? configError})>
+  Future<
+    ({
+      GraphSnapshot graph,
+      List<Stored> records,
+      Diagnostic? configError,
+      Diagnostic? writeError,
+    })
+  >
   _recoverEligibleInLock(
     Snapshot writeSnapshot,
     GraphSnapshot graph,
@@ -661,7 +668,12 @@ class GuardedCommit {
     required bool requireStoreExists,
   }) async {
     if (plan.eligible.isEmpty) {
-      return (graph: graph, records: records, configError: null);
+      return (
+        graph: graph,
+        records: records,
+        configError: null,
+        writeError: null,
+      );
     }
     final configErr = await verifyConfigurationUnchanged(
       location: location,
@@ -669,11 +681,32 @@ class GuardedCommit {
       rereadSources: rereadSources,
     );
     if (configErr != null) {
-      return (graph: graph, records: records, configError: configErr);
+      return (
+        graph: graph,
+        records: records,
+        configError: configErr,
+        writeError: null,
+      );
     }
     for (final group in plan.eligible) {
       for (final child in group.children) {
-        await writeSnapshot.create(child);
+        final childId = child.fields['id']?.toString() ?? group.rootId;
+        try {
+          await writeSnapshot.create(child);
+        } on StorageException catch (error) {
+          return (
+            graph: graph,
+            records: records,
+            configError: null,
+            writeError: Diagnostic(
+              location: childId,
+              rule: 'store.write_uncertain',
+              reason:
+                  'Repair write for "$childId" failed or acknowledgement was lost: ${error.message}',
+              repair: 'Re-read the store to inspect persisted state before acting again.',
+            ),
+          );
+        }
       }
     }
     final freshRecords = writeSnapshot.list().toList();
@@ -681,7 +714,12 @@ class GuardedCommit {
       writeSnapshot,
       requireStoreExists: requireStoreExists,
     );
-    return (graph: freshGraph, records: freshRecords, configError: null);
+    return (
+      graph: freshGraph,
+      records: freshRecords,
+      configError: null,
+      writeError: null,
+    );
   }
 
   Future<Result> _publishInLock({
@@ -734,15 +772,49 @@ class GuardedCommit {
     if (prepErr != null) {
       return errorResult(code: 1, json: json, diagnostics: [prepErr]);
     }
-    final stored = publish.replaceId == null
-        ? await writeSnapshot.create(publish.candidate)
-        : await writeSnapshot.replace(
-            publish.replaceId!,
-            publish.expectedRevision!,
-            publish.candidate,
-          );
+    final Stored stored;
+    try {
+      stored = publish.replaceId == null
+          ? await writeSnapshot.create(publish.candidate)
+          : await writeSnapshot.replace(
+              publish.replaceId!,
+              publish.expectedRevision!,
+              publish.candidate,
+            );
+    } on StorageException catch (error) {
+      return errorResult(
+        code: 3,
+        json: json,
+        diagnostics: [
+          Diagnostic(
+            location: publish.id,
+            rule: 'store.write_uncertain',
+            reason:
+                'Publication write for "${publish.id}" failed or acknowledgement was lost: ${error.message}',
+            repair: 'Re-read the store to inspect persisted state before acting again.',
+          ),
+        ],
+      );
+    }
     for (final child in publish.generatedChildren) {
-      await writeSnapshot.create(child);
+      final childId = child.fields['id']?.toString() ?? publish.id;
+      try {
+        await writeSnapshot.create(child);
+      } on StorageException catch (error) {
+        return errorResult(
+          code: 3,
+          json: json,
+          diagnostics: [
+            Diagnostic(
+              location: childId,
+              rule: 'store.write_uncertain',
+              reason:
+                  'Release child write for "$childId" failed or acknowledgement was lost: ${error.message}',
+              repair: 'Re-read the store to inspect persisted state before acting again.',
+            ),
+          ],
+        );
+      }
     }
     final afterGraph = publish.needAfterGraph
         ? _analyze(writeSnapshot, requireStoreExists: true)
@@ -955,6 +1027,20 @@ class GuardedCommit {
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           }
+          if (recovered.writeError != null) {
+            return (
+              needsRepair: false,
+              result: errorResult(
+                code: 3,
+                json: json,
+                diagnostics: [recovered.writeError!],
+              ),
+              stage: null as GuardedStage?,
+              publish: null as GuardedPublish?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
+            );
+          }
           graph = recovered.graph;
           records = recovered.records;
           releaseIndex = indexReleaseReceipts(graph);
@@ -1115,6 +1201,13 @@ class GuardedCommit {
               code: 1,
               json: json,
               diagnostics: [recovered.configError!],
+            );
+          }
+          if (recovered.writeError != null) {
+            return errorResult(
+              code: 3,
+              json: json,
+              diagnostics: [recovered.writeError!],
             );
           }
           return null;
