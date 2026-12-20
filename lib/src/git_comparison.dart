@@ -145,6 +145,10 @@ class LocalGitComparisonSource implements ComparisonSource {
   Future<List<String>> parents(String commit) async {
     await _ensureTopLevelRoot();
     _requireObjectId(commit, 'commit');
+    final isShallow = await _runGitText([
+      'rev-parse',
+      '--is-shallow-repository',
+    ]);
     final line = await _runGitText([
       'rev-list',
       '--parents',
@@ -162,6 +166,30 @@ class LocalGitComparisonSource implements ComparisonSource {
     final result = parts.sublist(1);
     for (final p in result) {
       _requireObjectId(p, 'parent commit');
+    }
+    if (isShallow == 'true') {
+      if (result.isEmpty) {
+        throw FormatException(
+          'Cannot prove "$commit" is a root commit in a shallow repository.',
+        );
+      }
+      final rawCommit = await _runGitText(['cat-file', 'commit', commit]);
+      final headerParents = <String>[];
+      for (final headerLine in rawCommit.split('\n')) {
+        if (headerLine.isEmpty) break;
+        if (headerLine.startsWith('parent ')) {
+          headerParents.add(headerLine.substring('parent '.length).trim());
+        }
+      }
+      var same = headerParents.length == result.length;
+      for (var i = 0; same && i < result.length; i++) {
+        if (headerParents[i] != result[i]) same = false;
+      }
+      if (!same) {
+        throw FormatException(
+          'Parent history for "$commit" is incomplete in a shallow repository.',
+        );
+      }
     }
     return List<String>.unmodifiable(result);
   }

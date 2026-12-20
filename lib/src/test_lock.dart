@@ -28,7 +28,7 @@ final RegExp _drivePrefixPattern = RegExp(r'^[A-Za-z]:');
 
 const Set<String> _regularFileModes = {'100644', '100755'};
 const Set<String> _lockInputKeys = {'commit', 'files', 'red', 'reason'};
-const Set<String> _lockFileInputKeys = {'path', 'pendingLine'};
+const Set<String> _lockFileInputKeys = {'path', 'pendingLine', 'task'};
 const Set<String> _manifestReportKeys = {
   'policy',
   'commit',
@@ -54,6 +54,8 @@ const Set<String> _manifestFileKeys = {
   'pendingLine',
   'strippedBytes',
   'strippedSha256',
+  'task',
+  'introduced',
 };
 
 /// Replay state tracked per item for test-lock manifests and replacement grants.
@@ -63,6 +65,16 @@ class TestLockReplayState {
   String? manifestDigest;
   final List<({int position, Fields grant, String reason})> grants = [];
   final Map<String, ({int position, Fields grant})> latestGrantByPath = {};
+
+  /// Returns the effective task ownership and introduction provenance for a
+  /// manifest file entry.
+  ({String? task, bool? introduced}) effectiveAssociationFor(
+    Fields manifestEntry,
+  ) {
+    final task = manifestEntry['task'] as String?;
+    final introduced = manifestEntry['introduced'] as bool?;
+    return (task: task, introduced: introduced);
+  }
 
   /// Returns the effective expectation for a manifest file entry, reflecting
   /// the latest owner-approved replacement grant if one exists.
@@ -119,6 +131,46 @@ TestLockReplayState? testLockStateOf(GraphSnapshot graph, String id) {
 /// Returns true when [id] has a sealed test-lock manifest in its history.
 bool isTestLocked(GraphSnapshot graph, String id) =>
     testLockStateOf(graph, id)?.manifest != null;
+
+/// Returns direct leaf child IDs (task children) of [id] in [graph].
+List<String> directTaskChildrenOf(GraphSnapshot graph, String id) {
+  final children = graph.childrenByParent[id] ?? const <String>[];
+  return [
+    for (final childId in children)
+      if (graph.byId.containsKey(childId) &&
+          graph.kindOf(childId).allowedChildren.isEmpty)
+        childId,
+  ];
+}
+
+/// Validates sealed test-lock task associations against actual direct child
+/// tasks in [graph] on reload.
+void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
+  final sortedIds = graph.byId.keys.toList()..sort();
+  for (final id in sortedIds) {
+    final lockState = testLockStateOf(graph, id);
+    final manifest = lockState?.manifest;
+    if (lockState == null || manifest == null) continue;
+    final directTasks = directTaskChildrenOf(graph, id).toSet();
+    final files = (manifest['files'] as List).cast<Fields>();
+    for (final entry in files) {
+      final assoc = lockState.effectiveAssociationFor(entry);
+      final task = assoc.task;
+      if (task != null && !directTasks.contains(task)) {
+        diagnostics.add(
+          Diagnostic(
+            location: id,
+            field: 'history',
+            rule: 'test_lock.invalid_task',
+            reason:
+                'Locked file "${entry['path']}" references "$task", which is not a direct child task of "$id".',
+            repair: 'Restore the bound child task or fix the lock record.',
+          ),
+        );
+      }
+    }
+  }
+}
 
 /// Finds the transition on [kindSpec] that seals a test-lock manifest, if any.
 TransitionSpec? findTestLockTransition(KindSpec kindSpec) {
@@ -510,8 +562,11 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
     );
   }
 
-  final parsedEntries = <({String path, int? pendingLine})>[];
+  final directTasks = directTaskChildrenOf(ctx.graph, ctx.id);
+  final directTaskSet = directTasks.toSet();
+  final parsedEntries = <({String path, int? pendingLine, String? task})>[];
   final seenPaths = <String>{};
+  var explicitTaskCount = 0;
   for (var i = 0; i < rawFiles.length; i++) {
     final entry = rawFiles[i];
     if (entry is! Map<String, Object?>) {
@@ -561,7 +616,31 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
       }
       pendingLine = rawLine;
     }
-    parsedEntries.add((path: path, pendingLine: pendingLine));
+    String? taskId;
+    if (entry.containsKey('task')) {
+      final rawTask = entry['task'];
+      if (rawTask is! String || !directTaskSet.contains(rawTask)) {
+        return fail(
+          'test_lock.invalid_task',
+          'Manifest entry "$path" task "$rawTask" must be a full direct child task ID of "${ctx.id}".',
+          field: 'task',
+        );
+      }
+      taskId = rawTask;
+      explicitTaskCount++;
+    } else if (directTasks.length == 1) {
+      taskId = directTasks.single;
+    }
+    parsedEntries.add((path: path, pendingLine: pendingLine, task: taskId));
+  }
+  if (explicitTaskCount > 0 &&
+      explicitTaskCount < parsedEntries.length &&
+      directTasks.length != 1) {
+    return fail(
+      'test_lock.incomplete_mapping',
+      'When binding tasks explicitly, every locked file must specify a direct child task ID.',
+      field: 'files',
+    );
   }
 
   final comparison = ctx.comparison;
@@ -608,7 +687,7 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
 
   // Verify every declared path exists in the commit tree and has a regular mode.
   final resolvedTreeEntries =
-      <({String path, int? pendingLine, TreeEntry entry})>[];
+      <({String path, int? pendingLine, String? task, TreeEntry entry})>[];
   for (final item in parsedEntries) {
     final treeEntry = tree[item.path];
     if (treeEntry == null) {
@@ -628,8 +707,25 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
     resolvedTreeEntries.add((
       path: item.path,
       pendingLine: item.pendingLine,
+      task: item.task,
       entry: treeEntry,
     ));
+  }
+
+  // Derive introduction provenance against all parent trees of the lock commit
+  // once. An empty manifest needs no parent read.
+  Set<String> parentLowerPaths = const <String>{};
+  Set<String> parentLowerDirs = const <String>{};
+  if (resolvedTreeEntries.isNotEmpty) {
+    final baseline = await _readParentBaseline(
+      comparison: comparison,
+      commit: commit,
+    );
+    if (baseline.rule != null) {
+      return fail(baseline.rule!, baseline.reason!, field: 'commit');
+    }
+    parentLowerPaths = baseline.lowerPaths;
+    parentLowerDirs = baseline.lowerDirs;
   }
 
   // Check per-file and aggregate byte limits before reading any blob bytes.
@@ -671,6 +767,7 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
   // and aggregate byte limits.
   final blobCache = <String, ({List<int> bytes, String sha256})>{};
   final manifestFiles = <Fields>[];
+  final alwaysRunPaths = <String>[];
   var totalBytes = 0;
 
   for (final item in resolvedTreeEntries) {
@@ -728,12 +825,23 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
       );
     }
 
+    final introduced = !_isPreExistingPath(
+      item.path,
+      parentLowerPaths,
+      parentLowerDirs,
+    );
+    if (!introduced) {
+      alwaysRunPaths.add(item.path);
+    }
+
     manifestFiles.add({
       'path': item.path,
       'mode': item.entry.mode,
       'blob': objectId,
       'bytes': cached.bytes.length,
       'sha256': cached.sha256,
+      if (item.task != null) 'task': item.task,
+      'introduced': introduced,
       if (item.pendingLine != null) 'pendingLine': item.pendingLine,
       if (markerCheck.strippedBytes != null)
         'strippedBytes': markerCheck.strippedBytes,
@@ -795,9 +903,92 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
   return (
     eventFields: <String, Object?>{reportField: sealedManifest},
     sectionEdits: const <String, String>{},
-    extraResultData: <String, Object?>{'manifestDigest': manifestDigest},
+    extraResultData: <String, Object?>{
+      'manifestDigest': manifestDigest,
+      'alwaysRun': alwaysRunPaths,
+      if (alwaysRunPaths.isNotEmpty)
+        'notice':
+            'Pre-existing locked files always run in CI: ${alwaysRunPaths.join(', ')}. Add new red suites in a new file in the lock commit itself; never move old tests into a new suite.',
+    },
     diagnostics: const <Diagnostic>[],
   );
+}
+
+Future<
+  ({
+    Set<String> lowerPaths,
+    Set<String> lowerDirs,
+    String? rule,
+    String? reason,
+  })
+>
+_readParentBaseline({
+  required ComparisonSource comparison,
+  required String commit,
+}) async {
+  final List<String> parents;
+  try {
+    parents = await comparison.parents(commit);
+  } catch (e) {
+    return (
+      lowerPaths: const <String>{},
+      lowerDirs: const <String>{},
+      rule: 'test_lock.parents_unreadable',
+      reason: 'Unable to read parents of commit "$commit": $e',
+    );
+  }
+  final lowerPaths = <String>{};
+  final lowerDirs = <String>{};
+  final seenParents = <String>{};
+  for (final parentCommit in parents) {
+    if (!seenParents.add(parentCommit)) continue;
+    final Map<String, TreeEntry> parentTree;
+    try {
+      parentTree = await comparison.tree(parentCommit);
+    } catch (e) {
+      return (
+        lowerPaths: const <String>{},
+        lowerDirs: const <String>{},
+        rule: 'test_lock.parent_tree_unreadable',
+        reason:
+            'Unable to read Git tree for parent commit "$parentCommit" of "$commit": $e',
+      );
+    }
+    for (final existingPath in parentTree.keys) {
+      final lower = existingPath.toLowerCase();
+      lowerPaths.add(lower);
+      var slash = lower.indexOf('/');
+      while (slash != -1) {
+        lowerDirs.add(lower.substring(0, slash));
+        slash = lower.indexOf('/', slash + 1);
+      }
+    }
+  }
+  return (
+    lowerPaths: lowerPaths,
+    lowerDirs: lowerDirs,
+    rule: null,
+    reason: null,
+  );
+}
+
+bool _isPreExistingPath(
+  String path,
+  Set<String> parentLowerPaths,
+  Set<String> parentLowerDirs,
+) {
+  final lower = path.toLowerCase();
+  if (parentLowerPaths.contains(lower) || parentLowerDirs.contains(lower)) {
+    return true;
+  }
+  var slash = lower.indexOf('/');
+  while (slash != -1) {
+    if (parentLowerPaths.contains(lower.substring(0, slash))) {
+      return true;
+    }
+    slash = lower.indexOf('/', slash + 1);
+  }
+  return false;
 }
 
 String? _structuredReportFieldName(
@@ -918,6 +1109,8 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
 
   String? previousPath;
   var totalBytes = 0;
+  var introducedCount = 0;
+  var taskCount = 0;
   for (var i = 0; i < rawFiles.length; i++) {
     final entry = rawFiles[i];
     if (entry is! Map<String, Object?>) {
@@ -960,6 +1153,20 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
       return bad('Manifest file "$path" has invalid sha256 digest.');
     }
 
+    if (entry.containsKey('introduced')) {
+      if (entry['introduced'] is! bool) {
+        return bad('Manifest file "$path" has invalid introduced flag.');
+      }
+      introducedCount++;
+    }
+    if (entry.containsKey('task')) {
+      final taskVal = entry['task'];
+      if (taskVal is! String || taskVal.trim().isEmpty) {
+        return bad('Manifest file "$path" has invalid task ID.');
+      }
+      taskCount++;
+    }
+
     final hasPending = entry.containsKey('pendingLine');
     final hasStrippedBytes = entry.containsKey('strippedBytes');
     final hasStrippedSha = entry.containsKey('strippedSha256');
@@ -984,6 +1191,19 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
       return bad(
         'Manifest file "$path" has stripped marker fields without pendingLine.',
       );
+    }
+  }
+  if (rawFiles.isNotEmpty) {
+    if (introducedCount != 0 && introducedCount != rawFiles.length) {
+      return bad(
+        'Manifest mixes entries with and without "introduced" provenance.',
+      );
+    }
+    if (taskCount != 0 && taskCount != rawFiles.length) {
+      return bad('Manifest mixes entries with and without "task" ownership.');
+    }
+    if (taskCount > 0 && introducedCount == 0) {
+      return bad('Manifest binds "task" without "introduced" provenance.');
     }
   }
 

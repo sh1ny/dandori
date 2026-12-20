@@ -2,6 +2,7 @@ import 'checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
 import 'release.dart';
+import 'test_lock.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -643,8 +644,10 @@ GraphSnapshot analyzeGraph(
     diagnostics: const [],
   );
 
-  // Pass 6: run registered state-invariant checks for every transition whose
+  // Pass 6: validate sealed test-lock task associations against direct child
+  // tasks, and run registered state-invariant checks for every transition whose
   // target status matches the item's current status.
+  validateTestLockGraph(provisional, diagnostics);
   for (final id in sortedIds) {
     final stored = byId[id]!;
     final kindName = stored.item.fields['kind'];

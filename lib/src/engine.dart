@@ -4715,6 +4715,14 @@ class DandoriEngine {
         buffer.writeln();
       }
     }
+    final alwaysRun = extraData['alwaysRun'];
+    if (alwaysRun is List && alwaysRun.isNotEmpty) {
+      buffer.writeln('Always-run (pre-existing): ${alwaysRun.join(', ')}');
+    }
+    final notice = extraData['notice'];
+    if (notice is String && notice.isNotEmpty) {
+      buffer.writeln(notice);
+    }
     if (note != null) {
       buffer.writeln(note);
     }
