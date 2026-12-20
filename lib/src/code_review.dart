@@ -53,6 +53,24 @@ const Set<String> _roleReportKeys = {
   'findings',
   'decisions',
 };
+const Set<String> _storedVerdictEnvelopeKeys = {
+  ..._verdictEnvelopeKeys,
+  'testLock',
+};
+const Set<String> _storedRoleReportKeys = {
+  'reviewer',
+  'person',
+  'agent',
+  'reason',
+  'skill',
+  'findings',
+  'decisions',
+};
+const Set<String> _storedFindingKeys = {
+  ...reviewFindingKeys,
+  'id',
+  'inChangedScope',
+};
 const Set<String> _codeUnitKeys = {'path', 'kind'};
 
 /// Replay state tracked per item across code-review events.
@@ -1447,12 +1465,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   }
   final citationLookup = citations.lookup!;
 
-  final seenRoles = <String>{};
-  final reportsByRole = <String, Fields>{};
-  final adviceLines = <String>[];
-  var remainingOpenBlockers = 0;
-  var leadParticipated = false;
-
+  final normalizedReports = <Fields>[];
   for (final rawReport in rawReports) {
     if (rawReport is! Map<String, Object?>) {
       return fail(
@@ -1489,13 +1502,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         'Submit reports only for: ${expectedReviewerById.keys.join(', ')}.',
       );
     }
-    if (!seenRoles.add(role)) {
-      return fail(
-        'code_review.duplicate_reviewer',
-        'Duplicate report for reviewer "$role".',
-        'Submit exactly one report per selected reviewer.',
-      );
-    }
 
     if (rawReport['id'] != ctx.id ||
         rawReport['revision'] != stored.revision ||
@@ -1509,35 +1515,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       );
     }
 
-    final person = rawReport['person'];
-    final agent = rawReport['agent'];
-    if (person is! String || person.trim().isEmpty) {
-      return fail(
-        'code_review.invalid_actor',
-        'Report for "$role" requires a nonblank "person".',
-        'Set "person" on the report for "$role".',
-      );
-    }
-    if (agent != null && (agent is! String || agent.trim().isEmpty)) {
-      return fail(
-        'code_review.invalid_actor',
-        'Report for "$role" has invalid "agent".',
-        'Provide a nonblank string or omit "agent".',
-      );
-    }
-    final reportActor = ActorPair(person, agent as String?);
-    if (state.excluded.contains(reportActor)) {
-      return fail(
-        'code_review.excluded_actor',
-        'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "${ctx.id}".',
-        'Use an independent reviewer who did not implement or submit the story.',
-      );
-    }
-    if (reportActor == ctx.actor) {
-      leadParticipated = true;
-    }
-
-    // Validate findings.
+    // Validate and normalize wire findings against the committed diff scope.
     final rawFindings = rawReport['findings'];
     if (rawFindings is! List) {
       return fail(
@@ -1570,13 +1548,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         );
       }
       final core = coreCheck.finding!;
-      final severity = core.severity;
-      final cls = core.findingClass;
-      final likelihood = core.likelihood;
-      final trigger = core.trigger;
-      final effect = core.effect;
-      final side = core.side;
-      final line = core.line;
       final unit = core.unit;
 
       if (unit is! Map<String, Object?>) {
@@ -1607,7 +1578,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           'Provide valid unit path and kind.',
         );
       }
-      final check = citationLookup(unitPath, unitKind, side, line);
+      final check = citationLookup(unitPath, unitKind, core.side, core.line);
       if (check.inChangedScope == null) {
         return fail(
           'code_review.invalid_citation',
@@ -1615,165 +1586,56 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           check.repair!,
         );
       }
-      final inChangedScope = check.inChangedScope!;
 
-      final findingId = '$expectedRound.$role.${i + 1}';
-      final normalized = <String, Object?>{
-        'id': findingId,
-        'severity': severity,
-        'class': cls,
-        'likelihood': likelihood,
-        'trigger': trigger,
-        'effect': effect,
-        'inChangedScope': inChangedScope,
+      normalizedFindings.add(<String, Object?>{
+        'id': '$expectedRound.$role.${i + 1}',
+        'severity': core.severity,
+        'class': core.findingClass,
+        'likelihood': core.likelihood,
+        'trigger': core.trigger,
+        'effect': core.effect,
+        'inChangedScope': check.inChangedScope!,
         'at': {
-          'side': side,
-          'line': line,
+          'side': core.side,
+          'line': core.line,
           'unit': {'path': unitPath, 'kind': unitKind},
         },
-      };
-      normalizedFindings.add(normalized);
-
-      if (isBlockingReviewFinding(
-        severity: severity,
-        findingClass: cls,
-        inChangedScope: inChangedScope,
-      )) {
-        remainingOpenBlockers++;
-      } else {
-        adviceLines.add(
-          '- [$findingId] (${escapeControlChars(severity)}/${escapeControlChars(cls)}) '
-          '${escapeControlChars(unitPath)}:$side:$line: '
-          '${escapeControlChars(effect)}',
-        );
-      }
-    }
-
-    // Validate decisions against this role's open blockers from prior rounds.
-    final rawDecisions = rawReport['decisions'];
-    if (rawDecisions is! List) {
-      return fail(
-        'code_review.invalid_decisions',
-        'Report for "$role" "decisions" must be a list.',
-        'Pass a list of decisions for open blockers.',
-      );
-    }
-    final roleOpenBlockers = state.openBlockersByRole[role] ?? const <Fields>[];
-    final openIdsForRole = <String>{
-      for (final b in roleOpenBlockers) b['id'] as String,
-    };
-    final decidedIds = <String>{};
-    final normalizedDecisions = <Fields>[];
-    for (final d in rawDecisions) {
-      if (d is! Map<String, Object?>) {
-        return fail(
-          'code_review.invalid_decision',
-          'Each decision for "$role" must be an object.',
-          'Pass {id, result, reason} for each decision.',
-        );
-      }
-      for (final k in d.keys) {
-        if (!reviewDecisionKeys.contains(k)) {
-          return fail(
-            'code_review.invalid_decision',
-            'Decision for "$role" has unsupported key "$k".',
-            'Allowed decision keys are: id, result, reason.',
-          );
-        }
-      }
-      final did = d['id'];
-      final result = d['result'];
-      final reason = d['reason'];
-      if (did is! String || !openIdsForRole.contains(did)) {
-        return fail(
-          'code_review.unknown_decision',
-          'Decision "$did" on "$role" does not reference an open blocker owned by "$role".',
-          'Decide only open blockers belonging to "$role".',
-        );
-      }
-      if (!decidedIds.add(did)) {
-        return fail(
-          'code_review.duplicate_decision',
-          'Duplicate decision for "$did" on "$role".',
-          'Provide exactly one decision per open blocker.',
-        );
-      }
-      if (result is! String || !validReviewDecisionResults.contains(result)) {
-        return fail(
-          'code_review.invalid_decision',
-          'Decision "$did" has invalid result "$result".',
-          'Use one of: open, resolved, advice.',
-        );
-      }
-      if (reason is! String || reason.trim().isEmpty) {
-        return fail(
-          'code_review.invalid_decision',
-          'Decision "$did" requires a nonblank "reason".',
-          'Provide a nonblank reason for the decision.',
-        );
-      }
-      normalizedDecisions.add({'id': did, 'result': result, 'reason': reason});
-      if (result == 'open') {
-        remainingOpenBlockers++;
-      } else if (result == 'advice') {
-        adviceLines.add('- [$did] (advice): ${escapeControlChars(reason)}');
-      }
-    }
-    if (decidedIds.length != openIdsForRole.length) {
-      final missing = openIdsForRole.difference(decidedIds).toList()..sort();
-      return fail(
-        'code_review.missing_decisions',
-        'Report for "$role" is missing decisions for open blockers: ${missing.join(', ')}.',
-        'Decide every open blocker belonging to "$role".',
-      );
+      });
     }
 
     final reviewerEntry = expectedReviewerById[role]!;
-    reportsByRole[role] = <String, Object?>{
+    normalizedReports.add(<String, Object?>{
       'reviewer': role,
-      'person': person,
-      if (agent != null) 'agent': agent,
+      'person': rawReport['person'],
+      if (rawReport.containsKey('agent')) 'agent': rawReport['agent'],
       'reason': reviewerEntry['reason'],
       'skill': reviewerEntry['skill'],
       'findings': normalizedFindings,
-      'decisions': normalizedDecisions,
-    };
+      'decisions': rawReport['decisions'],
+    });
   }
 
-  if (seenRoles.length != expectedReviewerById.length) {
-    final missing = expectedReviewerById.keys
-        .where((r) => !seenRoles.contains(r))
-        .toList();
-    return fail(
-      'code_review.missing_reviewers',
-      'Verdict envelope is missing reports for: ${missing.join(', ')}.',
-      'Include one report for every selected reviewer.',
-    );
-  }
-  if (!leadParticipated) {
-    return fail(
-      'code_review.lead_not_participant',
-      'The lead submitting the verdict must match at least one participating reviewer report.',
-      'Run the verdict as one of the participating reviewers.',
-    );
-  }
-
-  final isPass = ctx.transition.verdictRole == VerdictRole.pass;
-  if (isPass && remainingOpenBlockers > 0) {
-    return fail(
-      'code_review.open_blockers',
-      'Cannot pass code review while $remainingOpenBlockers blocking finding(s) remain open.',
-      'Request changes when blocking findings remain open.',
-    );
-  }
-  if (!isPass && remainingOpenBlockers == 0) {
-    return fail(
-      'code_review.no_blockers',
-      'Cannot request code changes with no open blocking findings.',
-      'Pass code review when no blocking findings remain open.',
+  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final applied = applyCodeReviewVerdict(
+    prior: state,
+    reports: normalizedReports,
+    lead: ctx.actor,
+    verdict: verdictRole,
+    position: (stored.item.fields['history'] as List).length + 1,
+    entersRelease: false,
+    id: ctx.id,
+    field: 'report',
+  );
+  if (applied.error != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: [applied.error!],
     );
   }
 
+  final isPass = verdictRole == VerdictRole.pass;
   Fields? passTestLockProof;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   if (isPass && kindSpec.testLock != null) {
@@ -1806,25 +1668,22 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     passTestLockProof = verified.proof;
   }
 
-  final orderedReports = <Fields>[
-    for (final r in expectedReviewers) reportsByRole[r['id'] as String]!,
-  ];
   final storedReport = <String, Object?>{
     'id': ctx.id,
     'revision': stored.revision,
     'submit': expectedSubmit,
     'round': expectedRound,
     'candidate': expectedCandidate,
-    'reports': orderedReports,
+    'reports': applied.reports,
     if (passTestLockProof != null) 'testLock': passTestLockProof,
   };
 
   final sectionEdits = <String, String>{};
   final adviceSecName = ctx.transition.adviceSection;
-  if (adviceLines.isNotEmpty && adviceSecName != null) {
+  if (applied.advice.isNotEmpty && adviceSecName != null) {
     final existingNotes = (stored.item.sections[adviceSecName] ?? '')
         .trimRight();
-    final block = adviceLines.join('\n');
+    final block = applied.advice.join('\n');
     sectionEdits[adviceSecName] = existingNotes.isEmpty
         ? block
         : '$existingNotes\n\n$block';
@@ -2208,107 +2067,309 @@ applyCodeReviewVerdict({
 
 /// Replay invariant for `pass-code` and `request-code` events.
 Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
+  final reportField = '${ctx.fieldLabel}.report';
+  Diagnostic fail(
+    String rule,
+    String reason,
+    String repair, [
+    String? suffix,
+  ]) => Diagnostic(
+    location: ctx.id,
+    field: suffix == null ? reportField : '$reportField.$suffix',
+    rule: rule,
+    reason: reason,
+    repair: repair,
+  );
+
   final report = ctx.event['report'];
   if (report is! Map<String, Object?>) {
-    return Diagnostic(
-      location: ctx.id,
-      field: '${ctx.fieldLabel}.report',
-      rule: 'code_review.missing_report',
-      reason: '"${ctx.action}" event is missing its structured "report".',
-      repair: 'Restore the protected verdict event.',
+    return fail(
+      'code_review.missing_report',
+      '"${ctx.action}" event is missing its structured "report".',
+      'Restore the protected verdict event.',
+    );
+  }
+  for (final k in report.keys) {
+    if (!_storedVerdictEnvelopeKeys.contains(k)) {
+      return fail(
+        'code_review.unknown_key',
+        'Stored verdict report contains unsupported key "$k".',
+        'Restore a valid stored verdict report.',
+        k,
+      );
+    }
+  }
+  for (final k in _verdictEnvelopeKeys) {
+    if (!report.containsKey(k)) {
+      return fail(
+        'code_review.missing_key',
+        'Stored verdict report is missing required key "$k".',
+        'Restore a valid stored verdict report.',
+        k,
+      );
+    }
+  }
+
+  final st = _stateFor(ctx.state);
+  final submission = st.latestSubmission;
+  if (submission == null || st.latestSubmitPosition == null) {
+    return fail(
+      'code_review.no_submission',
+      'Item "${ctx.id}" has no active code review submission.',
+      'Restore the preceding submit-code event.',
     );
   }
 
-  final round = report['round'];
-  final candidate = report['candidate'];
-  final reports = report['reports'];
-  if (round is! int ||
-      candidate is! String ||
-      reports is! List ||
-      reports.isEmpty) {
-    return Diagnostic(
-      location: ctx.id,
-      field: '${ctx.fieldLabel}.report',
-      rule: 'code_review.invalid_report',
-      reason:
-          '"${ctx.action}" report is missing required round, candidate, or reports.',
-      repair: 'Restore the protected verdict report.',
+  final expectedSubmit = st.latestSubmitPosition!;
+  final expectedRound = st.currentRound;
+  final expectedCandidate = submission['candidate'];
+  final revision = report['revision'];
+  if (revision is! String || revision.trim().isEmpty) {
+    return fail(
+      'code_review.invalid_report',
+      'Stored verdict report has an invalid revision.',
+      'Restore a nonblank revision on the verdict report.',
+      'revision',
+    );
+  }
+  if (report['id'] != ctx.id ||
+      report['submit'] != expectedSubmit ||
+      report['round'] != expectedRound ||
+      report['candidate'] != expectedCandidate) {
+    return fail(
+      'code_review.envelope_mismatch',
+      'Stored verdict report identity does not match the active submission.',
+      'Restore matching id, submit, round, and candidate on the verdict report.',
     );
   }
 
-  if (ctx.transition.verdictRole == VerdictRole.pass) {
+  final rawReports = report['reports'];
+  if (rawReports is! List || rawReports.isEmpty) {
+    return fail(
+      'code_review.invalid_reports',
+      'Stored verdict report "reports" must be a non-empty list.',
+      'Restore one report per selected reviewer.',
+      'reports',
+    );
+  }
+
+  final expectedReviewerById = <String, Fields>{
+    for (final r in st.pinnedReviewers)
+      if (r['id'] is String) r['id'] as String: r,
+  };
+
+  final normalizedReports = <Fields>[];
+  for (var ri = 0; ri < rawReports.length; ri++) {
+    final rawRoleReport = rawReports[ri];
+    if (rawRoleReport is! Map<String, Object?>) {
+      return fail(
+        'code_review.invalid_report',
+        'Stored role report #${ri + 1} must be an object.',
+        'Restore valid role report objects.',
+        'reports[$ri]',
+      );
+    }
+    for (final k in rawRoleReport.keys) {
+      if (!_storedRoleReportKeys.contains(k)) {
+        return fail(
+          'code_review.unknown_key',
+          'Stored role report #${ri + 1} contains unsupported key "$k".',
+          'Restore valid stored role report keys.',
+          'reports[$ri].$k',
+        );
+      }
+    }
+    for (final k in _storedRoleReportKeys) {
+      if (k == 'agent') continue;
+      if (!rawRoleReport.containsKey(k)) {
+        return fail(
+          'code_review.missing_key',
+          'Stored role report #${ri + 1} is missing required key "$k".',
+          'Restore all required keys on the stored role report.',
+          'reports[$ri].$k',
+        );
+      }
+    }
+
+    final role = rawRoleReport['reviewer'];
+    if (role is! String || !expectedReviewerById.containsKey(role)) {
+      return fail(
+        'code_review.unknown_reviewer',
+        'Stored role report references unselected reviewer "$role".',
+        'Restore reports only for selected reviewers.',
+        'reports[$ri].reviewer',
+      );
+    }
+    final reviewerEntry = expectedReviewerById[role]!;
+    if (rawRoleReport['reason'] != reviewerEntry['reason']) {
+      return fail(
+        'code_review.report_mismatch',
+        'Stored role report for "$role" reason does not match selected reviewer reason.',
+        'Restore the pinned selection reason for "$role".',
+        'reports[$ri].reason',
+      );
+    }
+    final rawSkill = rawRoleReport['skill'];
+    if (rawSkill is! Map<String, Object?> ||
+        _canonicalJsonDigest(rawSkill) !=
+            _canonicalJsonDigest(reviewerEntry['skill'])) {
+      return fail(
+        'code_review.report_mismatch',
+        'Stored role report for "$role" skill does not match selected reviewer skill.',
+        'Restore the pinned skill metadata for "$role".',
+        'reports[$ri].skill',
+      );
+    }
+
+    final rawFindings = rawRoleReport['findings'];
+    if (rawFindings is! List) {
+      return fail(
+        'code_review.invalid_findings',
+        'Stored role report for "$role" "findings" must be a list.',
+        'Restore a list of findings for "$role".',
+        'reports[$ri].findings',
+      );
+    }
+    final validatedFindings = <Fields>[];
+    for (var fi = 0; fi < rawFindings.length; fi++) {
+      final f = rawFindings[fi];
+      if (f is! Map<String, Object?>) {
+        return fail(
+          'code_review.finding_shape',
+          'Stored finding ${fi + 1} for "$role" must be an object.',
+          'Restore valid finding objects.',
+          'reports[$ri].findings[$fi]',
+        );
+      }
+      for (final k in f.keys) {
+        if (!_storedFindingKeys.contains(k)) {
+          return fail(
+            'code_review.finding_shape',
+            'Stored finding ${fi + 1} for "$role" has unsupported key "$k".',
+            'Restore valid stored finding keys.',
+            'reports[$ri].findings[$fi].$k',
+          );
+        }
+      }
+      final expectedId = '$expectedRound.$role.${fi + 1}';
+      if (f['id'] != expectedId) {
+        return fail(
+          'code_review.invalid_finding_id',
+          'Stored finding ${fi + 1} for "$role" has id "${f['id']}", expected "$expectedId".',
+          'Restore canonical finding ID "$expectedId".',
+          'reports[$ri].findings[$fi].id',
+        );
+      }
+      if (f['inChangedScope'] is! bool) {
+        return fail(
+          'code_review.invalid_scope',
+          'Stored finding ${fi + 1} for "$role" requires a boolean "inChangedScope".',
+          'Restore explicit boolean inChangedScope on stored findings.',
+          'reports[$ri].findings[$fi].inChangedScope',
+        );
+      }
+      final coreView = <String, Object?>{
+        for (final k in reviewFindingKeys)
+          if (f.containsKey(k)) k: f[k],
+      };
+      final coreCheck = validateReviewFindingCore(
+        coreView,
+        label: 'Stored finding ${fi + 1} for "$role"',
+        fail: (rule, reason, repair) =>
+            fail(rule, reason, repair, 'reports[$ri].findings[$fi]'),
+        rulePrefix: 'code_review',
+      );
+      if (coreCheck.diagnostic != null) {
+        return coreCheck.diagnostic!;
+      }
+      final core = coreCheck.finding!;
+      final unit = core.unit;
+      if (unit is! Map<String, Object?>) {
+        return fail(
+          'code_review.invalid_citation',
+          'Stored finding ${fi + 1} for "$role" citation unit must be an object.',
+          'Restore {path, kind} for unit.',
+          'reports[$ri].findings[$fi].at.unit',
+        );
+      }
+      for (final k in unit.keys) {
+        if (!_codeUnitKeys.contains(k)) {
+          return fail(
+            'code_review.invalid_citation',
+            'Stored finding ${fi + 1} for "$role" citation unit has unsupported key "$k".',
+            'Allowed unit keys are: path, kind.',
+            'reports[$ri].findings[$fi].at.unit.$k',
+          );
+        }
+      }
+      final unitPath = unit['path'];
+      final unitKind = unit['kind'];
+      if (unitPath is! String ||
+          unitPath.trim().isEmpty ||
+          unitKind is! String ||
+          (unitKind != 'content' && unitKind != 'metadata')) {
+        return fail(
+          'code_review.invalid_citation',
+          'Stored finding ${fi + 1} for "$role" citation unit must specify nonblank path and kind "content" or "metadata".',
+          'Restore valid unit path and kind.',
+          'reports[$ri].findings[$fi].at.unit',
+        );
+      }
+      if (unitKind == 'metadata' && (core.side != 'new' || core.line != 1)) {
+        return fail(
+          'code_review.invalid_citation',
+          'Stored finding ${fi + 1} for "$role" metadata citation must use side "new" and line 1.',
+          'Restore side "new" and line 1 for metadata citations.',
+          'reports[$ri].findings[$fi].at',
+        );
+      }
+      validatedFindings.add(f);
+    }
+
+    normalizedReports.add(<String, Object?>{
+      'reviewer': role,
+      'person': rawRoleReport['person'],
+      if (rawRoleReport.containsKey('agent')) 'agent': rawRoleReport['agent'],
+      'reason': rawRoleReport['reason'],
+      'skill': rawRoleReport['skill'],
+      'findings': validatedFindings,
+      'decisions': rawRoleReport['decisions'],
+    });
+  }
+
+  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final releaseStepId = st.pinnedPolicy?['release'];
+  final releaseStatus = releaseStepId is String
+      ? ctx.workflow.steps[releaseStepId]?.status
+      : null;
+  final entersRelease =
+      releaseStatus != null && ctx.event['to'] == releaseStatus;
+
+  final applied = applyCodeReviewVerdict(
+    prior: st,
+    reports: normalizedReports,
+    lead: ctx.actor,
+    verdict: verdictRole,
+    position: ctx.position,
+    entersRelease: entersRelease,
+    id: ctx.id,
+    field: reportField,
+  );
+  if (applied.error != null) {
+    return applied.error!;
+  }
+
+  if (verdictRole == VerdictRole.pass) {
     final lockProofErr = replayTestLockProof(
       ctx: ctx,
       rawProof: report['testLock'],
-      expectedCommit: candidate,
+      expectedCommit: expectedCandidate as String,
       requirePendingRemoved: true,
     );
     if (lockProofErr != null) return lockProofErr;
   }
 
-  final st = _stateFor(ctx.state);
-  st.completedRounds = round;
-  st.lastReviewedCandidate = candidate;
-
-  for (final rawRoleReport in reports) {
-    if (rawRoleReport is! Map<String, Object?>) continue;
-    final role = rawRoleReport['reviewer'];
-    if (role is! String) continue;
-    final openList = st.openBlockersByRole.putIfAbsent(role, () => <Fields>[]);
-
-    final decisions = rawRoleReport['decisions'];
-    if (decisions is List) {
-      final closedIds = <String>{};
-      for (final d in decisions) {
-        if (d is Map<String, Object?>) {
-          final id = d['id'];
-          final res = d['result'];
-          if (id is String && (res == 'resolved' || res == 'advice')) {
-            closedIds.add(id);
-          }
-        }
-      }
-      openList.removeWhere((b) => closedIds.contains(b['id']));
-    }
-
-    final findings = rawRoleReport['findings'];
-    if (findings is List) {
-      for (final f in findings) {
-        if (f is Map<String, Object?>) {
-          final severity = f['severity'];
-          final cls = f['class'];
-          final inChangedScope = f['inChangedScope'] is bool
-              ? f['inChangedScope'] as bool
-              : (round == 1);
-          if (severity is String &&
-              cls is String &&
-              isBlockingReviewFinding(
-                severity: severity,
-                findingClass: cls,
-                inChangedScope: inChangedScope,
-              )) {
-            openList.add(f);
-          }
-        }
-      }
-    }
-  }
-
-  if (ctx.transition.verdictRole == VerdictRole.pass) {
-    st.latestPassPosition = ctx.position;
-    st.latestPassCandidate = candidate;
-    final subDigest = st.latestSubmission?['candidateTreeDigest'];
-    st.latestPassTreeDigest = subDigest is String ? subDigest : null;
-  } else if (ctx.transition.verdictRole == VerdictRole.request) {
-    final releaseStepId = st.pinnedPolicy?['release'];
-    final releaseStatus = releaseStepId is String
-        ? ctx.workflow.steps[releaseStepId]?.status
-        : null;
-    if (ctx.event['to'] != releaseStatus) {
-      st.batchRound = (st.batchRound == 0 ? 1 : st.batchRound) + 1;
-    }
-  }
-
+  ctx.state[codeReviewStateKey] = applied.next!;
   return null;
 }
 
