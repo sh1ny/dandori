@@ -216,10 +216,10 @@ enum _PrimeGroup { agent, personOnly, waiting }
     final primary = choice.activeReads.first;
     final argv = _buildReadArgv(id, primary);
     final missingInputs = <Map<String, Object?>>[
-      if (primary.reviewerRoles.length > 1 && primary.options.isNotEmpty)
+      if (primary.reviewerRoles.length > 1 && primary.reviewerOption != null)
         {
-          'field': primary.options.first,
-          'option': '--${primary.options.first}',
+          'field': primary.reviewerOption,
+          'option': '--${primary.reviewerOption}',
           'placeholder': '<role>',
           'choices': primary.reviewerRoles,
         },
@@ -262,11 +262,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
   // 3. If completion alone is blocked for lack of children and child creation
   // is permitted now (and not generated release children), point to breakdown.
   final firstBlocked = choice.firstBlocked;
-  if (firstBlocked != null &&
-      firstBlocked.unmet?.rule == 'graph.no_done_child' &&
-      kindSpec.allowedChildren.isNotEmpty &&
-      kindSpec.canHaveChildrenIn.contains(status) &&
-      kindSpec.generatedChildKind == null) {
+  if (firstBlocked != null && firstBlocked.blockedForMissingChildren) {
     final allowed = kindSpec.allowedChildren.toList();
     if (person == null) {
       return (
@@ -367,11 +363,11 @@ enum _PrimeGroup { agent, personOnly, waiting }
 }
 
 List<String> _buildReadArgv(String id, ActiveReadOption option) {
-  if (option.reviewerRoles.isNotEmpty && option.options.isNotEmpty) {
+  if (option.reviewerRoles.isNotEmpty && option.reviewerOption != null) {
     final roleArg = option.reviewerRoles.length == 1
         ? option.reviewerRoles.single
         : '<role>';
-    return [id, '--${option.options.first}', roleArg, '--json'];
+    return [id, '--${option.reviewerOption}', roleArg, '--json'];
   }
   return [id, '--json'];
 }

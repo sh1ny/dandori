@@ -289,10 +289,15 @@ typedef ReadStepResult = ({
 typedef ReadStepFn = FutureOr<ReadStepResult> Function(ReadStepContext ctx);
 
 class RegisteredReadStep {
-  const RegisteredReadStep({required this.run, this.description});
+  const RegisteredReadStep({
+    required this.run,
+    this.description,
+    this.reviewerOption,
+  });
 
   final ReadStepFn run;
   final String? description;
+  final String? reviewerOption;
 }
 
 class CheckRegistry {
@@ -939,6 +944,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     'codeReviewPacket': RegisteredReadStep(
       run: runCodeReviewPacketReadStep,
       description: 'Generate the code review packet for a submitted item.',
+      reviewerOption: 'reviewer',
     ),
   },
 );

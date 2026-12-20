@@ -4,6 +4,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'release.dart' show releasedChildIdsOf;
 import 'review.dart';
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
@@ -445,6 +446,7 @@ class ActiveReadOption {
     required this.command,
     required this.step,
     required this.options,
+    required this.reviewerOption,
     required this.reviewerRoles,
     required this.hasCodeSubmission,
   });
@@ -452,6 +454,7 @@ class ActiveReadOption {
   final String command;
   final String step;
   final List<String> options;
+  final String? reviewerOption;
   final List<String> reviewerRoles;
   final bool hasCodeSubmission;
 }
@@ -478,6 +481,7 @@ class NextTransitionCandidate {
     required this.unmet,
     required this.needsTerminal,
     required this.conditional,
+    required this.blockedForMissingChildren,
     required this.requiredInputs,
   });
 
@@ -485,6 +489,7 @@ class NextTransitionCandidate {
   final Diagnostic? unmet;
   final bool needsTerminal;
   final bool conditional;
+  final bool blockedForMissingChildren;
   final List<RequiredInputSpec> requiredInputs;
 
   bool get isViable => unmet == null;
@@ -551,12 +556,19 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
     if (allowed != null && allowed.contains(status)) {
       final opts =
           graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
+      final regStep = graph.registry.readStep(entry.value);
+      final declaredReviewerOpt = regStep?.reviewerOption;
+      final reviewerOption =
+          declaredReviewerOpt != null && opts.contains(declaredReviewerOpt)
+          ? declaredReviewerOpt
+          : null;
       activeReads.add(
         ActiveReadOption(
           command: entry.key,
           step: entry.value,
           options: opts,
-          reviewerRoles: reviewers,
+          reviewerOption: reviewerOption,
+          reviewerRoles: reviewerOption != null ? reviewers : const <String>[],
           hasCodeSubmission: submission != null,
         ),
       );
@@ -698,12 +710,23 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
           ),
     ];
 
+    final blockedForMissingChildren =
+        unmet != null &&
+        _isBlockedForMissingChildren(
+          graph: graph,
+          id: id,
+          kindSpec: kindSpec,
+          status: status,
+          transition: transition,
+        );
+
     candidates.add(
       NextTransitionCandidate(
         transition: transition,
         unmet: unmet,
         needsTerminal: needsTerminal,
         conditional: conditional,
+        blockedForMissingChildren: blockedForMissingChildren,
         requiredInputs: requiredInputs,
       ),
     );
@@ -715,6 +738,41 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
     activeReads: activeReads,
     candidates: candidates,
   );
+}
+
+bool _isBlockedForMissingChildren({
+  required GraphSnapshot graph,
+  required String id,
+  required KindSpec kindSpec,
+  required String status,
+  required TransitionSpec transition,
+}) {
+  if (kindSpec.allowedChildren.isEmpty) return false;
+  if (!kindSpec.canHaveChildrenIn.contains(status)) return false;
+  if (kindSpec.generatedChildKind != null) return false;
+  if (kindSpec.doneStatus == null ||
+      !transition.targetStatuses.contains(kindSpec.doneStatus)) {
+    return false;
+  }
+  final stored = graph.byId[id];
+  if (stored != null) {
+    final released = releasedChildIdsOf(stored.item);
+    if (released != null &&
+        released.any((cid) => !graph.byId.containsKey(cid))) {
+      return false;
+    }
+  }
+  final children = graph.childrenByParent[id] ?? const <String>[];
+  for (final childId in children) {
+    if (!graph.byId.containsKey(childId)) continue;
+    final childKind = graph.kindOf(childId);
+    final childStatus = graph.statusOf(childId);
+    if (childKind.isLive(childStatus)) return false;
+    if (childKind.doneStatus != null && childStatus == childKind.doneStatus) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Computes the suggested next guidance text and runnable direct-person
