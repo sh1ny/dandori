@@ -2,28 +2,30 @@
 
 [Docs](index.md)
 
-Open a terminal in your project. Dandori looks for the nearest `.dandori` directory. When working across checkouts, use [an explicit root](commands.md#host-options) so you know which records you are changing.
+In any configured project, start a session by asking your agent a plain question. Dandori stores workflow state in `.dandori/`, so fresh sessions pick up where you left off.
 
-## Pick up work
+## The daily loop
 
-1. Run [list](commands.md#list) and find the plan by title. Use `dandori list --plan PLAN` to see its children. Replace uppercase placeholders with real values.
-2. Ask [next](commands.md#next) for work: `dandori next --plan PLAN --person NAME --json`. Read the recommendation before acting. Asking does not reserve anything.
-3. Run [show](commands.md#show) on the task. Read its work, acceptance criteria, design detail and referenced plan blocks. To read a particular decision, use `dandori show "PLAN#decisions"` if that key exists.
-4. Check the assignee and take the current revision from `dandori show TASK --json`. Use the same person throughout. If an agent acts for that person, identify it with `--agent` on the writes.
+1. **Ask "What's next?"** Your agent reports three groups: work the agent can do now, decisions reserved for you, and items waiting on dependencies or another person.
+2. **Review and decide.** For a passed plan or a locked-test change, the agent shows the approval details and reviewer advice, then hands you the exact `dandori accept` or `dandori approve-test` command. Run it yourself at a terminal.
+3. **Work on ready tasks.** Tell your agent to pick up the next ready task. It selects the task, reads its acceptance criteria and design notes, makes the change, and reports the result.
+4. **Check CI before closing stories.** After an independent code review passes a story, ask your agent to check CI on the reviewed commit. Once it reports that all required platforms passed, approve finishing the story; if any platform failed, ask for a fix instead.
+5. **Stop for the day.** Tell your agent to finish the active task or commit work in progress. The next session will resume from the saved records.
 
-## Start and finish a task
+## Managing your saved name and setup
 
-```sh
-dandori start TASK --person NAME --revision REV
-dandori show TASK --json
-```
-
-Wait for `active` before changing code. Do the work and check each acceptance criterion. Take the new revision from the second command. Run `dandori finish TASK --person NAME --revision NEWREV --reason "EVIDENCE"` with the actual check and its result in place of `EVIDENCE`. For example, name the test that showed a cancelled export leaves no partial file.
-
-Ask for the next task again. Finishing a task doesn't close its parents. If the next action is a story review, [submit the committed changes](recipes.md#submit-a-story-for-code-review).
+- **Change or clear your account name.** Run `dandori setup --default-person NEWNAME` or `dandori setup --clear-person`. Your preference lives outside the repository, so switching projects does not change it.
+- **Override for one briefing.** Run `dandori prime --person NAME` without altering the saved preference.
+- **Upgrade project setup.** Run `dandori setup --agent <target> --dry-run` to preview skill, `AGENTS.md`, and hook updates, then run without `--dry-run`.
+- **Disable or re-enable the Claude session hook.** Run `dandori setup --agent claude --no-session-hook` to keep skills and `AGENTS.md` without automatic startup context across upgrades, and run `dandori setup --agent claude --session-hook` to restore it.
+- **Remove setup from a project.** Run `dandori setup --uninstall --dry-run`, inspect the preview, and then run `dandori setup --uninstall`. User files and your saved account name stay untouched.
 
 ## When nothing is ready
 
-Check `dandori list --plan PLAN` for active or blocked work. Inspect dependencies and ancestors with `show`. A passed plan still needs its owner. A parent with closed children may need a separate review or finish command. If a record is invalid, use `dandori check --json` and read the diagnostic before retrying. Don't edit the stored Markdown to move past a refusal.
+Ask your agent:
 
-Next: [Recipes](recipes.md) · [Default workflow](default-workflow.md) · [Commands](commands.md)
+> "Why is nothing ready?"
+
+It reports the unmet prerequisite, live child, dependency, or required actor blocking progress, or flags any invalid record. Never edit stored Markdown files or seals by hand to bypass a refusal.
+
+Next: [Recipes](recipes.md) · [For agents](for-agents.md) · [Command reference](commands.md)

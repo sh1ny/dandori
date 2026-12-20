@@ -2,7 +2,7 @@
 
 [Docs](index.md)
 
-These recipes assume the [default workflow](default-workflow.md). Replace uppercase placeholders with real IDs, names, files and revisions. Use [show](commands.md#show) with `--json` to read `data.revision` immediately before a write. Include [agent identity](commands.md#options-shared-by-write-commands) when applicable.
+These recipes assume the [default workflow](default-workflow.md). Replace uppercase placeholders with real IDs, names, files, and revisions. Use [show](commands.md#show) with `--json` to read `data.revision` immediately before a write. Include [agent identity](commands.md#options-shared-by-write-commands) when an agent acts for a person.
 
 ## Revise a returned plan
 
@@ -25,7 +25,7 @@ Check the returned status. If it is `active`, continue work. If it is `open`, ch
 
 ## Submit a story for code review
 
-Start with a format 2 story, all tasks closed and at least one done. Work in the project's Git checkout. Commit the changes first. Uncommitted edits are not part of the review.
+Start with a story whose tasks are all closed and at least one is done. Work in the project's Git checkout. Commit the changes first. Uncommitted edits are not part of the review.
 
 1. Choose the commit just before the story began. Resolve it to a full SHA. Get the candidate with `git rev-parse HEAD`. Keep both commits available locally.
 2. Save a JSON object in `submission.json` with `base` and `candidate` set to those two strings. See [submit-code](commands.md#submit-code) for extra fields when risk increases.
@@ -34,15 +34,20 @@ Start with a format 2 story, all tasks closed and at least one done. Work in the
 5. If the tree changed before the verdict, [withdraw](commands.md#withdraw-code). After a pass, [revise](commands.md#revise-code) instead. Check the resulting state. In `fixing`, commit fixes and resubmit with the original base and new candidate. In `handoff`, wait for the owner.
 6. In `reviewed`, collect [CI evidence](commands.md#finish) and finish the story. Check that the result says `done`. If the tested tree differs, find the run for the reviewed tree or submit the new code for review.
 
-## Install workflow skills
+## Install, configure, and remove project setup
 
-Start in a project whose [skill sources](workflow-reference.md#skills) you trust. Choose a [setup target](commands.md#setup). For example:
+Start in a project whose [skill sources](workflow-reference.md#skills) you trust. Preview before writing:
 
 ```sh
 dandori setup --agent codex --dry-run --json
 dandori setup --agent codex --json
 ```
 
-Inspect `data.destinations` before the second command. Check the installed files and run the preview again. If setup reports a conflict, save local edits elsewhere and compare them with the pinned files before proceeding. After an interruption, repeat the same setup so Dandori can resume. Do not delete the setup journal.
+Inspect `data.destinations`, `data.instructions`, and `data.localFiles` before applying. Setup installs the active workflow's pinned skills, manages one `<!-- dandori:begin -->` ... `<!-- dandori:end -->` block in `AGENTS.md`, and records checkout-local ownership in `.dandori-setup.json` (do not commit `.dandori-setup.json`).
+
+- **Claude Code session hook.** Explicit `--agent claude` adds one local `SessionStart` hook (`dandori prime --session`) to `.claude/settings.local.json`, which stays local and out of Git. Run `dandori setup --agent claude --no-session-hook` to remove the hook and keep it disabled across future upgrades, and run `dandori setup --agent claude --session-hook` to restore it.
+- **Clones and worktrees.** Commit `AGENTS.md` with the repository. In a fresh clone without `.dandori-setup.json`, setup recognizes the shipped block across LF and CRLF line endings and adopts it without touching surrounding text.
+- **Conflicts and recovery.** If setup reports a local edit or malformed marker, save or revert the edit and retry. After an interrupted install or uninstall, do not delete `.dandori-skills-setup-journal.json`; re-run the same command so Dandori can recover safely.
+- **Project-wide uninstall.** Run `dandori setup --uninstall --dry-run` and then `dandori setup --uninstall`. Uninstall removes only receipt-owned skills, the recognized `AGENTS.md` block, the owned Claude hook, and `.dandori-setup.json`. It works even if `.dandori/workflow.yaml` is missing or broken, and leaves user files and your saved account person preference intact.
 
 Next: [Default workflow](default-workflow.md) · [Commands](commands.md) · [Workflow reference](workflow-reference.md)

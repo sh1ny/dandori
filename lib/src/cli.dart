@@ -8,9 +8,16 @@ import 'configuration.dart' show WorkflowComposer, composeEffectiveWorkflow;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
 import 'integrity.dart';
+import 'preference.dart';
+import 'prime.dart';
 import 'setup.dart';
 import 'store.dart' show MarkdownStore, StorageException;
 import 'workflow_loader.dart' show ConfiguredWorkflowRunner;
+
+const List<String> _hostHelpCommands = [
+  '  prime          Brief an agent on rules, identity, and live work [--person <PERSON>] [--json] | [--session]',
+  '  setup          Manage agent skills, project setup, and saved person [--help]',
+];
 
 class StdioTerminal implements Terminal {
   const StdioTerminal();
@@ -51,6 +58,7 @@ Future<int> runCli(
   DateTime Function()? now,
   Store Function(String root)? openStore,
   Future<List<int>> Function(String path)? readText,
+  String? Function()? resolveConfigDir,
   StringSink? outSink,
   StringSink? errSink,
 }) async {
@@ -76,8 +84,69 @@ Future<int> runCli(
     final pluginGrants = extracted.plugins;
 
     final isSetup = forwarded.isNotEmpty && forwarded.first == 'setup';
+    final isPrime = forwarded.isNotEmpty && forwarded.first == 'prime';
+
+    if (isSetup) {
+      if (_isSetupHelpRequested(forwarded)) {
+        return await emit((code: 0, out: setupHelpText, err: ''));
+      }
+      final prefMode = _parseSetupPreferenceArgs(
+        forwarded,
+        hasProjectHostFlags:
+            extracted.root != null ||
+            patchArgs.isNotEmpty ||
+            pluginGrants.isNotEmpty,
+      );
+      if (prefMode != null) {
+        if (prefMode.error != null) {
+          return await emit(
+            _cliError(
+              code: 2,
+              json: prefMode.json,
+              diagnostic: prefMode.error!,
+            ),
+          );
+        }
+        final result = await runPersonPreferenceSetup(
+          clear: prefMode.clear,
+          person: prefMode.person,
+          dryRun: prefMode.dryRun,
+          json: prefMode.json,
+          userConfigDir: (resolveConfigDir ?? resolveUserConfigDir)(),
+        );
+        return await emit(result);
+      }
+    }
+
     final helpRequested =
         !isSetup && isHelpRequested(forwarded, defaultWorkflow);
+
+    if (isPrime && !helpRequested) {
+      final primeArgs = _parsePrimeArgs(
+        forwarded,
+        hasPatchOrPlugin: patchArgs.isNotEmpty || pluginGrants.isNotEmpty,
+      );
+      if (primeArgs.error != null) {
+        return await emit(
+          _cliError(
+            code: 2,
+            json: primeArgs.json,
+            diagnostic: primeArgs.error!,
+          ),
+        );
+      }
+      final result = await _runPrimeHost(
+        cwd: cwd,
+        explicitRoot: extracted.root,
+        patchArgs: patchArgs,
+        pluginGrants: pluginGrants,
+        primeArgs: primeArgs,
+        compose: compose,
+        openStore: openStore,
+        resolveConfigDir: resolveConfigDir ?? resolveUserConfigDir,
+      );
+      return await emit(result);
+    }
 
     String? rootPath;
     if (extracted.root != null) {
@@ -97,7 +166,11 @@ Future<int> runCli(
         pluginGrants.isEmpty) {
       return await emit((
         code: 0,
-        out: renderWorkflowHelp(defaultWorkflow, defaultCheckRegistry),
+        out: renderWorkflowHelp(
+          defaultWorkflow,
+          defaultCheckRegistry,
+          hostCommands: _hostHelpCommands,
+        ),
         err: '',
       ));
     }
@@ -134,11 +207,28 @@ Future<int> runCli(
     }
 
     // Read optional project configuration (.dandori/workflow.yaml) without
-    // ever following a symbolic link or junction.
+    // ever following a symbolic link or junction. Project-wide uninstall never
+    // loads workflows or patches.
     final configRoot = rootPath ?? cwd.path;
+    final isSetupUninstall = isSetup && forwarded.contains('--uninstall');
+    if (isSetupUninstall && (patchArgs.isNotEmpty || pluginGrants.isNotEmpty)) {
+      return await emit(
+        _cliError(
+          code: 2,
+          json: jsonRequested,
+          diagnostic: const Diagnostic(
+            location: 'setup',
+            field: 'uninstall',
+            rule: 'cli.usage',
+            reason: 'Option "--uninstall" cannot be combined with "--patch" or "--plugin".',
+            repair: 'Run "dandori setup --uninstall [--dry-run] [--json] [--root <dir>]".',
+          ),
+        ),
+      );
+    }
     WorkflowSource? projectSource;
     String? projectDiskPath;
-    if (rootPath != null || isSetup) {
+    if (!isSetupUninstall && (rootPath != null || isSetup)) {
       projectSource = await _readProjectWorkflow(configRoot);
       if (projectSource != null) {
         projectDiskPath = projectSource.name;
@@ -242,6 +332,7 @@ Future<int> runCli(
         out: renderWorkflowHelp(
           configured.codec.workflow,
           runner?.registry ?? defaultCheckRegistry,
+          hostCommands: _hostHelpCommands,
         ),
         err: '',
       ));
@@ -410,7 +501,10 @@ Directory? findNearestStoreRoot(Directory start) {
 /// `--plugin <ID=ABSOLUTE_PATH>` when they appear in option position, without
 /// consuming them when they appear as values of other value-taking options.
 ExtractedHostFlags extractHostFlags(List<String> args, {Workflow? workflow}) {
-  final valueOptions = engineValueOptions(workflow ?? defaultWorkflow);
+  final valueOptions = {
+    ...engineValueOptions(workflow ?? defaultWorkflow),
+    'default-person',
+  };
   const hostOrFlagTokens = {
     '--root',
     '--patch',
@@ -419,8 +513,23 @@ ExtractedHostFlags extractHostFlags(List<String> args, {Workflow? workflow}) {
     '--dry-run',
     '--help',
     '-h',
+    '--default-person',
+    '--clear-person',
+    '--uninstall',
+    '--session',
+    '--no-session-hook',
+    '--session-hook',
   };
-  const booleanFlags = {'json', 'dry-run', 'help'};
+  const booleanFlags = {
+    'json',
+    'dry-run',
+    'help',
+    'clear-person',
+    'uninstall',
+    'session',
+    'no-session-hook',
+    'session-hook',
+  };
 
   ExtractedHostFlags fail(String field, String reason, String repair) => (
     root: null,
@@ -699,5 +808,424 @@ Future<void> _writeResult(
       stderr.write(result.err);
       await stderr.flush();
     }
+  }
+}
+
+bool _isSetupHelpRequested(List<String> forwarded) {
+  var i = 1;
+  while (i < forwarded.length) {
+    final token = forwarded[i];
+    if (token == '--help' || token == '-h') return true;
+    if ((token == '--agent' || token == '--default-person') &&
+        i + 1 < forwarded.length) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  return false;
+}
+
+typedef _SetupPreferenceArgs = ({
+  bool clear,
+  String? person,
+  bool dryRun,
+  bool json,
+  Diagnostic? error,
+});
+
+_SetupPreferenceArgs? _parseSetupPreferenceArgs(
+  List<String> forwarded, {
+  required bool hasProjectHostFlags,
+}) {
+  var sawDefaultPerson = false;
+  var sawClearPerson = false;
+  var i = 1;
+  while (i < forwarded.length) {
+    final token = forwarded[i];
+    if (token == '--default-person') {
+      sawDefaultPerson = true;
+      i += (i + 1 < forwarded.length) ? 2 : 1;
+      continue;
+    }
+    if (token == '--clear-person') {
+      sawClearPerson = true;
+      i++;
+      continue;
+    }
+    if (token == '--agent' && i + 1 < forwarded.length) {
+      i += 2;
+      continue;
+    }
+    i++;
+  }
+  if (!sawDefaultPerson && !sawClearPerson) {
+    return null;
+  }
+
+  final jsonRequested = forwarded.contains('--json');
+  _SetupPreferenceArgs fail(String field, String reason, String repair) => (
+    clear: false,
+    person: null,
+    dryRun: false,
+    json: jsonRequested,
+    error: Diagnostic(
+      location: 'setup',
+      field: field,
+      rule: 'cli.usage',
+      reason: reason,
+      repair: repair,
+    ),
+  );
+
+  if (hasProjectHostFlags) {
+    return fail(
+      'setup',
+      'Account person preference options cannot be combined with project options (--root, --patch, --plugin).',
+      'Run "dandori setup --default-person <NAME>" or "dandori setup --clear-person" without project options.',
+    );
+  }
+
+  String? person;
+  var clear = false;
+  var dryRun = false;
+  var json = false;
+  var idx = 1;
+  while (idx < forwarded.length) {
+    final token = forwarded[idx];
+    if (token == '--default-person') {
+      if (clear) {
+        return fail(
+          'default-person',
+          'Options "--default-person" and "--clear-person" are mutually exclusive.',
+          'Pass either "--default-person <NAME>" or "--clear-person".',
+        );
+      }
+      if (person != null) {
+        return fail(
+          'default-person',
+          'Option "--default-person" cannot be repeated.',
+          'Pass "--default-person" at most once.',
+        );
+      }
+      if (idx + 1 >= forwarded.length) {
+        return fail(
+          'default-person',
+          'Option "--default-person" requires a person name.',
+          'Pass "--default-person <NAME>".',
+        );
+      }
+      person = forwarded[idx + 1];
+      idx += 2;
+      continue;
+    }
+    if (token == '--clear-person') {
+      if (person != null) {
+        return fail(
+          'clear-person',
+          'Options "--default-person" and "--clear-person" are mutually exclusive.',
+          'Pass either "--default-person <NAME>" or "--clear-person".',
+        );
+      }
+      if (clear) {
+        return fail(
+          'clear-person',
+          'Option "--clear-person" cannot be repeated.',
+          'Pass "--clear-person" at most once.',
+        );
+      }
+      clear = true;
+      idx++;
+      continue;
+    }
+    if (token == '--dry-run') {
+      if (dryRun) {
+        return fail(
+          'dry-run',
+          'Option "--dry-run" cannot be repeated.',
+          'Pass "--dry-run" at most once.',
+        );
+      }
+      dryRun = true;
+      idx++;
+      continue;
+    }
+    if (token == '--json') {
+      if (json) {
+        return fail(
+          'json',
+          'Option "--json" cannot be repeated.',
+          'Pass "--json" at most once.',
+        );
+      }
+      json = true;
+      idx++;
+      continue;
+    }
+    return fail(
+      'setup',
+      'Option "$token" cannot be combined with account person preference options.',
+      'Use only "--dry-run" and "--json" with "--default-person" or "--clear-person".',
+    );
+  }
+
+  return (
+    clear: clear,
+    person: person,
+    dryRun: dryRun,
+    json: json,
+    error: null,
+  );
+}
+
+typedef _PrimeArgs = ({
+  String? person,
+  bool json,
+  bool session,
+  Diagnostic? error,
+});
+
+_PrimeArgs _parsePrimeArgs(
+  List<String> forwarded, {
+  required bool hasPatchOrPlugin,
+}) {
+  final jsonRequested = forwarded.contains('--json');
+  _PrimeArgs fail(String field, String reason, String repair) => (
+    person: null,
+    json: jsonRequested,
+    session: false,
+    error: Diagnostic(
+      location: 'prime',
+      field: field,
+      rule: 'cli.usage',
+      reason: reason,
+      repair: repair,
+    ),
+  );
+
+  String? person;
+  var json = false;
+  var session = false;
+  var i = 1;
+  while (i < forwarded.length) {
+    final token = forwarded[i];
+    if (token == '--person') {
+      if (person != null) {
+        return fail(
+          'person',
+          'Option "--person" cannot be repeated.',
+          'Pass "--person" at most once.',
+        );
+      }
+      if (i + 1 >= forwarded.length) {
+        return fail(
+          'person',
+          'Option "--person" requires a person name.',
+          'Pass "--person <NAME>".',
+        );
+      }
+      person = forwarded[i + 1];
+      i += 2;
+      continue;
+    }
+    if (token == '--json') {
+      if (json) {
+        return fail(
+          'json',
+          'Option "--json" cannot be repeated.',
+          'Pass "--json" at most once.',
+        );
+      }
+      json = true;
+      i++;
+      continue;
+    }
+    if (token == '--session') {
+      if (session) {
+        return fail(
+          'session',
+          'Option "--session" cannot be repeated.',
+          'Pass "--session" at most once.',
+        );
+      }
+      session = true;
+      i++;
+      continue;
+    }
+    return fail(
+      'prime',
+      'Unexpected argument "$token" for prime.',
+      'Run "dandori prime [--person <NAME>] [--json]" or "dandori prime --session".',
+    );
+  }
+
+  if (session) {
+    if (json || person != null || hasPatchOrPlugin) {
+      return fail(
+        'session',
+        'Option "--session" cannot be combined with "--json", "--person", "--patch", or "--plugin".',
+        'Run "dandori prime --session" by itself.',
+      );
+    }
+  }
+
+  if (person != null) {
+    final nameError = validatePersonName(
+      person,
+      location: 'prime',
+      field: 'person',
+      rule: 'cli.usage',
+    );
+    if (nameError != null) {
+      return (person: null, json: json, session: false, error: nameError);
+    }
+  }
+
+  return (person: person, json: json, session: session, error: null);
+}
+
+Future<Result> _runPrimeHost({
+  required Directory cwd,
+  required String? explicitRoot,
+  required List<String> patchArgs,
+  required Map<String, String> pluginGrants,
+  required _PrimeArgs primeArgs,
+  required WorkflowComposer compose,
+  required Store Function(String root)? openStore,
+  required String? Function() resolveConfigDir,
+}) async {
+  Future<Result> execute() async {
+    String? resolvedPerson;
+    String personSource;
+    final warnings = <Diagnostic>[];
+    if (primeArgs.person != null) {
+      resolvedPerson = primeArgs.person;
+      personSource = 'explicit';
+    } else {
+      final pref = readPersonPreference(resolveConfigDir());
+      if (pref.error != null) {
+        final code = pref.error!.rule == 'preference.io' ? 3 : 1;
+        return _cliError(
+          code: code,
+          json: primeArgs.json,
+          diagnostic: pref.error!,
+        );
+      }
+      if (pref.warning != null) {
+        warnings.add(pref.warning!);
+      }
+      resolvedPerson = pref.person;
+      personSource = resolvedPerson != null ? 'saved' : 'ask';
+    }
+
+    String? rootPath;
+    if (explicitRoot != null) {
+      rootPath = _resolveAgainstCwd(cwd, explicitRoot);
+      final rootType = FileSystemEntity.typeSync(rootPath, followLinks: false);
+      if (rootType == FileSystemEntityType.file) {
+        throw StorageException(
+          'Root path "$rootPath" is a file, not a directory.',
+          location: rootPath,
+        );
+      }
+    } else {
+      rootPath = findNearestStoreRoot(cwd)?.path;
+    }
+
+    WorkflowSource? projectSource;
+    String? projectDiskPath;
+    if (rootPath != null) {
+      projectSource = await _readProjectWorkflow(rootPath);
+      if (projectSource != null) {
+        projectDiskPath = projectSource.name;
+      }
+    }
+
+    final resolvedPatches = <({String displayName, String fullPath})>[];
+    final patchSources = <WorkflowSource>[];
+    for (final rawPatch in patchArgs) {
+      final fullPath = _resolveAgainstCwd(cwd, rawPatch);
+      final bytes = await _readExplicitPatch(rawPatch, fullPath);
+      resolvedPatches.add((displayName: rawPatch, fullPath: fullPath));
+      patchSources.add((name: rawPatch, bytes: bytes));
+    }
+
+    final ConfiguredWorkflow configured;
+    try {
+      configured = await loadDiskWorkflow(
+        project: projectSource,
+        projectDiskPath: projectDiskPath,
+        patches: [
+          for (var i = 0; i < patchSources.length; i++)
+            (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
+        ],
+        comparison: rootPath != null ? gitComparison(rootPath) : null,
+        plugins: pluginGrants,
+        projectRoot: rootPath,
+        compose: compose,
+      );
+    } on FormatException catch (error) {
+      final fallbackLocation =
+          projectSource?.name ??
+          (patchSources.isNotEmpty ? patchSources.last.name : 'workflow');
+      return _cliError(
+        code: 1,
+        json: primeArgs.json,
+        diagnostic: Diagnostic(
+          location: fallbackLocation,
+          rule: 'workflow.invalid',
+          reason: error.message,
+          repair: 'Fix the workflow configuration, patch layers, or plugin grants and retry.',
+        ),
+      );
+    }
+
+    final bool storePresent;
+    if (openStore != null) {
+      storePresent = true;
+    } else if (rootPath == null) {
+      storePresent = false;
+    } else {
+      final dandoriPath = _joinPath(rootPath, '.dandori');
+      storePresent =
+          FileSystemEntity.typeSync(dandoriPath, followLinks: false) ==
+          FileSystemEntityType.directory;
+    }
+
+    final Store? store;
+    if (openStore != null) {
+      store = openStore(rootPath ?? cwd.path);
+    } else if (storePresent) {
+      store = MarkdownStore(rootPath!, codec: configured.codec);
+    } else {
+      store = null;
+    }
+
+    final runner = configured is ConfiguredWorkflowRunner ? configured : null;
+    return runPrime(
+      codec: configured.codec,
+      registry: runner?.registry ?? defaultCheckRegistry,
+      store: store,
+      person: resolvedPerson,
+      personSource: personSource,
+      warnings: warnings,
+      json: primeArgs.json,
+      session: primeArgs.session,
+    );
+  }
+
+  final isExactHook = primeArgs.session && explicitRoot == null;
+  if (!isExactHook) {
+    return execute();
+  }
+
+  try {
+    final result = await execute();
+    if (result.code != 0) {
+      return (code: 0, out: '$primeSessionFallbackLine\n', err: '');
+    }
+    return result;
+  } catch (_) {
+    return (code: 0, out: '$primeSessionFallbackLine\n', err: '');
   }
 }

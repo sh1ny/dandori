@@ -1109,6 +1109,26 @@ class _WorkflowCompiler {
     final importAction =
         _optString(root, 'importAction') ??
         (_schemaV1Defaults['importAction'] as String);
+    final seenSpecialActions = <String>{};
+    for (final (fieldName, actionName) in [
+      ('createAction', createAction),
+      ('editAction', editAction),
+      ('importAction', importAction),
+    ]) {
+      final node = root[fieldName] ?? root;
+      if (CheckRegistry.reservedCommands.contains(actionName)) {
+        _fail(
+          node,
+          'Workflow action "$actionName" collides with a built-in CLI command.',
+        );
+      }
+      if (!seenSpecialActions.add(actionName)) {
+        _fail(
+          node,
+          'Workflow special action "$actionName" is duplicated across create/edit/import.',
+        );
+      }
+    }
     final lockExtraNode = _optList(root, 'lockExtraFields');
     final lockExtraFields = lockExtraNode == null
         ? _schemaDefaultStringList('lockExtraFields')
@@ -1143,6 +1163,13 @@ class _WorkflowCompiler {
         }
         final command = _reqString(map, 'command');
         final step = _reqString(map, 'step');
+        if (CheckRegistry.reservedCommands.contains(command) ||
+            seenSpecialActions.contains(command)) {
+          _fail(
+            map['command'] ?? map,
+            'Read command "$command" collides with a reserved or special command.',
+          );
+        }
         if (readCommands.containsKey(command)) {
           _fail(map, 'Duplicate readCommand "$command".');
         }

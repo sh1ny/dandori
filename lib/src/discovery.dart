@@ -4,6 +4,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
+import 'release.dart' show releasedChildIdsOf;
 import 'review.dart';
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
@@ -440,19 +441,139 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   };
 }
 
-/// Computes the suggested next guidance text and runnable direct-person
-/// command purely from the workflow's transition table, actor roles, evidence
-/// field options, and check registry.
-({String text, String? command}) computeNextGuidanceDetails(
-  GraphSnapshot graph,
-  String id,
-) {
+/// Active read command declared for an item's current format and status.
+class ActiveReadOption {
+  const ActiveReadOption({
+    required this.command,
+    required this.step,
+    required this.options,
+    required this.reviewerOption,
+    required this.reviewerRoles,
+    required this.hasCodeSubmission,
+  });
+
+  final String command;
+  final String step;
+  final List<String> options;
+  final String? reviewerOption;
+  final List<String> reviewerRoles;
+  final bool hasCodeSubmission;
+}
+
+/// Required CLI input metadata derived from a transition's evidence fields.
+class RequiredInputSpec {
+  const RequiredInputSpec({
+    required this.field,
+    required this.kind,
+    this.cliOption,
+    this.placeholder,
+  });
+
+  final String field;
+  final EvidenceKind kind;
+  final String? cliOption;
+  final String? placeholder;
+}
+
+/// Evaluated outgoing transition candidate in workflow declaration order.
+class NextTransitionCandidate {
+  const NextTransitionCandidate({
+    required this.transition,
+    required this.unmet,
+    required this.needsTerminal,
+    required this.conditional,
+    required this.blockedForMissingChildren,
+    required this.requiredInputs,
+  });
+
+  final TransitionSpec transition;
+  final Diagnostic? unmet;
+  final bool needsTerminal;
+  final bool conditional;
+  final bool blockedForMissingChildren;
+  final List<RequiredInputSpec> requiredInputs;
+
+  bool get isViable => unmet == null;
+}
+
+/// Structured next-step analysis shared by `show` and `prime`.
+class NextGuidanceChoice {
+  const NextGuidanceChoice({
+    required this.isClosed,
+    required this.status,
+    required this.activeReads,
+    required this.candidates,
+  });
+
+  final bool isClosed;
+  final String status;
+  final List<ActiveReadOption> activeReads;
+  final List<NextTransitionCandidate> candidates;
+
+  NextTransitionCandidate? get firstViable {
+    for (final c in candidates) {
+      if (c.isViable) return c;
+    }
+    return null;
+  }
+
+  NextTransitionCandidate? get firstBlocked {
+    for (final c in candidates) {
+      if (!c.isViable) return c;
+    }
+    return null;
+  }
+}
+
+/// Evaluates active read steps and suggested outgoing transitions for [id]
+/// purely from [graph]'s workflow tables, loop counters, and snapshot checks.
+NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
 
   if (kindSpec.isClosed(status)) {
-    return (text: 'Item is $status; no further action.', command: null);
+    return NextGuidanceChoice(
+      isClosed: true,
+      status: status,
+      activeReads: const [],
+      candidates: const [],
+    );
+  }
+
+  final reviewState = codeReviewStateOf(graph, id);
+  final submission = reviewState?.latestSubmission;
+  final reviewers =
+      (submission?['reviewers'] as List?)
+          ?.whereType<Fields>()
+          .map((r) => r['id'])
+          .whereType<String>()
+          .toList() ??
+      const <String>[];
+
+  final activeReads = <ActiveReadOption>[];
+  for (final entry in graph.workflow.readCommands.entries) {
+    final allowed = kindSpec.readStepStatuses[entry.value];
+    if (allowed != null && allowed.contains(status)) {
+      final opts =
+          graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
+      final regStep = graph.registry.readStep(entry.value);
+      final declaredReviewerOpt = regStep?.reviewerOption;
+      final reviewerOption =
+          declaredReviewerOpt != null && opts.contains(declaredReviewerOpt)
+          ? declaredReviewerOpt
+          : null;
+      activeReads.add(
+        ActiveReadOption(
+          command: entry.key,
+          step: entry.value,
+          options: opts,
+          reviewerOption: reviewerOption,
+          reviewerRoles: reviewerOption != null ? reviewers : const <String>[],
+          hasCodeSubmission: submission != null,
+        ),
+      );
+    }
   }
 
   final loopCounts = countCommittedLoopCrossings(
@@ -460,33 +581,22 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     graph.workflow,
     kindSpec,
   );
-  final candidates = [
+  final rawCandidates = [
     for (final t in kindSpec.effectiveTransitions)
       if (t.from.contains(status) &&
           t.suggest &&
           !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
         t,
   ];
-  if (candidates.isEmpty) {
-    return (
-      text: 'No further transition from status "$status".',
-      command: null,
-    );
-  }
 
-  ({String text, String command})? firstBlocked;
-
-  for (final transition in candidates) {
-    final person = suggestedPersonForRole(graph, id, transition.actor);
-    final command = formatTransitionCommand(
-      graph: graph,
-      id: id,
-      transition: transition,
-      revision: stored.revision,
-    );
-
+  final candidates = <NextTransitionCandidate>[];
+  for (final transition in rawCandidates) {
     Diagnostic? unmet;
-    var needsTerminal = false;
+    var needsTerminal = transition.approvals.any(
+      (a) => a.provider == graph.workflow.terminalApprovalProvider,
+    );
+    var conditional = false;
+
     for (final checkName in transition.checks) {
       final reg = graph.registry.lookup(checkName);
       if (reg.requiresInteractiveTerminal) {
@@ -501,8 +611,11 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
           unmet = diag;
           break;
         }
+      } else {
+        conditional = true;
       }
     }
+
     if (unmet == null && transition.edges.isNotEmpty) {
       final fromEdges = transition.edgesFromStatus(status);
       if (fromEdges.length == 1) {
@@ -510,7 +623,50 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
           final gate = graph.workflow.gates[gateId];
           if (gate == null) continue;
           for (final checkRef in gate.checks) {
-            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+            if (checkRef.negated) {
+              conditional = true;
+              continue;
+            }
+            if (!graph.registry.contains(checkRef.name)) {
+              conditional = true;
+              continue;
+            }
+            final reg = graph.registry.lookup(checkRef.name);
+            if (reg.requiresInteractiveTerminal) {
+              needsTerminal = true;
+              continue;
+            }
+            if (reg.snapshot != null) {
+              final diag = reg.snapshot!(
+                SnapshotCheckContext(
+                  graph: graph,
+                  id: id,
+                  action: transition.action,
+                ),
+              );
+              if (diag != null) {
+                unmet = diag;
+                break;
+              }
+            } else {
+              conditional = true;
+            }
+          }
+          if (unmet != null) break;
+        }
+      } else if (fromEdges.length > 1) {
+        conditional = true;
+        Diagnostic? firstEdgeUnmet;
+        var allEdgesBlocked = true;
+        for (final edge in fromEdges) {
+          Diagnostic? edgeUnmet;
+          for (final gateId in edge.gates) {
+            final gate = graph.workflow.gates[gateId];
+            if (gate == null) continue;
+            for (final checkRef in gate.checks) {
+              if (checkRef.negated || !graph.registry.contains(checkRef.name)) {
+                continue;
+              }
               final reg = graph.registry.lookup(checkRef.name);
               if (reg.requiresInteractiveTerminal) {
                 needsTerminal = true;
@@ -525,33 +681,161 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
                   ),
                 );
                 if (diag != null) {
-                  unmet = diag;
+                  edgeUnmet = diag;
                   break;
                 }
               }
             }
+            if (edgeUnmet != null) break;
           }
-          if (unmet != null) break;
+          if (edgeUnmet == null) {
+            allEdgesBlocked = false;
+          } else {
+            firstEdgeUnmet ??= edgeUnmet;
+          }
+        }
+        if (allEdgesBlocked && firstEdgeUnmet != null) {
+          unmet = firstEdgeUnmet;
         }
       }
     }
 
+    final requiredInputs = <RequiredInputSpec>[
+      for (final fieldName in transition.requiredFields)
+        if (graph.workflow.evidenceFields[fieldName] case final spec?)
+          RequiredInputSpec(
+            field: fieldName,
+            kind: spec.kind,
+            cliOption: spec.cliOption,
+            placeholder: spec.placeholder,
+          ),
+    ];
+
+    final blockedForMissingChildren =
+        unmet != null &&
+        _isBlockedForMissingChildren(
+          graph: graph,
+          id: id,
+          kindSpec: kindSpec,
+          status: status,
+          transition: transition,
+        );
+
+    candidates.add(
+      NextTransitionCandidate(
+        transition: transition,
+        unmet: unmet,
+        needsTerminal: needsTerminal,
+        conditional: conditional,
+        blockedForMissingChildren: blockedForMissingChildren,
+        requiredInputs: requiredInputs,
+      ),
+    );
+  }
+
+  return NextGuidanceChoice(
+    isClosed: false,
+    status: status,
+    activeReads: activeReads,
+    candidates: candidates,
+  );
+}
+
+bool _isBlockedForMissingChildren({
+  required GraphSnapshot graph,
+  required String id,
+  required KindSpec kindSpec,
+  required String status,
+  required TransitionSpec transition,
+}) {
+  if (kindSpec.allowedChildren.isEmpty) return false;
+  if (!kindSpec.canHaveChildrenIn.contains(status)) return false;
+  if (kindSpec.generatedChildKind != null) return false;
+  if (kindSpec.doneStatus == null ||
+      !transition.targetStatuses.contains(kindSpec.doneStatus)) {
+    return false;
+  }
+  final stored = graph.byId[id];
+  if (stored != null) {
+    final released = releasedChildIdsOf(stored.item);
+    if (released != null &&
+        released.any((cid) => !graph.byId.containsKey(cid))) {
+      return false;
+    }
+  }
+  final children = graph.childrenByParent[id] ?? const <String>[];
+  for (final childId in children) {
+    if (!graph.byId.containsKey(childId)) continue;
+    final childKind = graph.kindOf(childId);
+    final childStatus = graph.statusOf(childId);
+    if (childKind.isLive(childStatus)) return false;
+    if (childKind.doneStatus != null && childStatus == childKind.doneStatus) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Computes the suggested next guidance text and runnable direct-person
+/// command purely from the workflow's transition table, actor roles, evidence
+/// field options, and check registry.
+({String text, String? command}) computeNextGuidanceDetails(
+  GraphSnapshot graph,
+  String id,
+) {
+  final stored = graph.byId[id]!;
+  final choice = selectNextGuidanceChoice(graph, id);
+
+  if (choice.isClosed) {
+    return (
+      text: 'Item is ${choice.status}; no further action.',
+      command: null,
+    );
+  }
+  if (choice.candidates.isEmpty) {
+    return (
+      text: 'No further transition from status "${choice.status}".',
+      command: null,
+    );
+  }
+
+  final viable = choice.firstViable;
+  if (viable != null) {
+    final transition = viable.transition;
+    final person = suggestedPersonForRole(graph, id, transition.actor);
+    final command = formatTransitionCommand(
+      graph: graph,
+      id: id,
+      transition: transition,
+      revision: stored.revision,
+    );
     final formatted = _formatTransitionGuidance(
       role: transition.actor,
       person: person,
       command: command,
-      needsTerminal: needsTerminal,
+      needsTerminal: viable.needsTerminal,
     );
-    if (unmet == null) {
-      final readHint = _activeReadStepHint(graph, id);
-      final text = readHint == null ? formatted : '$readHint; then $formatted';
-      return (text: text, command: command);
-    }
-
-    firstBlocked ??= (text: '${unmet.reason} ($formatted)', command: command);
+    final readHint = _activeReadStepHint(graph, id);
+    final text = readHint == null ? formatted : '$readHint; then $formatted';
+    return (text: text, command: command);
   }
 
-  return (text: firstBlocked!.text, command: firstBlocked.command);
+  final blocked = choice.firstBlocked!;
+  final transition = blocked.transition;
+  final person = suggestedPersonForRole(graph, id, transition.actor);
+  final command = formatTransitionCommand(
+    graph: graph,
+    id: id,
+    transition: transition,
+    revision: stored.revision,
+  );
+  final formatted = _formatTransitionGuidance(
+    role: transition.actor,
+    person: person,
+    command: command,
+    needsTerminal: blocked.needsTerminal,
+  );
+  return (text: '${blocked.unmet!.reason} ($formatted)', command: command);
 }
 
 String? _activeReadStepHint(GraphSnapshot graph, String id) {
