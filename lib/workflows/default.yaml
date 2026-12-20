@@ -53,7 +53,7 @@ skills:
   - {id: dandori-adversarial, version: "1.0.0", directory: skills/dandori-adversarial, sha256: 752bd083d2c48dbeada692b53b9d3fd938a68490de7f181f0f608f228a463694}
   - {id: dandori-breakdown, version: "1.2.0", directory: skills/dandori-breakdown, sha256: f7f581069f8a0cc3a5c0c01977ec4710a558a547ffb97a34c6d617a7fcd9a7ea}
   - {id: dandori-closure, version: "1.2.0", directory: skills/dandori-closure, sha256: 303e0c7c25cd56b55d3a13d445eecb851b6aaf40731efa0e6ed03b8f99704a20}
-  - {id: dandori-code-review, version: "1.2.1", directory: skills/dandori-code-review, sha256: 02b13776c1897cd27a189e906097425e65e719909e61ed9e8bd0c7fb40da4cb6, companions: [{name: pass-code.json, sha256: c1c6b4b7354867544975d1956c0e9f83f3c640d545505007f412d172c1349d71}, {name: request-code.json, sha256: 5d8382c84a0a44827c424e15f7af6829416e1b3fc68a2e5b07aee551d5c2f10b}]}
+  - {id: dandori-code-review, version: "1.2.1", directory: skills/dandori-code-review, sha256: 02b13776c1897cd27a189e906097425e65e719909e61ed9e8bd0c7fb40da4cb6, companions: [{name: pass-code.json, sha256: c1c6b4b7354867544975d1956c0e9f83f3c640d545505007f412d172c1349d71}, {name: request-code.json, sha256: 3a6fec71ad5f66229f6d106a6e16c7f321e6f1f3c7a3028391f3dab3a92d5f04}]}
   - {id: dandori-code-submit, version: "1.1.0", directory: skills/dandori-code-submit, sha256: 65723f588de715d45d91d66bd0e3410afb7d2226f5504fb65977ec7ea1e15406}
   - {id: dandori-correctness, version: "1.1.0", directory: skills/dandori-correctness, sha256: 3c3f211292257a674c25c3bd0a2a9d2585a433ac5851db5f6cad5aad7b5a7311}
   - {id: dandori-performance, version: "1.0.0", directory: skills/dandori-performance, sha256: cb6bffddfb1e0f2a2ec956f7c9de8a8dce1491409c64fd224dc59b814d8ed2e9}

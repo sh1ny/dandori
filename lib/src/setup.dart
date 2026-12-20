@@ -665,9 +665,7 @@ _RootPlan _inspectRoot({
                   'Managed skill file "$companionPath" is not a regular file.',
                 );
               } else if (_digestFileLf(companionPath) != entry.value) {
-                throw FormatException(
-                  'Refusing to overwrite unrelated file "$companionPath" not managed by dandori setup.',
-                );
+                needsWrite = true;
               }
             }
             if (needsWrite) {
