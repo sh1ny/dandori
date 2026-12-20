@@ -36,15 +36,18 @@ Future<File> _stopBeforeReceipt(Directory root) async {
 
 void main() {
   for (final stops in [1, 2]) {
-    test('uninstall removes instructions created across $stops stops', () async {
-      final root = await sandbox();
-      for (var i = 0; i < stops; i++) {
-        await _stopBeforeReceipt(root);
-      }
-      await host(root, _install);
-      await host(root, _remove);
-      expect(at(root, 'AGENTS.md').existsSync(), isFalse);
-    });
+    test(
+      'uninstall removes instructions created across $stops stops',
+      () async {
+        final root = await sandbox();
+        for (var i = 0; i < stops; i++) {
+          await _stopBeforeReceipt(root);
+        }
+        await host(root, _install);
+        await host(root, _remove);
+        expect(at(root, 'AGENTS.md').existsSync(), isFalse);
+      },
+    );
   }
 
   test('retry preserves an existing empty file', () async {
