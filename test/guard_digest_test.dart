@@ -123,8 +123,8 @@ void main() {
       jsonDecode(result.out) as Fields,
       'errors',
     ).map((e) => e['rule']);
+    expect(rules, contains('release.digest_mismatch'));
     expect(rules, contains('release.source_drift'));
-    expect(rules, isNot(contains('release.digest_mismatch')));
     for (final value in [
       c.id,
       entry['id'],
