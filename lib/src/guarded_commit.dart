@@ -23,15 +23,10 @@ typedef SnapshotFingerprintEntry = ({
 enum GuardedMode { createRoot, standard, importRecord }
 
 class GuardedView {
-  const GuardedView({
-    required this.graph,
-    required this.records,
-    required this.fingerprint,
-  });
+  const GuardedView({required this.graph, required this.records});
 
   final GraphSnapshot graph;
   final List<Stored> records;
-  final List<SnapshotFingerprintEntry> fingerprint;
 }
 
 class GuardedCommitted {
@@ -57,11 +52,6 @@ class GuardedDone extends GuardedDecision {
   final Result result;
 }
 
-class GuardedHandoff<T> extends GuardedDecision {
-  GuardedHandoff(this.payload);
-  final T payload;
-}
-
 class GuardedPublish extends GuardedDecision {
   GuardedPublish({
     required this.id,
@@ -82,6 +72,33 @@ class GuardedPublish extends GuardedDecision {
   final Result Function(GuardedCommitted committed) onCommitted;
 }
 
+class GuardedStageContinuation {
+  const GuardedStageContinuation.done(this.done)
+    : onPreview = null,
+      onFreshGraph = null;
+
+  const GuardedStageContinuation.proceed({
+    required this.onPreview,
+    required this.onFreshGraph,
+  }) : done = null;
+
+  final Result? done;
+  final FutureOr<GuardedDecision> Function(GuardedView initialView)? onPreview;
+  final FutureOr<GuardedDecision> Function(GuardedView freshView)? onFreshGraph;
+}
+
+class GuardedStage extends GuardedDecision {
+  GuardedStage({
+    required this.location,
+    required this.commandLabel,
+    required this.run,
+  });
+
+  final String location;
+  final String commandLabel;
+  final Future<GuardedStageContinuation> Function() run;
+}
+
 List<SnapshotFingerprintEntry> snapshotFingerprint(Iterable<Stored> records) {
   final entries = [
     for (final r in records)
@@ -92,7 +109,7 @@ List<SnapshotFingerprintEntry> snapshotFingerprint(Iterable<Stored> records) {
       ),
   ];
   entries.sort((a, b) => a.id.compareTo(b.id));
-  return entries;
+  return List<SnapshotFingerprintEntry>.unmodifiable(entries);
 }
 
 bool snapshotsEqual(
@@ -226,6 +243,36 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   return (revision: revision, diagnostics: nextGraph.diagnostics);
 }
 
+class GuardedCommitSession {
+  GuardedCommitSession._({
+    required GuardedCommit guard,
+    required Store readStore,
+    required Store publicationStore,
+  }) : _guard = guard,
+       _readStore = readStore,
+       _publicationStore = publicationStore;
+
+  final GuardedCommit _guard;
+  final Store _readStore;
+  final Store _publicationStore;
+
+  Future<Result> execute({
+    required GuardedMode mode,
+    required bool dryRun,
+    required bool json,
+    required String location,
+    required FutureOr<GuardedDecision> Function(GuardedView view) decide,
+  }) => _guard.execute(
+    readStore: _readStore,
+    publicationStore: _publicationStore,
+    mode: mode,
+    dryRun: dryRun,
+    json: json,
+    location: location,
+    decide: decide,
+  );
+}
+
 class GuardedCommit {
   GuardedCommit({
     required this.codec,
@@ -247,6 +294,15 @@ class GuardedCommit {
   errorResult;
 
   Workflow get workflow => codec.workflow;
+
+  GuardedCommitSession bind({
+    required Store readStore,
+    required Store publicationStore,
+  }) => GuardedCommitSession._(
+    guard: this,
+    readStore: readStore,
+    publicationStore: publicationStore,
+  );
 
   GraphSnapshot _analyze(
     Snapshot snapshot, {
@@ -312,7 +368,181 @@ class GuardedCommit {
     );
   }
 
-  Future<({Result? result, T? handoff})> execute<T>({
+  Future<Result> _publishInLock({
+    required Snapshot writeSnapshot,
+    required GuardedPublish publish,
+    required List<Stored> existingRecords,
+    required bool dryRun,
+    required bool json,
+    required bool checkConfig,
+  }) async {
+    final validation = validateCandidateInGraph(
+      codec: codec,
+      registry: registry,
+      candidate: publish.candidate,
+      existingRecords: existingRecords,
+      replaceId: publish.replaceId,
+      extraCreated: publish.generatedChildren,
+    );
+    if (validation.diagnostics.isNotEmpty) {
+      return errorResult(
+        code: 1,
+        json: json,
+        diagnostics: validation.diagnostics,
+      );
+    }
+    if (dryRun) {
+      return publish.onCommitted(
+        GuardedCommitted(
+          id: publish.id,
+          revision: validation.revision!,
+          preview: true,
+        ),
+      );
+    }
+    if (checkConfig) {
+      final configErr = await verifyConfigurationUnchanged(
+        location: publish.id,
+        initialSourceDigests: initialSourceDigests,
+        rereadSources: rereadSources,
+      );
+      if (configErr != null) {
+        return errorResult(code: 1, json: json, diagnostics: [configErr]);
+      }
+    }
+    final stored = publish.replaceId == null
+        ? await writeSnapshot.create(publish.candidate)
+        : await writeSnapshot.replace(
+            publish.replaceId!,
+            publish.expectedRevision!,
+            publish.candidate,
+          );
+    for (final child in publish.generatedChildren) {
+      await writeSnapshot.create(child);
+    }
+    final afterGraph = publish.needAfterGraph
+        ? _analyze(writeSnapshot, requireStoreExists: true)
+        : null;
+    return publish.onCommitted(
+      GuardedCommitted(
+        id: publish.id,
+        revision: stored.revision,
+        preview: false,
+        stored: stored,
+        afterGraph: afterGraph,
+      ),
+    );
+  }
+
+  Future<Result> _completeStage({
+    required Store publicationStore,
+    required GuardedMode mode,
+    required bool dryRun,
+    required bool json,
+    required GuardedStage stage,
+    required GuardedView initialView,
+    required List<SnapshotFingerprintEntry> beforeFingerprint,
+  }) async {
+    final requireStoreExists = mode != GuardedMode.createRoot;
+    final continuation = await stage.run();
+    if (continuation.done != null) {
+      return continuation.done!;
+    }
+
+    if (dryRun) {
+      final previewDecision = await continuation.onPreview!(initialView);
+      switch (previewDecision) {
+        case GuardedDone(:final result):
+          return result;
+        case GuardedPublish():
+          final validation = validateCandidateInGraph(
+            codec: codec,
+            registry: registry,
+            candidate: previewDecision.candidate,
+            existingRecords: initialView.records,
+            replaceId: previewDecision.replaceId,
+            extraCreated: previewDecision.generatedChildren,
+          );
+          if (validation.diagnostics.isNotEmpty) {
+            return errorResult(
+              code: 1,
+              json: json,
+              diagnostics: validation.diagnostics,
+            );
+          }
+          return previewDecision.onCommitted(
+            GuardedCommitted(
+              id: previewDecision.id,
+              revision: validation.revision!,
+              preview: true,
+            ),
+          );
+        case GuardedStage():
+          throw StateError('Nested staged execution is not allowed.');
+      }
+    }
+
+    return await publicationStore.locked((writeSnapshot) async {
+      final configErr = await verifyConfigurationUnchanged(
+        location: stage.location,
+        initialSourceDigests: initialSourceDigests,
+        rereadSources: rereadSources,
+      );
+      if (configErr != null) {
+        return errorResult(code: 1, json: json, diagnostics: [configErr]);
+      }
+      final freshRecords = writeSnapshot.list().toList();
+      if (!snapshotsEqual(
+        beforeFingerprint,
+        snapshotFingerprint(freshRecords),
+      )) {
+        return errorResult(
+          code: 1,
+          json: json,
+          diagnostics: [
+            Diagnostic(
+              location: stage.location,
+              rule: 'store.snapshot_changed',
+              reason:
+                  'Store snapshot changed while "${stage.commandLabel}" was running; commit aborted without retry.',
+              repair: 'Re-run "${stage.commandLabel}".',
+            ),
+          ],
+        );
+      }
+      final freshGraph = _analyze(
+        writeSnapshot,
+        requireStoreExists: requireStoreExists,
+      );
+      final freshInitialErrors = _checkInitialGraph(freshGraph, mode);
+      if (freshInitialErrors.isNotEmpty) {
+        return errorResult(
+          code: 1,
+          json: json,
+          diagnostics: freshInitialErrors,
+        );
+      }
+      final freshView = GuardedView(graph: freshGraph, records: freshRecords);
+      final finalDecision = await continuation.onFreshGraph!(freshView);
+      switch (finalDecision) {
+        case GuardedDone(:final result):
+          return result;
+        case GuardedPublish():
+          return await _publishInLock(
+            writeSnapshot: writeSnapshot,
+            publish: finalDecision,
+            existingRecords: freshRecords,
+            dryRun: false,
+            json: json,
+            checkConfig: false,
+          );
+        case GuardedStage():
+          throw StateError('Nested staged execution is not allowed.');
+      }
+    });
+  }
+
+  Future<Result> execute({
     required Store readStore,
     required Store publicationStore,
     required GuardedMode mode,
@@ -324,7 +554,7 @@ class GuardedCommit {
     final requireStoreExists = mode != GuardedMode.createRoot;
 
     if (identical(readStore, publicationStore)) {
-      return await publicationStore.locked((snapshot) async {
+      final phase1 = await publicationStore.locked((snapshot) async {
         var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
         final initialErrors = _checkInitialGraph(graph, mode);
         if (initialErrors.isNotEmpty) {
@@ -334,7 +564,9 @@ class GuardedCommit {
               json: json,
               diagnostics: initialErrors,
             ),
-            handoff: null,
+            stage: null as GuardedStage?,
+            initialView: null as GuardedView?,
+            fingerprint: null as List<SnapshotFingerprintEntry>?,
           );
         }
         if (!dryRun) {
@@ -351,98 +583,59 @@ class GuardedCommit {
                 json: json,
                 diagnostics: [recovered.error!],
               ),
-              handoff: null,
+              stage: null as GuardedStage?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           }
           graph = recovered.graph;
         }
         final records = snapshot.list().toList();
-        final view = GuardedView(
-          graph: graph,
-          records: records,
-          fingerprint: snapshotFingerprint(records),
-        );
+        final view = GuardedView(graph: graph, records: records);
         final decision = await decide(view);
         switch (decision) {
           case GuardedDone(:final result):
-            return (result: result, handoff: null);
-          case GuardedHandoff<T>(:final payload):
-            return (result: null, handoff: payload);
-          case GuardedHandoff():
-            throw StateError('Unexpected handoff payload type');
-          case GuardedPublish():
-            final validation = validateCandidateInGraph(
-              codec: codec,
-              registry: registry,
-              candidate: decision.candidate,
-              existingRecords: records,
-              replaceId: decision.replaceId,
-              extraCreated: decision.generatedChildren,
-            );
-            if (validation.diagnostics.isNotEmpty) {
-              return (
-                result: errorResult(
-                  code: 1,
-                  json: json,
-                  diagnostics: validation.diagnostics,
-                ),
-                handoff: null,
-              );
-            }
-            if (dryRun) {
-              return (
-                result: decision.onCommitted(
-                  GuardedCommitted(
-                    id: decision.id,
-                    revision: validation.revision!,
-                    preview: true,
-                  ),
-                ),
-                handoff: null,
-              );
-            }
-            final configErr = await verifyConfigurationUnchanged(
-              location: decision.id,
-              initialSourceDigests: initialSourceDigests,
-              rereadSources: rereadSources,
-            );
-            if (configErr != null) {
-              return (
-                result: errorResult(
-                  code: 1,
-                  json: json,
-                  diagnostics: [configErr],
-                ),
-                handoff: null,
-              );
-            }
-            final stored = decision.replaceId == null
-                ? await snapshot.create(decision.candidate)
-                : await snapshot.replace(
-                    decision.replaceId!,
-                    decision.expectedRevision!,
-                    decision.candidate,
-                  );
-            for (final child in decision.generatedChildren) {
-              await snapshot.create(child);
-            }
-            final afterGraph = decision.needAfterGraph
-                ? _analyze(snapshot, requireStoreExists: true)
-                : null;
             return (
-              result: decision.onCommitted(
-                GuardedCommitted(
-                  id: decision.id,
-                  revision: stored.revision,
-                  preview: false,
-                  stored: stored,
-                  afterGraph: afterGraph,
-                ),
-              ),
-              handoff: null,
+              result: result,
+              stage: null as GuardedStage?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
+            );
+          case GuardedStage():
+            return (
+              result: null as Result?,
+              stage: decision,
+              initialView: view,
+              fingerprint: snapshotFingerprint(records),
+            );
+          case GuardedPublish():
+            final published = await _publishInLock(
+              writeSnapshot: snapshot,
+              publish: decision,
+              existingRecords: records,
+              dryRun: dryRun,
+              json: json,
+              checkConfig: true,
+            );
+            return (
+              result: published,
+              stage: null as GuardedStage?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
         }
       });
+
+      if (phase1.result != null) return phase1.result!;
+      return await _completeStage(
+        publicationStore: publicationStore,
+        mode: mode,
+        dryRun: dryRun,
+        json: json,
+        stage: phase1.stage!,
+        initialView: phase1.initialView!,
+        beforeFingerprint: phase1.fingerprint!,
+      );
     }
 
     var repairAttempted = false;
@@ -461,8 +654,9 @@ class GuardedCommit {
               json: json,
               diagnostics: initialErrors,
             ),
-            handoff: null as T?,
+            stage: null as GuardedStage?,
             publish: null as GuardedPublish?,
+            initialView: null as GuardedView?,
             fingerprint: null as List<SnapshotFingerprintEntry>?,
           );
         }
@@ -472,38 +666,34 @@ class GuardedCommit {
           return (
             needsRepair: true,
             result: null as Result?,
-            handoff: null as T?,
+            stage: null as GuardedStage?,
             publish: null as GuardedPublish?,
+            initialView: null as GuardedView?,
             fingerprint: null as List<SnapshotFingerprintEntry>?,
           );
         }
         final records = readSnapshot.list().toList();
-        final fp = snapshotFingerprint(records);
-        final view = GuardedView(
-          graph: graph,
-          records: records,
-          fingerprint: fp,
-        );
+        final view = GuardedView(graph: graph, records: records);
         final decision = await decide(view);
         switch (decision) {
           case GuardedDone(:final result):
             return (
               needsRepair: false,
               result: result,
-              handoff: null as T?,
+              stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
+              initialView: null as GuardedView?,
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
-          case GuardedHandoff<T>(:final payload):
+          case GuardedStage():
             return (
               needsRepair: false,
               result: null as Result?,
-              handoff: payload,
+              stage: decision,
               publish: null as GuardedPublish?,
-              fingerprint: null as List<SnapshotFingerprintEntry>?,
+              initialView: view,
+              fingerprint: snapshotFingerprint(records),
             );
-          case GuardedHandoff():
-            throw StateError('Unexpected handoff payload type');
           case GuardedPublish():
             final validation = validateCandidateInGraph(
               codec: codec,
@@ -521,8 +711,9 @@ class GuardedCommit {
                   json: json,
                   diagnostics: validation.diagnostics,
                 ),
-                handoff: null as T?,
+                stage: null as GuardedStage?,
                 publish: null as GuardedPublish?,
+                initialView: null as GuardedView?,
                 fingerprint: null as List<SnapshotFingerprintEntry>?,
               );
             }
@@ -536,17 +727,19 @@ class GuardedCommit {
                     preview: true,
                   ),
                 ),
-                handoff: null as T?,
+                stage: null as GuardedStage?,
                 publish: null as GuardedPublish?,
+                initialView: null as GuardedView?,
                 fingerprint: null as List<SnapshotFingerprintEntry>?,
               );
             }
             return (
               needsRepair: false,
               result: null as Result?,
-              handoff: null as T?,
+              stage: null as GuardedStage?,
               publish: decision,
-              fingerprint: fp,
+              initialView: view,
+              fingerprint: snapshotFingerprint(records),
             );
         }
       });
@@ -578,13 +771,25 @@ class GuardedCommit {
           return null;
         });
         if (repairErr != null) {
-          return (result: repairErr, handoff: null);
+          return repairErr;
         }
         continue;
       }
 
-      if (step.result != null || step.handoff != null) {
-        return (result: step.result, handoff: step.handoff);
+      if (step.result != null) {
+        return step.result!;
+      }
+
+      if (step.stage != null) {
+        return await _completeStage(
+          publicationStore: publicationStore,
+          mode: mode,
+          dryRun: dryRun,
+          json: json,
+          stage: step.stage!,
+          initialView: step.initialView!,
+          beforeFingerprint: step.fingerprint!,
+        );
       }
 
       final publish = step.publish!;
@@ -596,71 +801,30 @@ class GuardedCommit {
           rereadSources: rereadSources,
         );
         if (configErr != null) {
-          return (
-            result: errorResult(code: 1, json: json, diagnostics: [configErr]),
-            handoff: null,
-          );
+          return errorResult(code: 1, json: json, diagnostics: [configErr]);
         }
         final freshRecords = writeSnapshot.list().toList();
         if (!snapshotsEqual(beforeFp, snapshotFingerprint(freshRecords))) {
-          return (
-            result: errorResult(
-              code: 1,
-              json: json,
-              diagnostics: [
-                Diagnostic(
-                  location: publish.id,
-                  rule: 'store.snapshot_changed',
-                  reason: 'Store snapshot changed before commit; commit aborted without retry.',
-                  repair: 'Re-run the command.',
-                ),
-              ],
-            ),
-            handoff: null,
+          return errorResult(
+            code: 1,
+            json: json,
+            diagnostics: [
+              Diagnostic(
+                location: publish.id,
+                rule: 'store.snapshot_changed',
+                reason: 'Store snapshot changed before commit; commit aborted without retry.',
+                repair: 'Re-run the command.',
+              ),
+            ],
           );
         }
-        final validation = validateCandidateInGraph(
-          codec: codec,
-          registry: registry,
-          candidate: publish.candidate,
+        return await _publishInLock(
+          writeSnapshot: writeSnapshot,
+          publish: publish,
           existingRecords: freshRecords,
-          replaceId: publish.replaceId,
-          extraCreated: publish.generatedChildren,
-        );
-        if (validation.diagnostics.isNotEmpty) {
-          return (
-            result: errorResult(
-              code: 1,
-              json: json,
-              diagnostics: validation.diagnostics,
-            ),
-            handoff: null,
-          );
-        }
-        final stored = publish.replaceId == null
-            ? await writeSnapshot.create(publish.candidate)
-            : await writeSnapshot.replace(
-                publish.replaceId!,
-                publish.expectedRevision!,
-                publish.candidate,
-              );
-        for (final child in publish.generatedChildren) {
-          await writeSnapshot.create(child);
-        }
-        final afterGraph = publish.needAfterGraph
-            ? _analyze(writeSnapshot, requireStoreExists: true)
-            : null;
-        return (
-          result: publish.onCommitted(
-            GuardedCommitted(
-              id: publish.id,
-              revision: stored.revision,
-              preview: false,
-              stored: stored,
-              afterGraph: afterGraph,
-            ),
-          ),
-          handoff: null,
+          dryRun: false,
+          json: json,
+          checkConfig: false,
         );
       });
     }
