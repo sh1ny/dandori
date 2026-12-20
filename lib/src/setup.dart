@@ -17,6 +17,7 @@ const String _receiptFileName = '.dandori-skills-receipt.json';
 const String _stageDirName = '.dandori-skills-stage';
 const String _journalFileName = '.dandori-skills-setup-journal.json';
 const String _projectReceiptFileName = '.dandori-setup.json';
+const String _projectLockFileName = '.dandori-setup.lock';
 const String _agentsFileName = 'AGENTS.md';
 const int _setupDocumentMaxBytes = 1024 * 1024;
 const int _projectReceiptVersion = 1;
@@ -274,11 +275,12 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
 final String setupHelpText =
     'Usage:\n'
     '  dandori setup --agent <$setupAgentTargetPipe> [--agent ...] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n'
+    '  dandori setup --uninstall [--dry-run] [--json] [--root <dir>]\n'
     '  dandori setup --default-person <NAME> [--dry-run] [--json]\n'
     '  dandori setup --clear-person [--dry-run] [--json]\n';
 
-/// Executes `dandori setup` for explicit agent targets without requiring a store
-/// or launching any external plugin providers.
+/// Executes `dandori setup` for explicit agent targets or project-wide
+/// `--uninstall` without requiring a store or launching external plugins.
 Future<Result> runSetupCommand({
   required List<String> arguments,
   required String projectRoot,
@@ -296,10 +298,63 @@ Future<Result> runSetupCommand({
 
   final agents = <String>[];
   final seenAgents = <String>{};
+  var uninstall = false;
+  var seenJson = false;
+  var seenDryRun = false;
   var i = 1; // skip 'setup'
   while (i < arguments.length) {
     final token = arguments[i];
-    if (token == '--json' || token == '--dry-run') {
+    if (token == '--json') {
+      if (seenJson) {
+        return _setupError(
+          code: 2,
+          json: jsonRequested,
+          diagnostic: const Diagnostic(
+            location: 'setup',
+            field: 'json',
+            rule: 'cli.usage',
+            reason: 'Option "--json" cannot be repeated.',
+            repair: 'Pass "--json" at most once.',
+          ),
+        );
+      }
+      seenJson = true;
+      i++;
+      continue;
+    }
+    if (token == '--dry-run') {
+      if (seenDryRun) {
+        return _setupError(
+          code: 2,
+          json: jsonRequested,
+          diagnostic: const Diagnostic(
+            location: 'setup',
+            field: 'dry-run',
+            rule: 'cli.usage',
+            reason: 'Option "--dry-run" cannot be repeated.',
+            repair: 'Pass "--dry-run" at most once.',
+          ),
+        );
+      }
+      seenDryRun = true;
+      i++;
+      continue;
+    }
+    if (token == '--uninstall') {
+      if (uninstall) {
+        return _setupError(
+          code: 2,
+          json: jsonRequested,
+          diagnostic: const Diagnostic(
+            location: 'setup',
+            field: 'uninstall',
+            rule: 'cli.usage',
+            reason: 'Option "--uninstall" cannot be repeated.',
+            repair: 'Pass "--uninstall" at most once.',
+          ),
+        );
+      }
+      uninstall = true;
       i++;
       continue;
     }
@@ -356,8 +411,29 @@ Future<Result> runSetupCommand({
         rule: 'cli.usage',
         reason: 'Unexpected argument "$token" for setup.',
         repair:
-            'Run "dandori setup --agent <$setupAgentTargetPipe> [--dry-run] [--json]".',
+            'Run "dandori setup --agent <$setupAgentTargetPipe> [--dry-run] [--json]" or "dandori setup --uninstall".',
       ),
+    );
+  }
+
+  if (uninstall) {
+    if (agents.isNotEmpty) {
+      return _setupError(
+        code: 2,
+        json: jsonRequested,
+        diagnostic: const Diagnostic(
+          location: 'setup',
+          field: 'uninstall',
+          rule: 'cli.usage',
+          reason: 'Option "--uninstall" cannot be combined with "--agent".',
+          repair: 'Run "dandori setup --uninstall [--dry-run] [--json]".',
+        ),
+      );
+    }
+    return _runUninstallCommand(
+      projectRoot: projectRoot,
+      dryRun: dryRun,
+      jsonRequested: jsonRequested,
     );
   }
 
@@ -369,7 +445,8 @@ Future<Result> runSetupCommand({
         location: 'setup',
         field: 'agent',
         rule: 'cli.usage',
-        reason: 'Setup requires at least one "--agent" target.',
+        reason:
+            'Setup requires at least one "--agent" target or "--uninstall".',
         repair: 'Pass "--agent" with one or more of: $setupAgentTargetList.',
       ),
     );
@@ -416,146 +493,337 @@ Future<Result> runSetupCommand({
     );
   }
 
-  // Pre-flight check every target root, AGENTS.md, project receipt, and
-  // skill receipts before any write.
-  final rootPlans = <String, _RootPlan>{};
-  final journalPath = _journalPathFor(projectRoot);
-  final previousPendingRoots = _readJournalPendingRoots(journalPath);
+  Future<Result> executeInstall() async {
+    // Pre-flight check every target root, AGENTS.md, project receipt, and
+    // skill receipts before any write.
+    final rootPlans = <String, _RootPlan>{};
+    final journalPath = _journalPathFor(projectRoot);
+    final existingJournal = _readSetupJournal(journalPath);
+    final previousPendingRoots =
+        existingJournal?.pendingRoots ??
+        const <String, Map<String, Set<String>>>{};
 
-  final _ProjectReceipt? existingProjectReceipt;
-  final _AgentsBlockPlan agentsPlan;
-  try {
-    final projectReceiptPath = _resolveSafeDiskPath(
-      projectRoot,
-      const [_projectReceiptFileName],
-      label: 'Project setup receipt "$_projectReceiptFileName"',
-      allowMissing: true,
-    );
-    existingProjectReceipt = _readProjectReceipt(projectReceiptPath);
+    final _ProjectReceipt? existingProjectReceipt;
+    final _AgentsBlockPlan agentsPlan;
+    try {
+      if (existingJournal != null && existingJournal.operation != null) {
+        if (existingJournal.operation != 'install') {
+          throw FormatException(
+            'An interrupted "${existingJournal.operation}" setup journal exists at "$journalPath"; '
+            're-run the interrupted operation to recover before running install.',
+          );
+        }
+        if (existingJournal.targets != null &&
+            !_stringListsEqual(existingJournal.targets!, targetRoots)) {
+          throw FormatException(
+            'An interrupted install journal at "$journalPath" targets '
+            '${existingJournal.targets!.join(', ')}; re-run with the same targets to recover.',
+          );
+        }
+      }
 
-    final agentsPath = _resolveSafeDiskPath(
-      projectRoot,
-      const [_agentsFileName],
-      label: 'Project instructions "$_agentsFileName"',
-      allowMissing: true,
-    );
-    final existingAgentsBytes = _readBoundedRegularFile(
-      agentsPath,
-      label: 'Project instructions "$_agentsFileName"',
-    );
-    agentsPlan = _planAgentsBlockTransform(
-      existingBytes: existingAgentsBytes,
-      receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
-      receiptCreatedFile:
-          existingProjectReceipt?.instructionsCreatedFile ?? false,
-      remove: false,
-    );
+      final projectReceiptPath = _resolveSafeDiskPath(
+        projectRoot,
+        const [_projectReceiptFileName],
+        label: 'Project setup receipt "$_projectReceiptFileName"',
+        allowMissing: true,
+      );
+      existingProjectReceipt = _readProjectReceipt(projectReceiptPath);
 
-    for (final relRoot in targetRoots) {
-      rootPlans[relRoot] = _inspectRoot(
-        projectRoot: projectRoot,
-        relRoot: relRoot,
-        workflow: workflow,
-        journaledPins: previousPendingRoots[relRoot],
+      final agentsPath = _resolveSafeDiskPath(
+        projectRoot,
+        const [_agentsFileName],
+        label: 'Project instructions "$_agentsFileName"',
+        allowMissing: true,
+      );
+      final existingAgentsBytes = _readBoundedRegularFile(
+        agentsPath,
+        label: 'Project instructions "$_agentsFileName"',
+      );
+      if (existingJournal != null &&
+          existingJournal.instructionsBeforeRaw != null) {
+        final currentRaw = existingAgentsBytes == null
+            ? null
+            : sha256.convert(existingAgentsBytes).toString();
+        final matchesBefore =
+            currentRaw == existingJournal.instructionsBeforeRaw;
+        final matchesAfter = currentRaw == existingJournal.instructionsAfterRaw;
+        if (!matchesBefore && !matchesAfter) {
+          throw FormatException(
+            'Project instructions "$_agentsFileName" changed to an unexpected state '
+            'while recovering "$journalPath"; inspect it before retrying.',
+          );
+        }
+      }
+      agentsPlan = _planAgentsBlockTransform(
+        existingBytes: existingAgentsBytes,
+        receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
+        receiptCreatedFile:
+            existingProjectReceipt?.instructionsCreatedFile ?? false,
+        remove: false,
+      );
+
+      for (final relRoot in targetRoots) {
+        rootPlans[relRoot] = _inspectRoot(
+          projectRoot: projectRoot,
+          relRoot: relRoot,
+          workflow: workflow,
+          journaledPins: previousPendingRoots[relRoot],
+        );
+      }
+    } on FormatException catch (error) {
+      return _setupError(
+        code: 1,
+        json: jsonRequested,
+        diagnostic: Diagnostic(
+          location: 'setup',
+          rule: 'setup.refused',
+          reason: error.message,
+          repair: 'Resolve the local conflict or unsafe path and retry setup.',
+        ),
       );
     }
-  } on FormatException catch (error) {
-    return _setupError(
-      code: 1,
-      json: jsonRequested,
-      diagnostic: Diagnostic(
-        location: 'setup',
-        rule: 'setup.refused',
-        reason: error.message,
-        repair: 'Resolve the local conflict or unsafe path and retry setup.',
+
+    // Reconcile participating roots: drop stale missing roots from existing receipt,
+    // then union with current target roots.
+    final reconciledExistingRoots = <String>[
+      if (existingProjectReceipt != null)
+        for (final r in existingProjectReceipt.roots)
+          if (_skillRootExists(projectRoot, r)) r,
+    ];
+    final desiredRoots = <String>[
+      ...reconciledExistingRoots,
+      for (final r in targetRoots)
+        if (!reconciledExistingRoots.contains(r)) r,
+    ];
+    final desiredProjectReceipt = _ProjectReceipt(
+      version: _projectReceiptVersion,
+      roots: desiredRoots,
+      instructionsSha256: agentsPlan.newBlockDigest,
+      instructionsCreatedFile: agentsPlan.createdFile,
+    );
+    final projectReceiptNeedsWrite =
+        existingProjectReceipt == null ||
+        !existingProjectReceipt.equals(desiredProjectReceipt);
+
+    final skillsPayload = [
+      for (final s in workflow.skills)
+        {
+          'id': s.id,
+          'version': s.version,
+          'directory': s.directory,
+          'sha256': s.sha256,
+          'source': s.resourcePath ?? '${s.directory}/SKILL.md',
+        },
+    ];
+    final destinations = [
+      for (final relRoot in targetRoots)
+        for (final s in workflow.skills) ...[
+          '$relRoot/${s.id}/SKILL.md',
+          for (final name in s.files.keys) '$relRoot/${s.id}/$name',
+        ],
+    ];
+    final instructionsPayload = <String, Object?>{
+      'path': _agentsFileName,
+      'operation': agentsPlan.operation,
+      'adopted': agentsPlan.adopted,
+      'block': _currentAgentsBlockLf,
+    };
+    const trustNotice =
+        'Inspect project-supplied workflow skills before trusting or running them. '
+        'Keep .dandori-setup.json local and out of Git.';
+
+    if (dryRun) {
+      final data = <String, Object?>{
+        'workflow': workflow.id ?? 'default',
+        'dryRun': true,
+        'agents': agents,
+        'roots': targetRoots,
+        'skills': skillsPayload,
+        'destinations': destinations,
+        'instructions': instructionsPayload,
+        'localFiles': const [_projectReceiptFileName],
+        'writes': 0,
+        'updatedRoots': const <String>[],
+        'recoveredRoots': const <String>[],
+        'notice': trustNotice,
+      };
+      return (
+        code: 0,
+        out: jsonRequested
+            ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
+            : _renderSetupPlain(data),
+        err: '',
+      );
+    }
+
+    final rootsToPublish = [
+      for (final relRoot in targetRoots)
+        if (rootPlans[relRoot]!.needsWrite) relRoot,
+    ];
+    final agentsNeedsWrite =
+        agentsPlan.operation == 'create' || agentsPlan.operation == 'update';
+
+    if (rootsToPublish.isEmpty &&
+        existingJournal == null &&
+        !agentsNeedsWrite &&
+        !projectReceiptNeedsWrite) {
+      final data = <String, Object?>{
+        'workflow': workflow.id ?? 'default',
+        'dryRun': false,
+        'agents': agents,
+        'roots': targetRoots,
+        'skills': skillsPayload,
+        'destinations': destinations,
+        'instructions': instructionsPayload,
+        'localFiles': const [_projectReceiptFileName],
+        'writes': 0,
+        'updatedRoots': const <String>[],
+        'recoveredRoots': const <String>[],
+        'notice': trustNotice,
+      };
+      return (
+        code: 0,
+        out: jsonRequested
+            ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
+            : _renderSetupPlain(data),
+        err: '',
+      );
+    }
+
+    // Persist journal before publication so interruption can recover even after
+    // partial file renames inside a root or before project receipt write.
+    final remainingPending = <String, Map<String, Set<String>>>{
+      for (final entry in previousPendingRoots.entries)
+        entry.key: {
+          for (final p in entry.value.entries) p.key: Set<String>.from(p.value),
+        },
+    };
+    for (final relRoot in rootsToPublish) {
+      final rootPins = remainingPending.putIfAbsent(
+        relRoot,
+        () => <String, Set<String>>{},
+      );
+      for (final s in workflow.skills) {
+        rootPins.putIfAbsent(s.id, () => <String>{}).add(s.sha256);
+      }
+    }
+    final instructionsBeforeRaw = agentsPlan.originalBytes == null
+        ? null
+        : sha256.convert(agentsPlan.originalBytes!).toString();
+    final instructionsAfterRaw = agentsPlan.desiredBytes == null
+        ? null
+        : sha256.convert(agentsPlan.desiredBytes!).toString();
+    _writeSetupJournal(
+      journalPath,
+      _SetupJournal(
+        operation: 'install',
+        targets: targetRoots,
+        pendingRoots: remainingPending,
+        instructionsBeforeRaw: instructionsBeforeRaw,
+        instructionsAfterRaw: instructionsAfterRaw,
       ),
     );
-  }
 
-  // Reconcile participating roots: drop stale missing roots from existing receipt,
-  // then union with current target roots.
-  final reconciledExistingRoots = <String>[
-    if (existingProjectReceipt != null)
-      for (final r in existingProjectReceipt.roots)
-        if (_skillRootExists(projectRoot, r)) r,
-  ];
-  final desiredRoots = <String>[
-    ...reconciledExistingRoots,
-    for (final r in targetRoots)
-      if (!reconciledExistingRoots.contains(r)) r,
-  ];
-  final desiredProjectReceipt = _ProjectReceipt(
-    version: _projectReceiptVersion,
-    roots: desiredRoots,
-    instructionsSha256: agentsPlan.newBlockDigest,
-    instructionsCreatedFile: agentsPlan.createdFile,
-  );
-  final projectReceiptNeedsWrite =
-      existingProjectReceipt == null ||
-      !existingProjectReceipt.equals(desiredProjectReceipt);
+    final completedRoots = <String>[];
+    final updatedRoots = <String>[];
+    final recoveredRoots = <String>[];
+    var totalWrites = 0;
 
-  final skillsPayload = [
-    for (final s in workflow.skills)
-      {
-        'id': s.id,
-        'version': s.version,
-        'directory': s.directory,
-        'sha256': s.sha256,
-        'source': s.resourcePath ?? '${s.directory}/SKILL.md',
-      },
-  ];
-  final destinations = [
-    for (final relRoot in targetRoots)
-      for (final s in workflow.skills) ...[
-        '$relRoot/${s.id}/SKILL.md',
-        for (final name in s.files.keys) '$relRoot/${s.id}/$name',
-      ],
-  ];
-  final instructionsPayload = <String, Object?>{
-    'path': _agentsFileName,
-    'operation': agentsPlan.operation,
-    'adopted': agentsPlan.adopted,
-    'block': _currentAgentsBlockLf,
-  };
-  const trustNotice =
-      'Inspect project-supplied workflow skills before trusting or running them. '
-      'Keep .dandori-setup.json local and out of Git.';
+    try {
+      for (final relRoot in rootsToPublish) {
+        final plan = rootPlans[relRoot]!;
+        final writesForRoot = _publishRoot(
+          projectRoot: projectRoot,
+          relRoot: relRoot,
+          workflow: workflow,
+          plan: plan,
+        );
+        totalWrites += writesForRoot;
+        completedRoots.add(relRoot);
+        updatedRoots.add(relRoot);
+        if (plan.wasPendingInJournal) {
+          recoveredRoots.add(relRoot);
+        }
+        remainingPending.remove(relRoot);
+        _writeSetupJournal(
+          journalPath,
+          _SetupJournal(
+            operation: 'install',
+            targets: targetRoots,
+            pendingRoots: remainingPending,
+            instructionsBeforeRaw: instructionsBeforeRaw,
+            instructionsAfterRaw: instructionsAfterRaw,
+          ),
+        );
+      }
 
-  if (dryRun) {
-    final data = <String, Object?>{
-      'workflow': workflow.id ?? 'default',
-      'dryRun': true,
-      'agents': agents,
-      'roots': targetRoots,
-      'skills': skillsPayload,
-      'destinations': destinations,
-      'instructions': instructionsPayload,
-      'localFiles': const [_projectReceiptFileName],
-      'writes': 0,
-      'updatedRoots': const <String>[],
-      'recoveredRoots': const <String>[],
-      'notice': trustNotice,
-    };
-    return (
-      code: 0,
-      out: jsonRequested
-          ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
-          : _renderSetupPlain(data),
-      err: '',
-    );
-  }
+      if (agentsNeedsWrite) {
+        final agentsPath = _joinPath(projectRoot, _agentsFileName);
+        _replaceFileAtomicallyWithCheck(
+          targetPath: agentsPath,
+          expectedOriginalBytes: agentsPlan.originalBytes,
+          newBytes: agentsPlan.desiredBytes!,
+          label: 'Project instructions "$_agentsFileName"',
+        );
+        totalWrites++;
+      }
 
-  final rootsToPublish = [
-    for (final relRoot in targetRoots)
-      if (rootPlans[relRoot]!.needsWrite) relRoot,
-  ];
-  final agentsNeedsWrite =
-      agentsPlan.operation == 'create' || agentsPlan.operation == 'update';
+      if (projectReceiptNeedsWrite) {
+        final projectReceiptPath = _joinPath(
+          projectRoot,
+          _projectReceiptFileName,
+        );
+        _writeProjectReceiptAtomically(
+          projectReceiptPath,
+          desiredProjectReceipt,
+        );
+        totalWrites++;
+      }
 
-  if (rootsToPublish.isEmpty &&
-      previousPendingRoots.isEmpty &&
-      !agentsNeedsWrite &&
-      !projectReceiptNeedsWrite) {
+      if (remainingPending.isEmpty) {
+        _deleteFileIfExists(journalPath);
+      }
+    } on FormatException catch (error) {
+      return _setupError(
+        code: 1,
+        json: jsonRequested,
+        diagnostic: Diagnostic(
+          location: 'setup',
+          rule: 'setup.conflict',
+          reason: error.message,
+          repair: 'Inspect the concurrent change and re-run dandori setup.',
+        ),
+      );
+    } on FileSystemException catch (error) {
+      final diag = Diagnostic(
+        location: error.path ?? 'setup',
+        rule: 'setup.io',
+        reason: error.message,
+        repair:
+            'Resolve the filesystem fault and re-run dandori setup to recover.',
+      );
+      if (jsonRequested) {
+        return (
+          code: 3,
+          out:
+              '${jsonEncode({
+                'ok': false,
+                'data': null,
+                'completedRoots': completedRoots,
+                'errors': [diag.toJson()],
+              })}\n',
+          err: '',
+        );
+      }
+      return (
+        code: 3,
+        out: '',
+        err:
+            'Setup interrupted after completing ${completedRoots.join(', ')}: ${error.message}\n',
+      );
+    }
+
     final data = <String, Object?>{
       'workflow': workflow.id ?? 'default',
       'dryRun': false,
@@ -565,9 +833,9 @@ Future<Result> runSetupCommand({
       'destinations': destinations,
       'instructions': instructionsPayload,
       'localFiles': const [_projectReceiptFileName],
-      'writes': 0,
-      'updatedRoots': const <String>[],
-      'recoveredRoots': const <String>[],
+      'writes': totalWrites,
+      'updatedRoots': updatedRoots,
+      'recoveredRoots': recoveredRoots,
       'notice': trustNotice,
     };
     return (
@@ -579,139 +847,13 @@ Future<Result> runSetupCommand({
     );
   }
 
-  // Persist journal before multi-root publication so interruption can recover
-  // even after partial file renames inside a root. Preserve both previous and
-  // newly planned pins per skill ID until each journaled root completes.
-  final remainingPending = <String, Map<String, Set<String>>>{
-    for (final entry in previousPendingRoots.entries)
-      entry.key: {
-        for (final p in entry.value.entries) p.key: Set<String>.from(p.value),
-      },
-  };
-  for (final relRoot in rootsToPublish) {
-    final rootPins = remainingPending.putIfAbsent(
-      relRoot,
-      () => <String, Set<String>>{},
-    );
-    for (final s in workflow.skills) {
-      rootPins.putIfAbsent(s.id, () => <String>{}).add(s.sha256);
-    }
+  if (dryRun) {
+    return executeInstall();
   }
-  if (remainingPending.isNotEmpty) {
-    _writeJournal(journalPath, remainingPending);
-  }
-
-  final completedRoots = <String>[];
-  final updatedRoots = <String>[];
-  final recoveredRoots = <String>[];
-  var totalWrites = 0;
-
-  try {
-    for (final relRoot in rootsToPublish) {
-      final plan = rootPlans[relRoot]!;
-      final writesForRoot = _publishRoot(
-        projectRoot: projectRoot,
-        relRoot: relRoot,
-        workflow: workflow,
-        plan: plan,
-      );
-      totalWrites += writesForRoot;
-      completedRoots.add(relRoot);
-      updatedRoots.add(relRoot);
-      if (plan.wasPendingInJournal) {
-        recoveredRoots.add(relRoot);
-      }
-      remainingPending.remove(relRoot);
-      if (remainingPending.isEmpty) {
-        _deleteFileIfExists(journalPath);
-      } else {
-        _writeJournal(journalPath, remainingPending);
-      }
-    }
-
-    if (agentsNeedsWrite) {
-      final agentsPath = _joinPath(projectRoot, _agentsFileName);
-      _replaceFileAtomicallyWithCheck(
-        targetPath: agentsPath,
-        expectedOriginalBytes: agentsPlan.originalBytes,
-        newBytes: agentsPlan.desiredBytes!,
-        label: 'Project instructions "$_agentsFileName"',
-      );
-      totalWrites++;
-    }
-
-    if (projectReceiptNeedsWrite) {
-      final projectReceiptPath = _joinPath(
-        projectRoot,
-        _projectReceiptFileName,
-      );
-      _writeProjectReceiptAtomically(projectReceiptPath, desiredProjectReceipt);
-      totalWrites++;
-    }
-
-    if (remainingPending.isEmpty) {
-      _deleteFileIfExists(journalPath);
-    }
-  } on FormatException catch (error) {
-    return _setupError(
-      code: 1,
-      json: jsonRequested,
-      diagnostic: Diagnostic(
-        location: 'setup',
-        rule: 'setup.conflict',
-        reason: error.message,
-        repair: 'Inspect the concurrent change and re-run dandori setup.',
-      ),
-    );
-  } on FileSystemException catch (error) {
-    final diag = Diagnostic(
-      location: error.path ?? 'setup',
-      rule: 'setup.io',
-      reason: error.message,
-      repair:
-          'Resolve the filesystem fault and re-run dandori setup to recover.',
-    );
-    if (jsonRequested) {
-      return (
-        code: 3,
-        out:
-            '${jsonEncode({
-              'ok': false,
-              'data': null,
-              'completedRoots': completedRoots,
-              'errors': [diag.toJson()],
-            })}\n',
-        err: '',
-      );
-    }
-    return (
-      code: 3,
-      out: '',
-      err:
-          'Setup interrupted after completing ${completedRoots.join(', ')}: ${error.message}\n',
-    );
-  }
-
-  final data = <String, Object?>{
-    'workflow': workflow.id ?? 'default',
-    'dryRun': false,
-    'agents': agents,
-    'roots': targetRoots,
-    'skills': skillsPayload,
-    'destinations': destinations,
-    'instructions': instructionsPayload,
-    'localFiles': const [_projectReceiptFileName],
-    'writes': totalWrites,
-    'updatedRoots': updatedRoots,
-    'recoveredRoots': recoveredRoots,
-    'notice': trustNotice,
-  };
-  return (
-    code: 0,
-    out: jsonRequested
-        ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
-        : _renderSetupPlain(data),
-    err: '',
+  return _withProjectSetupLock(
+    projectRoot: projectRoot,
+    jsonRequested: jsonRequested,
+    action: executeInstall,
   );
 }
 
@@ -1148,6 +1290,7 @@ Map<String, _ReceiptEntry> _readReceipt(String receiptPath) {
   }
   final result = <String, _ReceiptEntry>{};
   for (final entry in rawSkills.entries) {
+    _validateReceiptSkillId(entry.key, receiptPath);
     final val = entry.value;
     if (val is! Map<String, Object?> ||
         val['version'] is! String ||
@@ -1166,6 +1309,7 @@ Map<String, _ReceiptEntry> _readReceipt(String receiptPath) {
         );
       }
       for (final fEntry in rawFiles.entries) {
+        validateSkillCompanionName(fEntry.key, entry.key);
         if (fEntry.value is! String) {
           throw FormatException(
             'Setup receipt "$receiptPath" has invalid digest for "${entry.key}/${fEntry.key}".',
@@ -1193,57 +1337,102 @@ String _journalPathFor(String projectRoot) {
   return _joinPath(projectRoot, _journalFileName);
 }
 
-Map<String, Map<String, Set<String>>> _readJournalPendingRoots(
-  String journalPath,
-) {
-  final type = FileSystemEntity.typeSync(journalPath, followLinks: false);
-  if (type != FileSystemEntityType.file) return const {};
-  try {
-    final decoded = jsonDecode(File(journalPath).readAsStringSync());
-    if (decoded is Map<String, Object?>) {
-      final raw = decoded['pendingRoots'];
-      if (raw is Map<String, Object?>) {
-        final result = <String, Map<String, Set<String>>>{};
-        for (final entry in raw.entries) {
-          final pins = <String, Set<String>>{};
-          if (entry.value is Map<String, Object?>) {
-            for (final p in (entry.value as Map<String, Object?>).entries) {
-              if (p.value is String) {
-                pins[p.key] = {p.value as String};
-              } else if (p.value is List) {
-                pins[p.key] = {
-                  for (final v in (p.value as List).whereType<String>()) v,
-                };
-              }
-            }
-          }
-          result[entry.key] = pins;
-        }
-        return result;
-      }
-      if (raw is List) {
-        return {for (final r in raw.whereType<String>()) r: const {}};
-      }
-    }
-  } catch (_) {}
-  return const {};
+class _SetupJournal {
+  const _SetupJournal({
+    this.operation,
+    this.targets,
+    required this.pendingRoots,
+    this.instructionsBeforeRaw,
+    this.instructionsAfterRaw,
+  });
+
+  final String?
+  operation; // null for legacy v1 journal; 'install' | 'uninstall'
+  final List<String>? targets;
+  final Map<String, Map<String, Set<String>>> pendingRoots;
+  final String? instructionsBeforeRaw;
+  final String? instructionsAfterRaw;
 }
 
-void _writeJournal(
-  String journalPath,
-  Map<String, Map<String, Set<String>>> pendingRoots,
-) {
-  final serialized = <String, Map<String, List<String>>>{
-    for (final entry in pendingRoots.entries)
+_SetupJournal? _readSetupJournal(String journalPath) {
+  final type = FileSystemEntity.typeSync(journalPath, followLinks: false);
+  if (type == FileSystemEntityType.notFound) return null;
+  if (type != FileSystemEntityType.file) {
+    throw FormatException(
+      'Setup journal "$journalPath" is not a regular file.',
+    );
+  }
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(File(journalPath).readAsStringSync());
+  } catch (e) {
+    throw FormatException('Corrupt setup journal "$journalPath": $e');
+  }
+  if (decoded is! Map<String, Object?>) {
+    throw FormatException(
+      'Setup journal "$journalPath" must be a JSON object.',
+    );
+  }
+  final operation = decoded['operation'] as String?;
+  final rawTargets = decoded['targets'];
+  final targets = rawTargets is List
+      ? rawTargets.whereType<String>().toList()
+      : null;
+  final instructionsBeforeRaw = decoded['instructionsBeforeRaw'] as String?;
+  final instructionsAfterRaw = decoded['instructionsAfterRaw'] as String?;
+
+  final pendingRoots = <String, Map<String, Set<String>>>{};
+  final raw = decoded['pendingRoots'];
+  if (raw is Map<String, Object?>) {
+    for (final entry in raw.entries) {
+      final pins = <String, Set<String>>{};
+      if (entry.value is Map<String, Object?>) {
+        for (final p in (entry.value as Map<String, Object?>).entries) {
+          if (p.value is String) {
+            pins[p.key] = {p.value as String};
+          } else if (p.value is List) {
+            pins[p.key] = {
+              for (final v in (p.value as List).whereType<String>()) v,
+            };
+          }
+        }
+      }
+      pendingRoots[entry.key] = pins;
+    }
+  } else if (raw is List) {
+    for (final r in raw.whereType<String>()) {
+      pendingRoots[r] = const {};
+    }
+  }
+
+  return _SetupJournal(
+    operation: operation,
+    targets: targets,
+    pendingRoots: pendingRoots,
+    instructionsBeforeRaw: instructionsBeforeRaw,
+    instructionsAfterRaw: instructionsAfterRaw,
+  );
+}
+
+void _writeSetupJournal(String journalPath, _SetupJournal journal) {
+  final serializedPending = <String, Map<String, List<String>>>{
+    for (final entry in journal.pendingRoots.entries)
       entry.key: {
         for (final p in entry.value.entries) p.key: p.value.toList()..sort(),
       },
   };
+  final payload = <String, Object?>{
+    'version': 2,
+    if (journal.operation != null) 'operation': journal.operation,
+    if (journal.targets != null) 'targets': journal.targets,
+    'pendingRoots': serializedPending,
+    if (journal.instructionsBeforeRaw != null)
+      'instructionsBeforeRaw': journal.instructionsBeforeRaw,
+    if (journal.instructionsAfterRaw != null)
+      'instructionsAfterRaw': journal.instructionsAfterRaw,
+  };
   final file = File(journalPath);
-  file.writeAsStringSync(
-    '${jsonEncode({'pendingRoots': serialized})}\n',
-    flush: true,
-  );
+  file.writeAsStringSync('${jsonEncode(payload)}\n', flush: true);
 }
 
 void _deleteFileIfExists(String path) {
@@ -1839,4 +2028,515 @@ void _writeFileAtomicallySameDir(String targetPath, List<int> bytes) {
     _deleteFileIfExists(tempFile.path);
     rethrow;
   }
+}
+
+final RegExp _receiptSkillIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+void _validateReceiptSkillId(String id, String receiptPath) {
+  if (id.isEmpty ||
+      id == '.' ||
+      id == '..' ||
+      id.contains('/') ||
+      id.contains(r'\') ||
+      !_receiptSkillIdPattern.hasMatch(id)) {
+    throw FormatException(
+      'Setup receipt "$receiptPath" contains unsafe skill ID "$id".',
+    );
+  }
+}
+
+bool _stringListsEqual(List<String> a, List<String> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+void _deleteFileWithCheck({
+  required String targetPath,
+  required List<int>? expectedOriginalBytes,
+  required String label,
+}) {
+  final currentBytes = _readBoundedRegularFile(targetPath, label: label);
+  if (!_bytesEqual(currentBytes, expectedOriginalBytes)) {
+    throw FormatException(
+      '$label "$targetPath" changed concurrently before removal; aborting without deleting.',
+    );
+  }
+  if (currentBytes != null) {
+    File(targetPath).deleteSync();
+  }
+}
+
+Future<Result> _withProjectSetupLock({
+  required String projectRoot,
+  required bool jsonRequested,
+  required Future<Result> Function() action,
+}) async {
+  final lockPath = _joinPath(projectRoot, _projectLockFileName);
+  final lockType = FileSystemEntity.typeSync(lockPath, followLinks: false);
+  if (lockType == FileSystemEntityType.link) {
+    return _setupError(
+      code: 1,
+      json: jsonRequested,
+      diagnostic: Diagnostic(
+        location: lockPath,
+        rule: 'setup.refused',
+        reason: 'Setup lock "$lockPath" must not be a symbolic link.',
+        repair: 'Remove the symbolic link at "$lockPath" and retry.',
+      ),
+    );
+  }
+  if (lockType != FileSystemEntityType.notFound &&
+      lockType != FileSystemEntityType.file) {
+    return _setupError(
+      code: 1,
+      json: jsonRequested,
+      diagnostic: Diagnostic(
+        location: lockPath,
+        rule: 'setup.refused',
+        reason: 'Setup lock "$lockPath" is not a regular file.',
+        repair: 'Remove the conflicting entry at "$lockPath" and retry.',
+      ),
+    );
+  }
+
+  RandomAccessFile? handle;
+  try {
+    handle = File(lockPath).openSync(mode: FileMode.write);
+    handle.lockSync(FileLock.exclusive);
+  } on FileSystemException catch (error) {
+    if (handle != null) {
+      try {
+        handle.closeSync();
+      } on FileSystemException {
+        // Best-effort close.
+      }
+    }
+    return _setupError(
+      code: 3,
+      json: jsonRequested,
+      diagnostic: Diagnostic(
+        location: lockPath,
+        rule: 'setup.locked',
+        reason: 'Failed to lock setup at "$lockPath": ${error.message}',
+        repair: 'Wait for the other dandori setup process to finish and retry.',
+      ),
+    );
+  }
+
+  try {
+    return await action();
+  } finally {
+    try {
+      handle.unlockSync();
+    } on FileSystemException {
+      // Best-effort unlock.
+    }
+    try {
+      handle.closeSync();
+    } on FileSystemException {
+      // Best-effort close.
+    }
+    try {
+      if (FileSystemEntity.typeSync(lockPath, followLinks: false) ==
+          FileSystemEntityType.file) {
+        File(lockPath).deleteSync();
+      }
+    } on FileSystemException {
+      // Best-effort cleanup.
+    }
+  }
+}
+
+class _UninstallRootPlan {
+  const _UninstallRootPlan({
+    required this.relRoot,
+    required this.absRoot,
+    required this.receiptPath,
+    required this.receiptExists,
+    required this.entries,
+    required this.destinations,
+  });
+
+  final String relRoot;
+  final String absRoot;
+  final String receiptPath;
+  final bool receiptExists;
+  final Map<String, _ReceiptEntry> entries;
+  final List<String> destinations;
+}
+
+Future<Result> _runUninstallCommand({
+  required String projectRoot,
+  required bool dryRun,
+  required bool jsonRequested,
+}) async {
+  Future<Result> executeUninstall() async {
+    final journalPath = _journalPathFor(projectRoot);
+    final _SetupJournal? existingJournal;
+    final _ProjectReceipt? existingProjectReceipt;
+    final _AgentsBlockPlan agentsPlan;
+    final rootPlans = <_UninstallRootPlan>[];
+
+    try {
+      existingJournal = _readSetupJournal(journalPath);
+      if (existingJournal != null && existingJournal.operation != 'uninstall') {
+        throw FormatException(
+          'An interrupted "${existingJournal.operation ?? 'install'}" setup journal exists at "$journalPath"; '
+          're-run the interrupted install before uninstalling.',
+        );
+      }
+
+      final projectReceiptPath = _resolveSafeDiskPath(
+        projectRoot,
+        const [_projectReceiptFileName],
+        label: 'Project setup receipt "$_projectReceiptFileName"',
+        allowMissing: true,
+      );
+      existingProjectReceipt = _readProjectReceipt(projectReceiptPath);
+
+      final agentsPath = _resolveSafeDiskPath(
+        projectRoot,
+        const [_agentsFileName],
+        label: 'Project instructions "$_agentsFileName"',
+        allowMissing: true,
+      );
+      final existingAgentsBytes = _readBoundedRegularFile(
+        agentsPath,
+        label: 'Project instructions "$_agentsFileName"',
+      );
+      if (existingJournal != null &&
+          existingJournal.instructionsBeforeRaw != null) {
+        final currentRaw = existingAgentsBytes == null
+            ? null
+            : sha256.convert(existingAgentsBytes).toString();
+        final matchesBefore =
+            currentRaw == existingJournal.instructionsBeforeRaw;
+        final matchesAfter = currentRaw == existingJournal.instructionsAfterRaw;
+        if (!matchesBefore && !matchesAfter) {
+          throw FormatException(
+            'Project instructions "$_agentsFileName" changed to an unexpected state '
+            'while recovering uninstall journal "$journalPath".',
+          );
+        }
+      }
+      agentsPlan = _planAgentsBlockTransform(
+        existingBytes: existingAgentsBytes,
+        receiptBlockDigest: existingProjectReceipt?.instructionsSha256,
+        receiptCreatedFile:
+            existingProjectReceipt?.instructionsCreatedFile ?? false,
+        remove: true,
+      );
+
+      final candidateRoots = <String>[
+        for (final r in _knownSkillRoots.toList()..sort()) r,
+      ];
+      for (final relRoot in candidateRoots) {
+        final absRoot = _resolveSafeDiskPath(
+          projectRoot,
+          relRoot.split('/'),
+          label: 'Installation root "$relRoot"',
+          allowMissing: true,
+        );
+        final rootType = FileSystemEntity.typeSync(absRoot, followLinks: false);
+        if (rootType == FileSystemEntityType.notFound) {
+          continue;
+        }
+        if (rootType != FileSystemEntityType.directory) {
+          throw FormatException(
+            'Installation root "$absRoot" exists and is not a directory.',
+          );
+        }
+        final receiptPath = _joinPath(absRoot, _receiptFileName);
+        final receiptExists =
+            FileSystemEntity.typeSync(receiptPath, followLinks: false) !=
+            FileSystemEntityType.notFound;
+        final entries = _readReceipt(receiptPath);
+        final destinations = <String>[];
+        for (final entry in entries.entries) {
+          final skillId = entry.key;
+          final skillFilePath = _resolveSafeDiskPath(
+            absRoot,
+            [skillId, 'SKILL.md'],
+            label: 'Managed skill "$relRoot/$skillId/SKILL.md"',
+            allowMissing: true,
+          );
+          final skillType = FileSystemEntity.typeSync(
+            skillFilePath,
+            followLinks: false,
+          );
+          if (skillType == FileSystemEntityType.file) {
+            if (_digestFileLf(skillFilePath) != entry.value.installedSha256) {
+              throw FormatException(
+                'Managed skill "$relRoot/$skillId/SKILL.md" has local edits; '
+                'revert or remove it before running dandori setup --uninstall.',
+              );
+            }
+            destinations.add('$relRoot/$skillId/SKILL.md');
+          } else if (skillType != FileSystemEntityType.notFound) {
+            throw FormatException(
+              'Managed skill path "$skillFilePath" is not a regular file.',
+            );
+          }
+
+          for (final comp in entry.value.files.entries) {
+            final compPath = _resolveSafeDiskPath(
+              absRoot,
+              [skillId, comp.key],
+              label: 'Managed skill companion "$relRoot/$skillId/${comp.key}"',
+              allowMissing: true,
+            );
+            final compType = FileSystemEntity.typeSync(
+              compPath,
+              followLinks: false,
+            );
+            if (compType == FileSystemEntityType.file) {
+              if (_digestFileLf(compPath) != comp.value) {
+                throw FormatException(
+                  'Managed skill file "$relRoot/$skillId/${comp.key}" has local edits; '
+                  'revert or remove it before running dandori setup --uninstall.',
+                );
+              }
+              destinations.add('$relRoot/$skillId/${comp.key}');
+            } else if (compType != FileSystemEntityType.notFound) {
+              throw FormatException(
+                'Managed skill file "$compPath" is not a regular file.',
+              );
+            }
+          }
+        }
+        if (receiptExists || entries.isNotEmpty) {
+          rootPlans.add(
+            _UninstallRootPlan(
+              relRoot: relRoot,
+              absRoot: absRoot,
+              receiptPath: receiptPath,
+              receiptExists: receiptExists,
+              entries: entries,
+              destinations: destinations,
+            ),
+          );
+        }
+      }
+    } on FormatException catch (error) {
+      return _setupError(
+        code: 1,
+        json: jsonRequested,
+        diagnostic: Diagnostic(
+          location: 'setup',
+          rule: 'setup.refused',
+          reason: error.message,
+          repair:
+              'Resolve the local conflict or unsafe path and retry uninstall.',
+        ),
+      );
+    }
+
+    final allDestinations = <String>[
+      for (final rp in rootPlans) ...rp.destinations,
+    ];
+    final instructionsPayload = <String, Object?>{
+      'path': _agentsFileName,
+      'operation': agentsPlan.operation,
+      'adopted': agentsPlan.adopted,
+    };
+    const notice =
+        'Uninstall leaves your saved account person preference alone.';
+
+    if (dryRun) {
+      final data = <String, Object?>{
+        'operation': 'uninstall',
+        'dryRun': true,
+        'roots': [for (final rp in rootPlans) rp.relRoot],
+        'destinations': allDestinations,
+        'instructions': instructionsPayload,
+        'localFiles': const [_projectReceiptFileName],
+        'writes': 0,
+        'notice': notice,
+      };
+      return (
+        code: 0,
+        out: jsonRequested
+            ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
+            : _renderSetupPlain(data),
+        err: '',
+      );
+    }
+
+    final agentsNeedsChange = agentsPlan.operation == 'remove';
+    final hasProjectReceipt = existingProjectReceipt != null;
+    if (rootPlans.isEmpty &&
+        !agentsNeedsChange &&
+        !hasProjectReceipt &&
+        existingJournal == null) {
+      final data = <String, Object?>{
+        'operation': 'uninstall',
+        'dryRun': false,
+        'roots': const <String>[],
+        'destinations': const <String>[],
+        'instructions': instructionsPayload,
+        'localFiles': const [_projectReceiptFileName],
+        'writes': 0,
+        'notice': notice,
+      };
+      return (
+        code: 0,
+        out: jsonRequested
+            ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
+            : _renderSetupPlain(data),
+        err: '',
+      );
+    }
+
+    final instructionsBeforeRaw = agentsPlan.originalBytes == null
+        ? null
+        : sha256.convert(agentsPlan.originalBytes!).toString();
+    final instructionsAfterRaw = agentsPlan.desiredBytes == null
+        ? null
+        : sha256.convert(agentsPlan.desiredBytes!).toString();
+    _writeSetupJournal(
+      journalPath,
+      _SetupJournal(
+        operation: 'uninstall',
+        targets: [for (final rp in rootPlans) rp.relRoot],
+        pendingRoots: const {},
+        instructionsBeforeRaw: instructionsBeforeRaw,
+        instructionsAfterRaw: instructionsAfterRaw,
+      ),
+    );
+
+    var totalWrites = 0;
+    try {
+      for (final rp in rootPlans) {
+        for (final entry in rp.entries.entries) {
+          final skillId = entry.key;
+          final skillDirPath = _joinPath(rp.absRoot, skillId);
+          final skillFilePath = _joinPath(skillDirPath, 'SKILL.md');
+          if (FileSystemEntity.typeSync(skillFilePath, followLinks: false) ==
+              FileSystemEntityType.file) {
+            if (_digestFileLf(skillFilePath) != entry.value.installedSha256) {
+              throw FormatException(
+                'Managed skill "$skillFilePath" changed concurrently before removal.',
+              );
+            }
+            File(skillFilePath).deleteSync();
+            totalWrites++;
+          }
+          for (final comp in entry.value.files.entries) {
+            final compPath = _joinPath(skillDirPath, comp.key);
+            if (FileSystemEntity.typeSync(compPath, followLinks: false) ==
+                FileSystemEntityType.file) {
+              if (_digestFileLf(compPath) != comp.value) {
+                throw FormatException(
+                  'Managed skill file "$compPath" changed concurrently before removal.',
+                );
+              }
+              File(compPath).deleteSync();
+              totalWrites++;
+            }
+          }
+          final skillDir = Directory(skillDirPath);
+          if (FileSystemEntity.typeSync(skillDirPath, followLinks: false) ==
+                  FileSystemEntityType.directory &&
+              skillDir.listSync().isEmpty) {
+            skillDir.deleteSync();
+          }
+        }
+        if (rp.receiptExists &&
+            FileSystemEntity.typeSync(rp.receiptPath, followLinks: false) ==
+                FileSystemEntityType.file) {
+          File(rp.receiptPath).deleteSync();
+          totalWrites++;
+        }
+        final rootDir = Directory(rp.absRoot);
+        if (FileSystemEntity.typeSync(rp.absRoot, followLinks: false) ==
+                FileSystemEntityType.directory &&
+            rootDir.listSync().isEmpty) {
+          rootDir.deleteSync();
+        }
+      }
+
+      if (agentsNeedsChange) {
+        final agentsPath = _joinPath(projectRoot, _agentsFileName);
+        if (agentsPlan.deleteFile) {
+          _deleteFileWithCheck(
+            targetPath: agentsPath,
+            expectedOriginalBytes: agentsPlan.originalBytes,
+            label: 'Project instructions "$_agentsFileName"',
+          );
+        } else {
+          _replaceFileAtomicallyWithCheck(
+            targetPath: agentsPath,
+            expectedOriginalBytes: agentsPlan.originalBytes,
+            newBytes: agentsPlan.desiredBytes!,
+            label: 'Project instructions "$_agentsFileName"',
+          );
+        }
+        totalWrites++;
+      }
+
+      final projectReceiptPath = _joinPath(
+        projectRoot,
+        _projectReceiptFileName,
+      );
+      if (FileSystemEntity.typeSync(projectReceiptPath, followLinks: false) ==
+          FileSystemEntityType.file) {
+        File(projectReceiptPath).deleteSync();
+        totalWrites++;
+      }
+
+      _deleteFileIfExists(journalPath);
+    } on FormatException catch (error) {
+      return _setupError(
+        code: 1,
+        json: jsonRequested,
+        diagnostic: Diagnostic(
+          location: 'setup',
+          rule: 'setup.conflict',
+          reason: error.message,
+          repair: 'Inspect the concurrent change and re-run dandori setup --uninstall.',
+        ),
+      );
+    } on FileSystemException catch (error) {
+      return _setupError(
+        code: 3,
+        json: jsonRequested,
+        diagnostic: Diagnostic(
+          location: error.path ?? 'setup',
+          rule: 'setup.io',
+          reason: error.message,
+          repair: 'Resolve the filesystem fault and re-run dandori setup --uninstall.',
+        ),
+      );
+    }
+
+    final data = <String, Object?>{
+      'operation': 'uninstall',
+      'dryRun': false,
+      'roots': [for (final rp in rootPlans) rp.relRoot],
+      'destinations': allDestinations,
+      'instructions': instructionsPayload,
+      'localFiles': const [_projectReceiptFileName],
+      'writes': totalWrites,
+      'notice': notice,
+    };
+    return (
+      code: 0,
+      out: jsonRequested
+          ? '${jsonEncode({'ok': true, 'data': data, 'errors': const <Object>[]})}\n'
+          : _renderSetupPlain(data),
+      err: '',
+    );
+  }
+
+  if (dryRun) {
+    return executeUninstall();
+  }
+  return _withProjectSetupLock(
+    projectRoot: projectRoot,
+    jsonRequested: jsonRequested,
+    action: executeUninstall,
+  );
 }

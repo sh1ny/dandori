@@ -207,11 +207,28 @@ Future<int> runCli(
     }
 
     // Read optional project configuration (.dandori/workflow.yaml) without
-    // ever following a symbolic link or junction.
+    // ever following a symbolic link or junction. Project-wide uninstall never
+    // loads workflows or patches.
     final configRoot = rootPath ?? cwd.path;
+    final isSetupUninstall = isSetup && forwarded.contains('--uninstall');
+    if (isSetupUninstall && (patchArgs.isNotEmpty || pluginGrants.isNotEmpty)) {
+      return await emit(
+        _cliError(
+          code: 2,
+          json: jsonRequested,
+          diagnostic: const Diagnostic(
+            location: 'setup',
+            field: 'uninstall',
+            rule: 'cli.usage',
+            reason: 'Option "--uninstall" cannot be combined with "--patch" or "--plugin".',
+            repair: 'Run "dandori setup --uninstall [--dry-run] [--json] [--root <dir>]".',
+          ),
+        ),
+      );
+    }
     WorkflowSource? projectSource;
     String? projectDiskPath;
-    if (rootPath != null || isSetup) {
+    if (!isSetupUninstall && (rootPath != null || isSetup)) {
       projectSource = await _readProjectWorkflow(configRoot);
       if (projectSource != null) {
         projectDiskPath = projectSource.name;
