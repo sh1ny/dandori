@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../dandori.dart';
 import 'checks.dart' show defaultCheckRegistry;
+import 'configuration.dart' show WorkflowComposer, composeEffectiveWorkflow;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
 import 'integrity.dart';
@@ -45,6 +46,7 @@ typedef ExtractedHostFlags = ({
 Future<int> runCli(
   List<String> arguments, {
   Directory? workingDirectory,
+  WorkflowComposer compose = composeEffectiveWorkflow,
   Terminal terminal = const StdioTerminal(),
   DateTime Function()? now,
   Store Function(String root)? openStore,
@@ -163,17 +165,19 @@ Future<int> runCli(
           for (var i = 0; i < patchSources.length; i++)
             (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
         ],
+        compose: compose,
       );
       return await emit(result);
     }
 
     final capturedRootPath = rootPath;
     final hadProjectSource = projectSource != null;
-    Future<List<WorkflowSource>> rereadSources() async {
+    Future<List<WorkflowSource>> rereadSources(
+      List<BoundDiskSkillResource> boundResources,
+    ) async {
       final list = <WorkflowSource>[];
-      WorkflowSource? currentProject;
       if (capturedRootPath != null) {
-        currentProject = await _readProjectWorkflow(capturedRootPath);
+        final currentProject = await _readProjectWorkflow(capturedRootPath);
         if (currentProject != null) {
           list.add(currentProject);
         } else if (hadProjectSource) {
@@ -186,39 +190,31 @@ Future<int> runCli(
           );
         }
       }
-      final currentPatches = <({WorkflowSource source, String fullPath})>[];
       for (final p in resolvedPatches) {
         final bytes = await _readExplicitPatch(p.displayName, p.fullPath);
-        final src = (name: p.displayName, bytes: bytes);
-        list.add(src);
-        currentPatches.add((source: src, fullPath: p.fullPath));
+        list.add((name: p.displayName, bytes: bytes));
       }
-      final currentSkills = await collectDiskSkillResources(
-        project: currentProject,
-        projectDiskPath: currentProject?.name,
-        patches: currentPatches,
-      );
-      list.addAll(currentSkills);
+      for (final entry in boundResources) {
+        list.add(
+          await rereadDiskSkillResource(entry.resourcePath, entry.location),
+        );
+      }
       return list;
     }
 
     final ConfiguredWorkflow configured;
     try {
-      final diskSkillResources = await collectDiskSkillResources(
+      configured = await loadDiskWorkflow(
         project: projectSource,
         projectDiskPath: projectDiskPath,
         patches: [
           for (var i = 0; i < patchSources.length; i++)
             (source: patchSources[i], fullPath: resolvedPatches[i].fullPath),
         ],
-      );
-      configured = await loadWorkflow(
-        project: projectSource,
         comparison: rootPath != null ? gitComparison(rootPath) : null,
-        resources: diskSkillResources,
-        patches: patchSources,
         plugins: pluginGrants,
         projectRoot: rootPath,
+        compose: compose,
         rereadSources: rereadSources,
       );
     } on FormatException catch (error) {

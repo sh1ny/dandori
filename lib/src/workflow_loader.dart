@@ -344,8 +344,9 @@ compileWorkflowNodeAsync(
 compileWorkflowNodeForSetup(
   YamlMapNode root, {
   Map<String, List<int>> resources = const {},
+  List<({String name, String sha256})> policySources = const [],
 }) {
-  final compiler = _WorkflowCompiler(root);
+  final compiler = _WorkflowCompiler(root, policySources: policySources);
   final parsed = compiler.compile();
   return resolveWorkflowSkills(parsed.workflow, resources);
 }

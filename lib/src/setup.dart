@@ -9,71 +9,65 @@ import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
 import 'workflow_loader.dart';
-import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
 const String _receiptFileName = '.dandori-skills-receipt.json';
 const String _stageDirName = '.dandori-skills-stage';
 const String _journalFileName = '.dandori-skills-setup-journal.json';
 
-/// Collects non-bundled skill `SKILL.md` resources from disk relative to their
-/// declaring YAML layer, strictly rejecting symbolic links and junctions.
-Future<List<WorkflowSource>> collectDiskSkillResources({
-  WorkflowSource? project,
-  String? projectDiskPath,
-  List<({WorkflowSource source, String fullPath})> patches = const [],
-}) async {
-  yaml_subset.YamlMapNode baseNode;
-  final patchNodes = <yaml_subset.YamlMapNode>[];
-  final layerBaseDirs = <String, String>{};
+typedef DiskSkillResourceLocation = ({
+  String baseDir,
+  List<String> segments,
+  String label,
+});
 
-  if (project == null) {
-    baseNode = yaml_subset.parseWorkflowYamlNode((
-      name: 'default.yaml',
-      bytes: bundledWorkflowBytes,
-    ));
-  } else {
-    final parsedProject = yaml_subset.parseWorkflowYamlNode(project);
-    final typeNode = parsedProject['type'];
-    final docType = typeNode is yaml_subset.YamlScalarNode
-        ? typeNode.value
-        : null;
-    if (projectDiskPath != null) {
-      layerBaseDirs[normalizeResourcePath(project.name)] = File(projectDiskPath)
-          .parent
-          .path;
+typedef DiskSkillDiscovery = ({
+  List<WorkflowSource> resources,
+  Map<String, DiskSkillResourceLocation> locations,
+});
+
+typedef BoundDiskSkillResource = ({
+  String resourcePath,
+  DiskSkillResourceLocation location,
+});
+
+/// Binds compiler-ordered [referencedResourcePaths] to their discovered disk
+/// [locations] once at load time. Throws [StateError] naming the unmatched
+/// path if discovery and compilation disagree.
+List<BoundDiskSkillResource> bindDiskSkillResources(
+  List<String> referencedResourcePaths,
+  Map<String, DiskSkillResourceLocation> locations,
+) {
+  final bound = <BoundDiskSkillResource>[];
+  for (final resPath in referencedResourcePaths) {
+    final location = locations[normalizeResourcePath(resPath)];
+    if (location == null) {
+      throw StateError(
+        'Internal workflow resource mismatch: compiler referenced "$resPath", '
+        'which has no discovered disk location.',
+      );
     }
-    if (docType == 'patch') {
-      baseNode = yaml_subset.parseWorkflowYamlNode((
-        name: 'default.yaml',
-        bytes: bundledWorkflowBytes,
-      ));
-      patchNodes.add(parsedProject);
-    } else if (docType == 'workflow') {
-      baseNode = parsedProject;
-    } else {
-      // Let compileWorkflowNode report the exact located error.
-      return const [];
-    }
+    bound.add((resourcePath: resPath, location: location));
   }
+  return List<BoundDiskSkillResource>.unmodifiable(bound);
+}
 
-  for (final patch in patches) {
-    layerBaseDirs[normalizeResourcePath(patch.source.name)] = File(
-      patch.fullPath,
-    ).parent.path;
-    patchNodes.add(yaml_subset.parseWorkflowYamlNode(patch.source));
-  }
-
-  final effectiveNode = patchNodes.isEmpty
-      ? baseNode
-      : applyPatchLayers(baseNode, patchNodes).document;
-
-  final skillsNode = effectiveNode['skills'];
+/// Collects non-bundled skill `SKILL.md` and companion resources from disk
+/// relative to their declaring YAML layer, rejecting symbolic links and
+/// junctions.
+Future<DiskSkillDiscovery> collectDiskSkillResources(
+  EffectiveWorkflow effective,
+) async {
+  final skillsNode = effective.document['skills'];
   if (skillsNode is! yaml_subset.YamlListNode) {
-    return const [];
+    return (
+      resources: const <WorkflowSource>[],
+      locations: const <String, DiskSkillResourceLocation>{},
+    );
   }
 
   final resources = <WorkflowSource>[];
+  final locations = <String, DiskSkillResourceLocation>{};
   final seenResourcePaths = <String>{};
 
   for (final item in skillsNode.items) {
@@ -92,15 +86,26 @@ Future<List<WorkflowSource>> collectDiskSkillResources({
     if (sourceLayer == 'default.yaml') continue;
 
     validateSkillDirectory(directory, id);
-    final baseDir = layerBaseDirs[normalizeResourcePath(sourceLayer)];
+    final baseDir = effective.layerBaseDirs[normalizeResourcePath(sourceLayer)];
     if (baseDir == null) continue;
 
-    final resourcePath = resolveSkillResourcePath(sourceLayer, directory);
+    final resourcePath = normalizeResourcePath(
+      resolveSkillResourcePath(sourceLayer, directory),
+    );
     if (seenResourcePaths.add(resourcePath)) {
-      final filePath = _resolveSafeDiskPath(baseDir, [
-        ...directory.split('/'),
-        'SKILL.md',
-      ], label: 'Skill "$id" source');
+      final location = (
+        baseDir: baseDir,
+        segments: List<String>.unmodifiable([
+          ...directory.split('/'),
+          'SKILL.md',
+        ]),
+        label: 'Skill "$id" source',
+      );
+      final filePath = _resolveSafeDiskPath(
+        location.baseDir,
+        location.segments,
+        label: location.label,
+      );
       final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
       if (fileType == FileSystemEntityType.notFound) {
         throw FormatException(
@@ -114,6 +119,7 @@ Future<List<WorkflowSource>> collectDiskSkillResources({
       }
       final bytes = await File(filePath).readAsBytes();
       resources.add((name: resourcePath, bytes: bytes));
+      locations[resourcePath] = location;
     }
 
     final companionsNode = item['companions'];
@@ -133,16 +139,23 @@ Future<List<WorkflowSource>> collectDiskSkillResources({
             'Skill "$id" declares duplicate or case-colliding companion "$compName".',
           );
         }
-        final compResourcePath = resolveSkillCompanionResourcePath(
-          sourceLayer,
-          directory,
-          compName,
+        final compResourcePath = normalizeResourcePath(
+          resolveSkillCompanionResourcePath(sourceLayer, directory, compName),
         );
         if (!seenResourcePaths.add(compResourcePath)) continue;
-        final compFilePath = _resolveSafeDiskPath(baseDir, [
-          ...directory.split('/'),
-          compName,
-        ], label: 'Skill "$id" companion "$compName" source');
+        final location = (
+          baseDir: baseDir,
+          segments: List<String>.unmodifiable([
+            ...directory.split('/'),
+            compName,
+          ]),
+          label: 'Skill "$id" companion "$compName" source',
+        );
+        final compFilePath = _resolveSafeDiskPath(
+          location.baseDir,
+          location.segments,
+          label: location.label,
+        );
         final compType = FileSystemEntity.typeSync(
           compFilePath,
           followLinks: false,
@@ -159,11 +172,79 @@ Future<List<WorkflowSource>> collectDiskSkillResources({
         }
         final compBytes = await File(compFilePath).readAsBytes();
         resources.add((name: compResourcePath, bytes: compBytes));
+        locations[compResourcePath] = location;
       }
     }
   }
 
-  return resources;
+  return (
+    resources: List<WorkflowSource>.unmodifiable(resources),
+    locations: Map<String, DiskSkillResourceLocation>.unmodifiable(locations),
+  );
+}
+
+/// Re-reads a previously discovered disk skill or companion file with the same
+/// path safety checks, returning fresh bytes under [resourcePath].
+Future<WorkflowSource> rereadDiskSkillResource(
+  String resourcePath,
+  DiskSkillResourceLocation location,
+) async {
+  final filePath = _resolveSafeDiskPath(
+    location.baseDir,
+    location.segments,
+    label: location.label,
+  );
+  final fileType = FileSystemEntity.typeSync(filePath, followLinks: false);
+  if (fileType == FileSystemEntityType.notFound) {
+    throw FormatException('Missing resource "$filePath" for "$resourcePath".');
+  }
+  if (fileType != FileSystemEntityType.file) {
+    throw FormatException(
+      '${location.label} "$filePath" is not a regular file.',
+    );
+  }
+  final bytes = await File(filePath).readAsBytes();
+  return (name: resourcePath, bytes: bytes);
+}
+
+/// Composes the effective workflow once, discovers its disk skill resources,
+/// and compiles the configured workflow runner.
+Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
+  WorkflowSource? project,
+  String? projectDiskPath,
+  List<({WorkflowSource source, String fullPath})> patches = const [],
+  ComparisonSource? comparison,
+  Map<String, String> plugins = const {},
+  String? projectRoot,
+  WorkflowComposer compose = composeEffectiveWorkflow,
+  Future<List<WorkflowSource>> Function(
+    List<BoundDiskSkillResource> boundResources,
+  )?
+  rereadSources,
+}) async {
+  final effective = compose(
+    project: project,
+    projectDiskPath: projectDiskPath,
+    patches: [for (final p in patches) p.source],
+    patchDiskPaths: [for (final p in patches) p.fullPath],
+  );
+  final discovery = await collectDiskSkillResources(effective);
+  return loadComposedWorkflow(
+    effective,
+    comparison: comparison,
+    resources: discovery.resources,
+    plugins: plugins,
+    projectRoot: projectRoot,
+    buildRereadSources: rereadSources == null
+        ? null
+        : (referencedPaths) {
+            final bound = bindDiskSkillResources(
+              referencedPaths,
+              discovery.locations,
+            );
+            return () => rereadSources(bound);
+          },
+  );
 }
 
 /// Executes `dandori setup` for explicit agent targets without requiring a store
@@ -174,6 +255,7 @@ Future<Result> runSetupCommand({
   WorkflowSource? projectSource,
   String? projectDiskPath,
   List<({WorkflowSource source, String fullPath})> patches = const [],
+  WorkflowComposer compose = composeEffectiveWorkflow,
 }) async {
   final jsonRequested = arguments.contains('--json');
   final dryRun = arguments.contains('--dry-run');
@@ -280,16 +362,22 @@ Future<Result> runSetupCommand({
   // Load and validate workflow + patches + skill resources without launching plugins.
   final Workflow workflow;
   try {
-    final diskResources = await collectDiskSkillResources(
+    final effective = compose(
       project: projectSource,
       projectDiskPath: projectDiskPath,
-      patches: patches,
-    );
-    workflow = _compileSetupWorkflow(
-      projectSource: projectSource,
       patches: [for (final p in patches) p.source],
-      resources: diskResources,
+      patchDiskPaths: [for (final p in patches) p.fullPath],
     );
+    final discovery = await collectDiskSkillResources(effective);
+    final resourceMap = <String, List<int>>{
+      for (final r in discovery.resources)
+        normalizeResourcePath(r.name): r.bytes,
+    };
+    workflow = compileWorkflowNodeForSetup(
+      effective.document,
+      resources: resourceMap,
+      policySources: effective.policySources,
+    ).workflow;
   } on FormatException catch (error) {
     return _setupError(
       code: 1,
@@ -497,57 +585,6 @@ Future<Result> runSetupCommand({
         : _renderSetupPlain(data),
     err: '',
   );
-}
-
-Workflow _compileSetupWorkflow({
-  WorkflowSource? projectSource,
-  required List<WorkflowSource> patches,
-  required List<WorkflowSource> resources,
-}) {
-  yaml_subset.YamlMapNode baseNode;
-  final patchNodes = <yaml_subset.YamlMapNode>[];
-
-  if (projectSource == null) {
-    baseNode = yaml_subset.parseWorkflowYamlNode((
-      name: 'default.yaml',
-      bytes: bundledWorkflowBytes,
-    ));
-  } else {
-    final parsedProject = yaml_subset.parseWorkflowYamlNode(projectSource);
-    final typeNode = parsedProject['type'];
-    final docType = typeNode is yaml_subset.YamlScalarNode
-        ? typeNode.value
-        : null;
-    if (docType == 'patch') {
-      baseNode = yaml_subset.parseWorkflowYamlNode((
-        name: 'default.yaml',
-        bytes: bundledWorkflowBytes,
-      ));
-      patchNodes.add(parsedProject);
-    } else if (docType == 'workflow') {
-      baseNode = parsedProject;
-    } else {
-      throw FormatException(
-        '${projectSource.name}: Expected document type "workflow" or "patch", got "$docType".',
-      );
-    }
-  }
-
-  for (final patch in patches) {
-    patchNodes.add(yaml_subset.parseWorkflowYamlNode(patch));
-  }
-
-  final effectiveNode = patchNodes.isEmpty
-      ? baseNode
-      : applyPatchLayers(baseNode, patchNodes).document;
-
-  final resourceMap = <String, List<int>>{
-    for (final r in resources) normalizeResourcePath(r.name): r.bytes,
-  };
-  return compileWorkflowNodeForSetup(
-    effectiveNode,
-    resources: resourceMap,
-  ).workflow;
 }
 
 class _ReceiptEntry {

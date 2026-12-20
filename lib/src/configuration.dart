@@ -76,34 +76,38 @@ Fields parseWorkflowYaml(WorkflowSource source) =>
 List<int> get bundledWorkflowBytes =>
     List<int>.unmodifiable(bundledDefaultWorkflowBytes);
 
-Future<ConfiguredWorkflow> loadWorkflow({
+typedef EffectiveWorkflow = ({
+  yaml_subset.YamlMapNode document,
+  Map<String, String> layerBaseDirs,
+  List<({String name, String sha256})> policySources,
+  AppliedPatchSummary? patchSummary,
+  List<({String name, String digest})> externalSourceDigests,
+});
+
+typedef WorkflowComposer = EffectiveWorkflow Function({
   WorkflowSource? project,
-  ComparisonSource? comparison,
-  List<WorkflowSource> resources = const [],
+  String? projectDiskPath,
+  List<WorkflowSource> patches,
+  List<String> patchDiskPaths,
+});
+
+EffectiveWorkflow composeEffectiveWorkflow({
+  WorkflowSource? project,
+  String? projectDiskPath,
   List<WorkflowSource> patches = const [],
-  List<WorkflowHandler> handlers = const [],
-  Map<String, String> plugins = const {},
-  PluginHost? host,
-  Future<List<WorkflowSource>> Function()? rereadSources,
-  String? projectRoot,
-}) async {
-  final copiedResources = <String, WorkflowSource>{};
-  for (final res in resources) {
-    final copy = copyWorkflowSource(res);
-    final normalizedName = normalizeResourcePath(copy.name);
-    if (copiedResources.containsKey(normalizedName)) {
-      throw FormatException('Duplicate workflow resource "$normalizedName".');
-    }
-    copiedResources[normalizedName] = (name: normalizedName, bytes: copy.bytes);
+  List<String> patchDiskPaths = const [],
+}) {
+  if (patchDiskPaths.isNotEmpty && patchDiskPaths.length != patches.length) {
+    throw ArgumentError(
+      'patchDiskPaths length (${patchDiskPaths.length}) must match patches length (${patches.length}).',
+    );
   }
-  final resourceBytes = <String, List<int>>{
-    for (final entry in copiedResources.entries) entry.key: entry.value.bytes,
-  };
+
   yaml_subset.YamlMapNode baseNode;
   final patchNodes = <yaml_subset.YamlMapNode>[];
-
-  final initialSources = <WorkflowSource>[];
+  final layerBaseDirs = <String, String>{};
   final policySources = <({String name, String sha256})>[];
+  final externalSourceDigests = <({String name, String digest})>[];
 
   if (project == null) {
     baseNode = yaml_subset.parseWorkflowYamlNode((
@@ -116,7 +120,8 @@ Future<ConfiguredWorkflow> loadWorkflow({
     ));
   } else {
     final projectCopy = copyWorkflowSource(project);
-    initialSources.add(projectCopy);
+    final projectDigest = sha256.convert(projectCopy.bytes).toString();
+    externalSourceDigests.add((name: projectCopy.name, digest: projectDigest));
     final parsedProject = yaml_subset.parseWorkflowYamlNode(projectCopy);
     final typeNode = parsedProject['type'];
     final docType = typeNode is yaml_subset.YamlScalarNode
@@ -131,31 +136,33 @@ Future<ConfiguredWorkflow> loadWorkflow({
         name: 'default.yaml',
         sha256: sha256.convert(bundledDefaultWorkflowBytes).toString(),
       ));
-      policySources.add((
-        name: projectCopy.name,
-        sha256: sha256.convert(projectCopy.bytes).toString(),
-      ));
+      policySources.add((name: projectCopy.name, sha256: projectDigest));
       patchNodes.add(parsedProject);
     } else if (docType == 'workflow') {
       baseNode = parsedProject;
-      policySources.add((
-        name: projectCopy.name,
-        sha256: sha256.convert(projectCopy.bytes).toString(),
-      ));
+      policySources.add((name: projectCopy.name, sha256: projectDigest));
     } else {
       throw FormatException(
         '${projectCopy.name}:${typeNode?.line ?? parsedProject.line}: Expected document type "workflow" or "patch", got "$docType".',
       );
     }
+    if (projectDiskPath != null) {
+      layerBaseDirs[normalizeResourcePath(projectCopy.name)] = File(
+        projectDiskPath,
+      ).parent.path;
+    }
   }
 
-  for (final patchSource in patches) {
-    final patchCopy = copyWorkflowSource(patchSource);
-    initialSources.add(patchCopy);
-    policySources.add((
-      name: patchCopy.name,
-      sha256: sha256.convert(patchCopy.bytes).toString(),
-    ));
+  for (var i = 0; i < patches.length; i++) {
+    final patchCopy = copyWorkflowSource(patches[i]);
+    final patchDigest = sha256.convert(patchCopy.bytes).toString();
+    externalSourceDigests.add((name: patchCopy.name, digest: patchDigest));
+    policySources.add((name: patchCopy.name, sha256: patchDigest));
+    if (i < patchDiskPaths.length) {
+      layerBaseDirs[normalizeResourcePath(patchCopy.name)] = File(
+        patchDiskPaths[i],
+      ).parent.path;
+    }
     patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
@@ -166,6 +173,45 @@ Future<ConfiguredWorkflow> loadWorkflow({
     effectiveNode = patchSummary.document;
   }
 
+  return (
+    document: effectiveNode,
+    layerBaseDirs: Map<String, String>.unmodifiable(layerBaseDirs),
+    policySources: List<({String name, String sha256})>.unmodifiable(
+      policySources,
+    ),
+    patchSummary: patchSummary,
+    externalSourceDigests: List<({String name, String digest})>.unmodifiable(
+      externalSourceDigests,
+    ),
+  );
+}
+
+Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
+  EffectiveWorkflow effective, {
+  ComparisonSource? comparison,
+  List<WorkflowSource> resources = const [],
+  List<WorkflowHandler> handlers = const [],
+  Map<String, String> plugins = const {},
+  PluginHost? host,
+  Future<List<WorkflowSource>> Function() Function(
+    List<String> referencedResourcePaths,
+  )?
+  buildRereadSources,
+  String? projectRoot,
+}) async {
+  final copiedResources = <String, WorkflowSource>{};
+  for (final res in resources) {
+    final copy = copyWorkflowSource(res);
+    final normalizedName = normalizeResourcePath(copy.name);
+    if (copiedResources.containsKey(normalizedName)) {
+      throw FormatException('Duplicate workflow resource "$normalizedName".');
+    }
+    copiedResources[normalizedName] = (name: normalizedName, bytes: copy.bytes);
+  }
+  final resourceBytes = <String, List<int>>{
+    for (final entry in copiedResources.entries) entry.key: entry.value.bytes,
+  };
+
   final ({
     Workflow workflow,
     CheckRegistry registry,
@@ -174,12 +220,10 @@ Future<ConfiguredWorkflow> loadWorkflow({
   compiled;
   try {
     compiled = await compileWorkflowNodeAsync(
-      effectiveNode,
+      effective.document,
       handlers: handlers,
       resources: resourceBytes,
-      policySources: List<({String name, String sha256})>.unmodifiable(
-        policySources,
-      ),
+      policySources: effective.policySources,
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
@@ -188,6 +232,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
       ),
     );
   } on FormatException catch (error) {
+    final patchSummary = effective.patchSummary;
     if (patchSummary?.lastLayerName != null) {
       throw FormatException(
         '${patchSummary!.lastLayerName}:${patchSummary.lastOperationLine} '
@@ -197,17 +242,19 @@ Future<ConfiguredWorkflow> loadWorkflow({
     rethrow;
   }
 
-  for (final resPath in compiled.referencedResourcePaths) {
-    final resSource = copiedResources[resPath];
-    if (resSource != null) {
-      initialSources.add(resSource);
-    }
-  }
-
   final initialDigests = List<({String name, String digest})>.unmodifiable([
-    for (final s in initialSources)
-      (name: s.name, digest: sha256.convert(s.bytes).toString()),
+    ...effective.externalSourceDigests,
+    for (final resPath in compiled.referencedResourcePaths)
+      if (copiedResources[resPath] case final resSource?)
+        (
+          name: resSource.name,
+          digest: sha256.convert(resSource.bytes).toString(),
+        ),
   ]);
+
+  final effectiveRereadSources = buildRereadSources?.call(
+    List<String>.unmodifiable(compiled.referencedResourcePaths),
+  );
 
   final warnings = <Fields>[];
   if (projectRoot != null) {
@@ -235,7 +282,34 @@ Future<ConfiguredWorkflow> loadWorkflow({
     registry: compiled.registry,
     comparison: comparison,
     initialSourceDigests: initialDigests,
-    rereadSources: rereadSources,
+    rereadSources: effectiveRereadSources,
     warnings: List<Fields>.unmodifiable(warnings),
+  );
+}
+
+Future<ConfiguredWorkflow> loadWorkflow({
+  WorkflowSource? project,
+  ComparisonSource? comparison,
+  List<WorkflowSource> resources = const [],
+  List<WorkflowSource> patches = const [],
+  List<WorkflowHandler> handlers = const [],
+  Map<String, String> plugins = const {},
+  PluginHost? host,
+  Future<List<WorkflowSource>> Function()? rereadSources,
+  String? projectRoot,
+}) async {
+  final effective = composeEffectiveWorkflow(
+    project: project,
+    patches: patches,
+  );
+  return loadComposedWorkflow(
+    effective,
+    comparison: comparison,
+    resources: resources,
+    handlers: handlers,
+    plugins: plugins,
+    host: host,
+    buildRereadSources: rereadSources == null ? null : (_) => rereadSources,
+    projectRoot: projectRoot,
   );
 }
