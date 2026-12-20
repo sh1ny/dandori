@@ -5,6 +5,8 @@ import 'package:crypto/crypto.dart';
 import 'package:file/file.dart';
 import 'package:file/local.dart';
 
+import 'skill_checkout.dart';
+
 const _manifestRelativePath = 'tool/dev-skills.json';
 const _stampFileName = '.dev-skills-stamp.json';
 const _installingMarkerName = '.dev-skills-installing';
@@ -737,75 +739,6 @@ void _deleteTempDirectory(Directory tempDir) {
   }
 }
 
-Future<String> _gitCheckout(
-  String source,
-  String commit,
-  Directory directory,
-) async {
-  directory.createSync(recursive: true);
-  await _runGit(['init', '--quiet'], workingDirectory: directory.path);
-  await _runGit([
-    'remote',
-    'add',
-    'origin',
-    source,
-  ], workingDirectory: directory.path);
-  await _fetchWithRetry(commit, workingDirectory: directory.path);
-  await _runGit([
-    'checkout',
-    '--quiet',
-    '--detach',
-    'FETCH_HEAD',
-  ], workingDirectory: directory.path);
-  return (await _runGit([
-    'rev-parse',
-    'HEAD',
-  ], workingDirectory: directory.path)).trim();
-}
-
-Future<void> _fetchWithRetry(
-  String commit, {
-  required String workingDirectory,
-}) async {
-  const retryDelays = [Duration(seconds: 1), Duration(seconds: 4)];
-  for (var attempt = 0; attempt <= retryDelays.length; attempt++) {
-    try {
-      await _runGit([
-        'fetch',
-        '--quiet',
-        '--depth',
-        '1',
-        'origin',
-        commit,
-      ], workingDirectory: workingDirectory);
-      return;
-    } on io.ProcessException {
-      if (attempt == retryDelays.length) rethrow;
-    } on StateError {
-      if (attempt == retryDelays.length) rethrow;
-    }
-    await Future<void>.delayed(retryDelays[attempt]);
-  }
-}
-
-Future<String> _runGit(
-  List<String> args, {
-  required String workingDirectory,
-}) async {
-  final result = await io.Process.run(
-    'git',
-    args,
-    workingDirectory: workingDirectory,
-  );
-  if (result.exitCode != 0) {
-    throw StateError(
-      'git ${args.join(' ')} failed with exit code ${result.exitCode}: '
-      '${result.stderr}',
-    );
-  }
-  return result.stdout.toString();
-}
-
 Future<void> main(List<String> args) async {
   if (args.isNotEmpty) {
     io.stderr.writeln('Usage: dart run tool/install_dev_skills.dart');
@@ -814,7 +747,7 @@ Future<void> main(List<String> args) async {
   }
   const fs = LocalFileSystem();
   try {
-    await installSkills(root: fs.currentDirectory, checkout: _gitCheckout);
+    await installSkills(root: fs.currentDirectory, checkout: checkoutSkills);
   } catch (error) {
     io.stderr.writeln(error);
     io.exitCode = 1;
