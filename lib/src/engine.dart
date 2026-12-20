@@ -1565,11 +1565,13 @@ class DandoriEngine {
             );
           }
           final depId = depRes.id!;
-          final blockedDep = view.blockedDiagnosticsFor(depId);
-          if (blockedDep != null) {
-            return GuardedDone(
-              _errorResult(code: 1, json: args.json, diagnostics: blockedDep),
-            );
+          if (!graph.byId.containsKey(depId)) {
+            final blockedDep = view.blockedDiagnosticsFor(depId);
+            if (blockedDep != null) {
+              return GuardedDone(
+                _errorResult(code: 1, json: args.json, diagnostics: blockedDep),
+              );
+            }
           }
           if (!seenDeps.add(depId)) {
             return GuardedDone(
