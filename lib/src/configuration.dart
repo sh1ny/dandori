@@ -76,6 +76,27 @@ Fields parseWorkflowYaml(WorkflowSource source) =>
 List<int> get bundledWorkflowBytes =>
     List<int>.unmodifiable(bundledDefaultWorkflowBytes);
 
+typedef EffectiveWorkflow = ({
+  yaml_subset.YamlMapNode document,
+  Map<String, String> layerBaseDirs,
+  List<({String name, String sha256})> policySources,
+  AppliedPatchSummary? patchSummary,
+});
+
+typedef WorkflowComposer = EffectiveWorkflow Function({
+  WorkflowSource? project,
+  String? projectDiskPath,
+  List<WorkflowSource> patches,
+  List<String> patchDiskPaths,
+});
+
+EffectiveWorkflow composeEffectiveWorkflow({
+  WorkflowSource? project,
+  String? projectDiskPath,
+  List<WorkflowSource> patches = const [],
+  List<String> patchDiskPaths = const [],
+}) => throw UnimplementedError('composeEffectiveWorkflow');
+
 Future<ConfiguredWorkflow> loadWorkflow({
   WorkflowSource? project,
   ComparisonSource? comparison,

@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dandori/dandori.dart';
+import 'package:dandori/src/configuration.dart'
+    show WorkflowComposer, composeEffectiveWorkflow;
 import 'package:dandori/src/setup.dart' show collectDiskSkillResources;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 import 'package:dandori/src/test_lock.dart' show validateTestLockPath;
@@ -297,6 +299,25 @@ void _appendStepSummary(String? summaryPath, String content) {
   file.writeAsStringSync('$prefix$content$suffix', mode: FileMode.append);
 }
 
+Future<ConfiguredWorkflow> loadCiWorkflow(
+  String root,
+  ComparisonSource source, {
+  WorkflowComposer compose = composeEffectiveWorkflow,
+}) async {
+  final projectSource = await _readProjectWorkflow(root);
+  final diskResources = await collectDiskSkillResources(
+    project: projectSource,
+    projectDiskPath: projectSource?.name,
+    patches: const [],
+  );
+  return loadWorkflow(
+    project: projectSource,
+    comparison: source,
+    resources: diskResources,
+    projectRoot: root,
+  );
+}
+
 Future<void> main(List<String> args) async {
   if (args.isEmpty || (args.first != 'local' && args.first != 'all')) {
     stderr.writeln('Usage: dart run tool/test_target.dart <local|all> [args]');
@@ -349,18 +370,7 @@ Future<void> main(List<String> args) async {
       source: source,
       checkout: expectedCheckout,
     );
-    final projectSource = await _readProjectWorkflow(root);
-    final diskResources = await collectDiskSkillResources(
-      project: projectSource,
-      projectDiskPath: projectSource?.name,
-      patches: const [],
-    );
-    configured = await loadWorkflow(
-      project: projectSource,
-      comparison: source,
-      resources: diskResources,
-      projectRoot: root,
-    );
+    configured = await loadCiWorkflow(root, source);
     discovered = discoverTestSuites(root);
   } catch (error) {
     stderr.writeln('CI test runner preflight failed: $error');
