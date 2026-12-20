@@ -181,7 +181,42 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
       );
     }
     final normalized = validateSkillBytes(skill, bytes);
-    resolved.add(skill.withInstructions(normalized));
+    final dirPrefix = path.substring(0, path.length - 'SKILL.md'.length);
+    final sourceMap = isBundled ? bundledDefaultSkills : resources;
+    final companionFiles = <String, String>{};
+    final companionKeys =
+        sourceMap.keys
+            .where((k) => k.startsWith(dirPrefix) && k != path)
+            .toList()
+          ..sort();
+    for (final companionPath in companionKeys) {
+      final relName = companionPath.substring(dirPrefix.length);
+      if (relName.isEmpty ||
+          relName.contains('/') ||
+          relName.contains('\\') ||
+          !_safePathSegmentPattern.hasMatch(relName)) {
+        continue;
+      }
+      final rawCompanion = sourceMap[companionPath]!;
+      final String decoded;
+      try {
+        decoded = utf8.decode(rawCompanion, allowMalformed: false);
+      } on FormatException {
+        throw FormatException(
+          '${skill.sourceLayer ?? 'workflow.yaml'}: Skill "${skill.id}" companion file "$companionPath" is not valid UTF-8.',
+        );
+      }
+      if (decoded.contains('\x00')) {
+        throw FormatException(
+          '${skill.sourceLayer ?? 'workflow.yaml'}: Skill "${skill.id}" companion file "$companionPath" contains a NUL byte.',
+        );
+      }
+      companionFiles[relName] = decoded.replaceAll('\r\n', '\n');
+      if (!isBundled && seenReferenced.add(companionPath)) {
+        referenced.add(companionPath);
+      }
+    }
+    resolved.add(skill.withInstructions(normalized, files: companionFiles));
     if (!isBundled && seenReferenced.add(path)) {
       referenced.add(path);
     }

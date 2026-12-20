@@ -34,8 +34,13 @@ void main(List<String> args) {
         exitCode = 1;
         return;
       }
-      final raw = skillFile.readAsStringSync().replaceAll('\r\n', '\n');
-      skillEntries['skills/$name/SKILL.md'] = utf8.encode(raw);
+      final files = dir.listSync(recursive: false).whereType<File>().toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+      for (final file in files) {
+        final fileName = file.uri.pathSegments.where((s) => s.isNotEmpty).last;
+        final raw = file.readAsStringSync().replaceAll('\r\n', '\n');
+        skillEntries['skills/$name/$fileName'] = utf8.encode(raw);
+      }
     }
   }
 
