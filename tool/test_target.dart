@@ -1,5 +1,12 @@
 import 'dart:io';
 
+import 'package:dandori/dandori.dart';
+import 'package:dandori/src/setup.dart' show collectDiskSkillResources;
+import 'package:dandori/src/store.dart' show MarkdownStore;
+import 'package:dandori/src/test_lock.dart' show validateTestLockPath;
+
+import 'ci_suites.dart';
+
 /// Return the arguments after 'dart test', or throw a FormatException.
 List<String> testArguments(
   List<String> targets, {
@@ -67,6 +74,125 @@ bool _isSingleTestFile(String value) {
   return basename.length > '.dart'.length;
 }
 
+/// Recursively discovers regular `*_test.dart` files under `<root>/test/`,
+/// rejecting symbolic links, non-regular entries, traversal, and case aliases.
+List<String> discoverTestSuites(String rootPath) {
+  final rootDir = Directory(rootPath).absolute;
+  final testDir = Directory.fromUri(rootDir.uri.resolve('test'));
+  final testDirType = FileSystemEntity.typeSync(
+    testDir.path,
+    followLinks: false,
+  );
+  if (testDirType != FileSystemEntityType.directory) {
+    throw FormatException(
+      'Expected regular directory "test" under "$rootPath" (found $testDirType).',
+    );
+  }
+
+  final suites = <String>[];
+  final seenLower = <String, String>{};
+  final stack = <({Directory dir, String prefix})>[
+    (dir: testDir, prefix: 'test'),
+  ];
+
+  while (stack.isNotEmpty) {
+    final current = stack.removeLast();
+    final entries = current.dir.listSync(recursive: false, followLinks: false)
+      ..sort((a, b) => a.path.compareTo(b.path));
+    for (final entity in entries) {
+      final rawPath = entity.path;
+      final normalized = rawPath.replaceAll('\\', '/');
+      final trimmed = normalized.endsWith('/')
+          ? normalized.substring(0, normalized.length - 1)
+          : normalized;
+      final slash = trimmed.lastIndexOf('/');
+      final name = slash == -1 ? trimmed : trimmed.substring(slash + 1);
+      final relPath = '${current.prefix}/$name';
+      final lower = relPath.toLowerCase();
+      final prior = seenLower[lower];
+      if (prior != null) {
+        throw FormatException(
+          'Case collision in test/ inventory between "$prior" and "$relPath".',
+        );
+      }
+      seenLower[lower] = relPath;
+
+      final type = FileSystemEntity.typeSync(rawPath, followLinks: false);
+      if (type == FileSystemEntityType.link) {
+        throw FormatException(
+          'Symbolic link "$relPath" is not allowed in test/ inventory.',
+        );
+      }
+      if (type == FileSystemEntityType.directory) {
+        stack.add((dir: Directory(rawPath), prefix: relPath));
+      } else if (type == FileSystemEntityType.file) {
+        if (name.endsWith('_test.dart')) {
+          final pathErr = validateTestLockPath(relPath, 'test');
+          if (pathErr != null) {
+            throw FormatException('Unsafe test path "$relPath": $pathErr');
+          }
+          suites.add(relPath);
+        }
+      } else {
+        throw FormatException(
+          'Unsupported filesystem entry "$relPath" ($type) in test/ inventory.',
+        );
+      }
+    }
+  }
+
+  suites.sort();
+  return List<String>.unmodifiable(suites);
+}
+
+Future<WorkflowSource?> _readProjectWorkflow(String rootPath) async {
+  final dandoriDir = Directory.fromUri(
+    Directory(rootPath).absolute.uri.resolve('.dandori'),
+  );
+  final dirType = FileSystemEntity.typeSync(
+    dandoriDir.path,
+    followLinks: false,
+  );
+  if (dirType == FileSystemEntityType.notFound) {
+    return null;
+  }
+  if (dirType != FileSystemEntityType.directory) {
+    throw FormatException(
+      'Expected regular ".dandori" directory under "$rootPath" (found $dirType).',
+    );
+  }
+  final workflowFile = File.fromUri(dandoriDir.uri.resolve('workflow.yaml'));
+  final fileType = FileSystemEntity.typeSync(
+    workflowFile.path,
+    followLinks: false,
+  );
+  if (fileType == FileSystemEntityType.notFound) {
+    return null;
+  }
+  if (fileType != FileSystemEntityType.file) {
+    throw FormatException(
+      'Expected regular file ".dandori/workflow.yaml" under "$rootPath" (found $fileType).',
+    );
+  }
+  final bytes = await workflowFile.readAsBytes();
+  return (name: workflowFile.path, bytes: bytes);
+}
+
+void _appendStepSummary(String? summaryPath, String content) {
+  final trimmed = summaryPath?.trim();
+  if (trimmed == null || trimmed.isEmpty) return;
+  final file = File(trimmed);
+  var prefix = '';
+  if (file.existsSync()) {
+    final existing = file.readAsStringSync();
+    if (existing.isNotEmpty && !existing.endsWith('\n')) {
+      prefix = '\n';
+    }
+  }
+  final suffix = content.endsWith('\n') ? '' : '\n';
+  file.writeAsStringSync('$prefix$content$suffix', mode: FileMode.append);
+}
+
 Future<void> main(List<String> args) async {
   if (args.isEmpty || (args.first != 'local' && args.first != 'all')) {
     stderr.writeln('Usage: dart run tool/test_target.dart <local|all> [args]');
@@ -88,19 +214,66 @@ Future<void> main(List<String> args) async {
     return;
   }
 
-  if (!all &&
-      forwarded.length == 1 &&
-      Directory(forwarded.single).existsSync()) {
-    stderr.writeln(
-      'Expected a Dart test file, got directory "${forwarded.single}".',
-    );
-    exitCode = 2;
+  if (!all) {
+    if (forwarded.length == 1 && Directory(forwarded.single).existsSync()) {
+      stderr.writeln(
+        'Expected a Dart test file, got directory "${forwarded.single}".',
+      );
+      exitCode = 2;
+      return;
+    }
+    final process = await Process.start(Platform.resolvedExecutable, [
+      'test',
+      ...forwarded,
+    ], mode: ProcessStartMode.inheritStdio);
+    exitCode = await process.exitCode;
     return;
   }
 
-  final process = await Process.start(Platform.resolvedExecutable, [
-    'test',
-    ...forwarded,
-  ], mode: ProcessStartMode.inheritStdio);
-  exitCode = await process.exitCode;
+  final root = Directory.current.absolute.path;
+  final ComparisonSource source = gitComparison(root);
+  final ConfiguredWorkflow configured;
+  final List<String> discovered;
+  try {
+    final projectSource = await _readProjectWorkflow(root);
+    final diskResources = await collectDiskSkillResources(
+      project: projectSource,
+      projectDiskPath: projectSource?.name,
+      patches: const [],
+    );
+    configured = await loadWorkflow(
+      project: projectSource,
+      comparison: source,
+      resources: diskResources,
+      projectRoot: root,
+    );
+    discovered = discoverTestSuites(root);
+  } catch (error) {
+    stderr.writeln('CI test runner preflight failed: $error');
+    exitCode = 1;
+    return;
+  }
+
+  final store = MarkdownStore(root, codec: configured.codec);
+  final summaryPath = Platform.environment['GITHUB_STEP_SUMMARY'];
+  exitCode = await runCiSuites(
+    store: store,
+    codec: configured.codec,
+    source: source,
+    environment: Platform.environment,
+    discovered: discovered,
+    launch: (paths) async {
+      final process = await Process.start(
+        Platform.resolvedExecutable,
+        ['test', ...paths],
+        workingDirectory: root,
+        mode: ProcessStartMode.inheritStdio,
+      );
+      return await process.exitCode;
+    },
+    report: (message) {
+      stdout.writeln(message);
+      _appendStepSummary(summaryPath, message);
+    },
+  );
 }

@@ -310,6 +310,83 @@ Future<SuiteSelection> selectSuites({
   );
 }
 
+String _escapeSummaryPath(String path) {
+  final buffer = StringBuffer();
+  for (final unit in path.codeUnits) {
+    if (unit == 0x5C) {
+      buffer.write(r'\\');
+    } else if (unit == 0x60) {
+      buffer.write(r'\`');
+    } else if (unit < 0x20 || unit == 0x7F) {
+      buffer.write('\\u${unit.toRadixString(16).padLeft(4, '0')}');
+    } else {
+      buffer.writeCharCode(unit);
+    }
+  }
+  return buffer.toString();
+}
+
+String _formatSelectionSummary(String checkout, SuiteSelection selection) {
+  final buffer = StringBuffer()
+    ..writeln('### CI test selection')
+    ..writeln()
+    ..writeln('- Checkout SHA: `$checkout`')
+    ..writeln('- Run suites: ${selection.run.length}')
+    ..writeln('- Skipped suites: ${selection.skipped.length}')
+    ..writeln('- Retired suites: ${selection.retired.length}');
+  if (selection.skipped.isNotEmpty) {
+    buffer.writeln('- Skipped:');
+    final paths = selection.skipped.keys.toList()..sort();
+    for (final path in paths) {
+      final claims = selection.skipped[path]!.join(', ');
+      buffer.writeln('  - `${_escapeSummaryPath(path)}` ($claims)');
+    }
+  }
+  if (selection.retired.isNotEmpty) {
+    buffer.writeln('- Retired:');
+    final paths = selection.retired.keys.toList()..sort();
+    for (final path in paths) {
+      final claims = selection.retired[path]!.join(', ');
+      buffer.writeln('  - `${_escapeSummaryPath(path)}` ($claims)');
+    }
+  }
+  return buffer.toString();
+}
+
+List<List<String>> _batchSuitePaths(List<String> paths, int maxArgumentUnits) {
+  if (maxArgumentUnits < 1) {
+    throw FormatException(
+      'maxArgumentUnits must be positive, got $maxArgumentUnits.',
+    );
+  }
+  final batches = <List<String>>[];
+  var current = <String>[];
+  var currentUnits = 0;
+  for (final path in paths) {
+    final pathUnits = path.length;
+    if (pathUnits > maxArgumentUnits) {
+      throw FormatException(
+        'Suite path "$path" ($pathUnits units) exceeds maxArgumentUnits ($maxArgumentUnits).',
+      );
+    }
+    final nextUnits = current.isEmpty
+        ? pathUnits
+        : currentUnits + 1 + pathUnits;
+    if (current.isNotEmpty && nextUnits > maxArgumentUnits) {
+      batches.add(List<String>.unmodifiable(current));
+      current = <String>[path];
+      currentUnits = pathUnits;
+    } else {
+      current.add(path);
+      currentUnits = nextUnits;
+    }
+  }
+  if (current.isNotEmpty) {
+    batches.add(List<String>.unmodifiable(current));
+  }
+  return batches;
+}
+
 /// CI-only entry, with process and reporting effects supplied by the host.
 Future<int> runCiSuites({
   required Store store,
@@ -320,4 +397,89 @@ Future<int> runCiSuites({
   required Future<int> Function(List<String> paths) launch,
   required void Function(String message) report,
   int maxArgumentUnits = 24000,
-}) => throw UnimplementedError();
+}) async {
+  if (environment['CI'] != 'true') {
+    report('CI suite selection requires CI=true.');
+    return 1;
+  }
+  final expectedCheckout = environment['DANDORI_CI_CHECKOUT_SHA']?.trim();
+  if (expectedCheckout == null ||
+      !_commitShaPattern.hasMatch(expectedCheckout)) {
+    report(
+      'Missing or invalid DANDORI_CI_CHECKOUT_SHA: "${expectedCheckout ?? ''}".',
+    );
+    return 1;
+  }
+
+  final String headBefore;
+  try {
+    headBefore = await source.head();
+  } catch (error) {
+    report('Failed to read checkout HEAD before selection: $error');
+    return 1;
+  }
+  if (headBefore != expectedCheckout) {
+    report(
+      'Checkout HEAD "$headBefore" does not match DANDORI_CI_CHECKOUT_SHA "$expectedCheckout".',
+    );
+    return 1;
+  }
+
+  final SuiteSelection selection;
+  try {
+    selection = await selectSuites(
+      store: store,
+      codec: codec,
+      source: source,
+      checkout: expectedCheckout,
+      discovered: discovered,
+    );
+  } catch (error) {
+    report('CI suite selection failed: $error');
+    return 1;
+  }
+
+  final String headAfter;
+  try {
+    headAfter = await source.head();
+  } catch (error) {
+    report('Failed to re-read checkout HEAD after selection: $error');
+    return 1;
+  }
+  if (headAfter != expectedCheckout) {
+    report(
+      'Checkout HEAD moved from "$expectedCheckout" to "$headAfter" during suite selection.',
+    );
+    return 1;
+  }
+
+  final List<List<String>> batches;
+  try {
+    batches = _batchSuitePaths(selection.run, maxArgumentUnits);
+  } catch (error) {
+    report('CI suite batching failed: $error');
+    return 1;
+  }
+  if (batches.isEmpty) {
+    report('CI suite selection produced zero runnable batches.');
+    return 1;
+  }
+
+  report(_formatSelectionSummary(expectedCheckout, selection));
+
+  var exitStatus = 0;
+  for (final batch in batches) {
+    try {
+      final code = await launch(batch);
+      if (code != 0 && exitStatus == 0) {
+        exitStatus = code;
+      }
+    } catch (error) {
+      report('Failed to launch test batch: $error');
+      if (exitStatus == 0) {
+        exitStatus = 1;
+      }
+    }
+  }
+  return exitStatus;
+}
