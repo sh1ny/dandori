@@ -1178,4 +1178,68 @@ lockBaseline({
   required ComparisonSource comparison,
   required String id,
   required String commit,
-}) => throw UnimplementedError();
+}) async {
+  final List<String> parents;
+  try {
+    parents = await comparison.parents(commit);
+  } catch (e) {
+    return (
+      preExisting: null,
+      error: Diagnostic(
+        location: id,
+        field: 'commit',
+        rule: 'test_lock.parents_unreadable',
+        reason: 'Unable to read parents of commit "$commit": $e',
+        repair: 'Ensure commit "$commit" and its parent history are readable.',
+      ),
+    );
+  }
+  final lowerPaths = <String>{};
+  final lowerDirs = <String>{};
+  final seenParents = <String>{};
+  for (final parentCommit in parents) {
+    if (!seenParents.add(parentCommit)) continue;
+    final Map<String, TreeEntry> parentTree;
+    try {
+      parentTree = await comparison.tree(parentCommit);
+    } catch (e) {
+      return (
+        preExisting: null,
+        error: Diagnostic(
+          location: id,
+          field: 'commit',
+          rule: 'test_lock.parent_tree_unreadable',
+          reason:
+              'Unable to read Git tree for parent commit "$parentCommit" of "$commit": $e',
+          repair:
+              'Ensure parent commit "$parentCommit" of "$commit" is readable.',
+        ),
+      );
+    }
+    for (final existingPath in parentTree.keys) {
+      final lower = existingPath.toLowerCase();
+      lowerPaths.add(lower);
+      var slash = lower.indexOf('/');
+      while (slash != -1) {
+        lowerDirs.add(lower.substring(0, slash));
+        slash = lower.indexOf('/', slash + 1);
+      }
+    }
+  }
+  bool preExisting(String path) {
+    final lower = path.toLowerCase();
+    if (lowerPaths.contains(lower) || lowerDirs.contains(lower)) {
+      return true;
+    }
+    var slash = lower.indexOf('/');
+    while (slash != -1) {
+      if (lowerPaths.contains(lower.substring(0, slash))) {
+        return true;
+      }
+      slash = lower.indexOf('/', slash + 1);
+    }
+    return false;
+  }
+
+  return (preExisting: preExisting, error: null);
+}
