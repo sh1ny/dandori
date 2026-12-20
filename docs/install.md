@@ -13,7 +13,7 @@ git clone https://github.com/sh1ny/dandori.git
 cd dandori
 ```
 
-Choose a tag or commit before building (`git switch --detach REV`), or stay on the default branch. Read the tasks in `mise.toml` before running them because mise runs project code.
+Choose a tag or commit before building with `git switch --detach REV`, or stay on the default branch. Read the tasks in `mise.toml` before running them because mise runs project code.
 
 ```sh
 mise install
@@ -23,14 +23,14 @@ mise run build
 
 `mise run setup` fetches Dart dependencies and installs Dandori's own development skills inside this checkout. It does not configure your other projects.
 
-Copy `build/dandori.exe` (Windows) or `build/dandori` (macOS and Linux) to a directory on your `PATH`. Open a new terminal outside the checkout and run `dandori --help`. Confirm that `prime`, `setup`, `plan`, and `create` appear.
+Copy `build/dandori.exe` on Windows or `build/dandori` on macOS and Linux to a directory on your `PATH`. Open a new terminal outside the checkout and run `dandori --help`. Confirm that `prime`, `setup`, `plan`, and `create` appear.
 
 ## 2. Save your account name (once per OS account)
 
 Dandori stores your default person name outside any repository so it crosses projects without committing personal identity to Git:
 
 - Windows: `%APPDATA%\dandori\person.json`
-- macOS and Linux: `$XDG_CONFIG_HOME/dandori/person.json` (or `$HOME/.config/dandori/person.json`)
+- macOS and Linux: `$XDG_CONFIG_HOME/dandori/person.json` or `$HOME/.config/dandori/person.json`
 
 Preview and save your name:
 
@@ -54,25 +54,25 @@ Supported targets are `claude`, `omp`, `codex`, and `agy`. You can pass `--agent
 
 ### Which files travel with a clone
 
-- **Committed with the project:** `AGENTS.md` contains one short managed block between `<!-- dandori:begin -->` and `<!-- dandori:end -->` that tells any agent to run `dandori prime`. When a teammate clones the repo or opens a new worktree, Dandori recognizes the shipped block without a local receipt and upgrades or removes it without touching surrounding text.
-- **Stay local and out of Git:** `.dandori-setup.json` (checkout-local setup receipt) and `.claude/settings.local.json` (local Claude hook, if installed). Add them to your local `.git/info/exclude` if you want Git status to ignore them. Dandori never edits your ignore files.
+- **Committed with the project.** `AGENTS.md` contains one short managed block between `<!-- dandori:begin -->` and `<!-- dandori:end -->` that tells any agent to run `dandori prime`. When a teammate clones the repository or opens a new worktree, Dandori recognizes the shipped block without a local receipt and upgrades or removes it without touching surrounding text.
+- **Stay local and out of Git.** `.dandori-setup.json` is the checkout-local setup receipt, and `.claude/settings.local.json` holds the local Claude hook when installed. Add them to your local `.git/info/exclude` if you want Git status to ignore them. Dandori never edits your ignore files.
 
 ### Claude Code automatic session context
 
 Only an explicit `--agent claude` installs a synchronous `SessionStart` hook in `.claude/settings.local.json` at the project root running `dandori prime --session`.
 
-- **Scope:** checkout-local only. Dandori never modifies shared `.claude/settings.json`.
-- **Requirements:** `dandori` must be on `PATH` and you must trust the project in Claude Code.
-- **Opt out and keep skills:** run `dandori setup --agent claude --no-session-hook`. Dandori keeps the skills and `AGENTS.md` block, removes only its owned hook group, and remembers `claudeSessionHook: false` in `.dandori-setup.json` across future upgrades and multi-target installs.
-- **Turn it back on:** run `dandori setup --agent claude --session-hook`.
-- **Hand deletion vs opt-out:** deleting `.claude/settings.local.json` or removing the Dandori group by hand does not opt out permanently; the next `dandori setup --agent claude` repairs it. Running `dandori setup --uninstall` removes `.dandori-setup.json` and forgets the opt-out choice so a later fresh Claude setup defaults back to enabled.
+- **Checkout-local scope.** Dandori writes only to `.claude/settings.local.json` and never modifies shared `.claude/settings.json`.
+- **Requirements.** `dandori` must be on `PATH`, and you must trust the project in Claude Code.
+- **Opt out and keep skills.** Run `dandori setup --agent claude --no-session-hook`. Dandori keeps the skills and `AGENTS.md` block, removes only its owned hook group, and remembers `claudeSessionHook: false` in `.dandori-setup.json` across future upgrades and multi-target installs.
+- **Turn it back on.** Run `dandori setup --agent claude --session-hook`.
+- **Hand deletion versus opting out.** Deleting `.claude/settings.local.json` or removing the Dandori group by hand does not opt out permanently; the next `dandori setup --agent claude` repairs it. Running `dandori setup --uninstall` removes `.dandori-setup.json` and forgets the opt-out choice, so a later fresh Claude setup defaults back to enabled.
 
 ## Upgrade, conflicts, and uninstall
 
 1. Keep the old executable and a backup copy of your project, including `.dandori/`.
 2. Pull the new revision, rebuild `dandori`, and run `dandori check` on the copy before replacing the binary.
 3. Re-run `dandori setup --agent <target> --dry-run` in your project to preview skill and `AGENTS.md` updates, then run without `--dry-run`.
-4. If setup reports a conflict (locally edited skill file, edited `AGENTS.md` block, or edited Dandori hook), save or revert your local edit and retry. Do not delete `.dandori-skills-setup-journal.json` after an interrupted run; repeat the same setup command so Dandori can recover safely.
+4. If setup reports a conflict on a locally edited skill file, edited `AGENTS.md` block, or edited Dandori hook, save or revert your local edit and retry. Do not delete `.dandori-skills-setup-journal.json` after an interrupted run; repeat the same setup command so Dandori can recover safely.
 5. To remove Dandori's installed skills, `AGENTS.md` block, local Claude hook, and `.dandori-setup.json` from a project without touching your user files or saved account name, run `dandori setup --uninstall --dry-run` and then `dandori setup --uninstall`.
 
 Next: [First run](first-run.md) · [Everyday use](usage.md) · [Command reference](commands.md#setup)
