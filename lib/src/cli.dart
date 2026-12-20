@@ -1060,12 +1060,7 @@ _PrimeArgs _parsePrimeArgs(
       rule: 'cli.usage',
     );
     if (nameError != null) {
-      return (
-        person: null,
-        json: json,
-        session: false,
-        error: nameError,
-      );
+      return (person: null, json: json, session: false, error: nameError);
     }
   }
 
@@ -1163,8 +1158,7 @@ Future<Result> _runPrimeHost({
           location: fallbackLocation,
           rule: 'workflow.invalid',
           reason: error.message,
-          repair:
-              'Fix the workflow configuration, patch layers, or plugin grants and retry.',
+          repair: 'Fix the workflow configuration, patch layers, or plugin grants and retry.',
         ),
       );
     }

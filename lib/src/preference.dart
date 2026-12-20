@@ -117,10 +117,8 @@ PersonPreferenceRead readPersonPreference(String? userConfigDir) {
       warning: const Diagnostic(
         location: 'config',
         rule: 'preference.no_config_home',
-        reason:
-            'No absolute user configuration directory is set in the environment.',
-        repair:
-            'Set APPDATA on Windows or XDG_CONFIG_HOME/HOME on Unix, or pass "--person <NAME>".',
+        reason: 'No absolute user configuration directory is set in the environment.',
+        repair: 'Set APPDATA on Windows or XDG_CONFIG_HOME/HOME on Unix, or pass "--person <NAME>".',
       ),
     );
   }
@@ -224,8 +222,7 @@ PersonPreferenceRead readPersonPreference(String? userConfigDir) {
           rule: 'preference.invalid',
           reason:
               'Preference file "$filePath" exceeds the $personPreferenceMaxBytes-byte limit ($length bytes).',
-          repair:
-              'Inspect and remove or fix "$filePath" before retrying.',
+          repair: 'Inspect and remove or fix "$filePath" before retrying.',
         ),
         warning: null,
       );
@@ -353,8 +350,7 @@ PersonPreferenceRead readPersonPreference(String? userConfigDir) {
         location: filePath,
         field: 'person',
         rule: 'preference.invalid',
-        reason:
-            'Field "person" in "$filePath" must be a string.',
+        reason: 'Field "person" in "$filePath" must be a string.',
         repair: 'Inspect and remove or fix "$filePath" before retrying.',
       ),
       warning: null,
@@ -403,8 +399,7 @@ Future<Result> runPersonPreferenceSetup({
       diagnostic: const Diagnostic(
         location: 'config',
         rule: 'preference.no_config_home',
-        reason:
-            'No absolute user configuration directory is set in the environment.',
+        reason: 'No absolute user configuration directory is set in the environment.',
         repair:
             'Set APPDATA on Windows or XDG_CONFIG_HOME/HOME on Unix and retry.',
       ),
@@ -533,7 +528,9 @@ void _writeFileAtomically(String targetPath, List<int> bytes) {
     8,
     (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
   ).join();
-  final tempFile = File(_joinPath(parentDir.path, '.dandori-person-$nonce.tmp'));
+  final tempFile = File(
+    _joinPath(parentDir.path, '.dandori-person-$nonce.tmp'),
+  );
 
   RandomAccessFile? handle;
   try {

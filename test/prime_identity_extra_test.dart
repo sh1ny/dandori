@@ -9,9 +9,8 @@ import 'support/prime_host.dart';
 void main() {
   test('preference validation, idempotency, and missing config home', () async {
     final root = await sandbox();
-    final configHome = await Directory.fromUri(
-      root.uri.resolve('cfg/'),
-    ).create();
+    final configHome = await Directory.fromUri(root.uri.resolve('cfg/'))
+        .create();
     final project = await Directory.fromUri(root.uri.resolve('proj/')).create();
 
     Future<Result> runWithConfig(
@@ -63,10 +62,12 @@ void main() {
       'a' * (personNameMaxScalars + 1),
     ]) {
       await runWithConfig(['prime', '--person', bad, '--json'], code: 2);
-      await runWithConfig(
-        ['setup', '--default-person', bad, '--json'],
-        code: 2,
-      );
+      await runWithConfig([
+        'setup',
+        '--default-person',
+        bad,
+        '--json',
+      ], code: 2);
     }
 
     // Mutually exclusive / project-coupled / duplicate flags -> code 2.
@@ -87,7 +88,10 @@ void main() {
       await runWithConfig(['setup', '--clear-person', '--json']),
     );
     expect(clearAbsent['operation'], 'unchanged');
-    expect(Directory.fromUri(configHome.uri.resolve('dandori/')).existsSync(), isFalse);
+    expect(
+      Directory.fromUri(configHome.uri.resolve('dandori/')).existsSync(),
+      isFalse,
+    );
 
     // Set, then idempotent set.
     final created = data(

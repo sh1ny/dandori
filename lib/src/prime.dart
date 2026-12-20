@@ -36,8 +36,7 @@ const Map<String, String> _primeRuleDescriptions = {
       'Seek an independent reviewer; never review or pass your own work.',
   'stop_on_refusal':
       'Stop and report refusals to the person instead of bypassing them.',
-  'never_act_for_person_only':
-      'Never run or confirm a person-only decision; hand the command to the person.',
+  'never_act_for_person_only': 'Never run or confirm a person-only decision; hand the command to the person.',
   'reads_are_not_approval':
       'Never treat a read command or saved person name as approval.',
   'revision_is_snapshot':
@@ -162,10 +161,7 @@ List<Map<String, Object?>> _deriveRestrictedActions(
         final allowsAgent = actorRoleAllowsAgent(transition.actor);
         final requiresApproval = transition.approvals.isNotEmpty;
         if (!allowsAgent || requiresApproval) {
-          final terminal = _transitionRequiresTerminal(
-            transition,
-            workflow,
-          );
+          final terminal = _transitionRequiresTerminal(transition, workflow);
           addEntry(
             command: transition.action,
             kind: spec.name,
@@ -209,10 +205,7 @@ List<Map<String, Object?>> _deriveRestrictedActions(
   return restricted;
 }
 
-bool _transitionRequiresTerminal(
-  TransitionSpec transition,
-  Workflow workflow,
-) {
+bool _transitionRequiresTerminal(TransitionSpec transition, Workflow workflow) {
   for (final channel in transition.approvals) {
     if (channel.provider == workflow.terminalApprovalProvider) {
       return true;
@@ -241,8 +234,7 @@ Result _formatPrimeResult({
     'rules': primeRuleIds,
     'restrictedActions': restrictedActions,
     'createGuidance': createGuidance,
-    if (warnings.isNotEmpty)
-      'warnings': [for (final w in warnings) w.toJson()],
+    if (warnings.isNotEmpty) 'warnings': [for (final w in warnings) w.toJson()],
     'agent': agent,
     'personOnly': personOnly,
     'waiting': waiting,
