@@ -1,0 +1,214 @@
+{
+  "s-0712ae466c2e3c12678bc0dd6036ab8a.md": {
+    "8": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "704d4e29a4c60e13facf9e3c9f04c729457f5013",
+      "pass": 8,
+      "passCandidate": "704d4e29a4c60e13facf9e3c9f04c729457f5013",
+      "digest": "c85fe14ad7122329d78d07575d61fa95f540b0d2965a6d11ba89c0931ffcb620",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-0b556c8c1c5a7281969ec851832bd06a.md": {
+    "6": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "704d4e29a4c60e13facf9e3c9f04c729457f5013",
+      "pass": 6,
+      "passCandidate": "704d4e29a4c60e13facf9e3c9f04c729457f5013",
+      "digest": "c85fe14ad7122329d78d07575d61fa95f540b0d2965a6d11ba89c0931ffcb620",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-0ce49e14bac99b737f6606538c28bd74.md": {
+    "6": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "704d4e29a4c60e13facf9e3c9f04c729457f5013",
+      "pass": 6,
+      "passCandidate": "704d4e29a4c60e13facf9e3c9f04c729457f5013",
+      "digest": "c85fe14ad7122329d78d07575d61fa95f540b0d2965a6d11ba89c0931ffcb620",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-6fb94ca235d43e164c5b2584ddd05b11.md": {
+    "6": {
+      "status": "fixing",
+      "completed": 1,
+      "batch": 2,
+      "candidate": "20ea3acf53f53b4e65849e2fa1d6b0ce43bde32b",
+      "pass": null,
+      "passCandidate": null,
+      "digest": null,
+      "open": {
+        "correctness": [
+          {
+            "id": "1.correctness.1",
+            "severity": "major",
+            "class": "behavior",
+            "likelihood": "Certain. Every story-v3 that locks tests gets the exclusion.",
+            "trigger": "A new story locks 300 lines of planner tests and its implementation changes 60 lines.",
+            "effect": "Commit 78e1855 adds excludeLockedFromSize: true to story-v3 as well as change-v1. The plan says: For changes only, exclude verified locked paths from the changed-line thresholds. The story now counts 60 lines instead of 360, so size-medium and size-high do not fire and the story gets a lower rank and fewer reviewer roles than the accepted rules give it. The locked raise tests cover changes only, so nothing catches it. Fix: remove excludeLockedFromSize from story-v3 (or have the owner amend the plan).",
+            "inChangedScope": true,
+            "at": {
+              "side": "new",
+              "line": 383,
+              "unit": {
+                "path": "lib/workflows/default.yaml",
+                "kind": "content"
+              }
+            }
+          }
+        ],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    },
+    "8": {
+      "status": "reviewed",
+      "completed": 2,
+      "batch": 2,
+      "candidate": "27dc46ef76fe27b00a1a3b51a0f5b2d15ebfaff9",
+      "pass": 8,
+      "passCandidate": "27dc46ef76fe27b00a1a3b51a0f5b2d15ebfaff9",
+      "digest": "4d3df624e38105bed4afc603108be3317a5de37047c61d0d467935d5c66471d4",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-b9882a374b45ef70d75e9c6be782c3bf.md": {
+    "7": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "20ea3acf53f53b4e65849e2fa1d6b0ce43bde32b",
+      "pass": 7,
+      "passCandidate": "20ea3acf53f53b4e65849e2fa1d6b0ce43bde32b",
+      "digest": "9e7bf822294f6bbc9cd3ca8bb84235630696f521fea0d580abf7ec479c714b1b",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-2cd6930a22a65680d55a0a47491a632b.md": {
+    "5": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "e69205192d8e758915dec2a6b19040020a6c69e0",
+      "pass": 5,
+      "passCandidate": "e69205192d8e758915dec2a6b19040020a6c69e0",
+      "digest": "12cc06304047d197a19b700c76a1b00803a1d78fe678a7cdd4dab75b47805467",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    },
+    "8": {
+      "status": "reviewed",
+      "completed": 2,
+      "batch": 2,
+      "candidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "pass": 8,
+      "passCandidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "digest": "e3ce99a093f44cb5e3efcf0c39ed67271ae833f12850ff02f24eb7b9b7342b60",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-99c1de18f3c03fd9d0d9b1849ef8ce81.md": {
+    "4": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "pass": 4,
+      "passCandidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "digest": "e3ce99a093f44cb5e3efcf0c39ed67271ae833f12850ff02f24eb7b9b7342b60",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-a246dfc433707dbc61621d6755006ca9.md": {
+    "4": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "pass": 4,
+      "passCandidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "digest": "e3ce99a093f44cb5e3efcf0c39ed67271ae833f12850ff02f24eb7b9b7342b60",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  },
+  "s-fcdde74c8b78c6e1a17cb4dd3bebffa3.md": {
+    "4": {
+      "status": "reviewed",
+      "completed": 1,
+      "batch": 1,
+      "candidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "pass": 4,
+      "passCandidate": "5a3f9e97c23398f09b02d0b9fa0f1e64f48c651c",
+      "digest": "e3ce99a093f44cb5e3efcf0c39ed67271ae833f12850ff02f24eb7b9b7342b60",
+      "open": {
+        "correctness": [],
+        "simplicity": [],
+        "adversarial": [],
+        "security": [],
+        "performance": []
+      }
+    }
+  }
+}

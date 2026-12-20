@@ -8,7 +8,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
-import 'code_review.dart' show diffTextLines;
+import 'comparison_scope.dart' show diffTextLines, lockBaseline;
 import 'configuration.dart';
 import 'discovery.dart';
 import 'graph.dart';
@@ -775,18 +775,22 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
 
   // Derive introduction provenance against all parent trees of the lock commit
   // once. An empty manifest needs no parent read.
-  Set<String> parentLowerPaths = const <String>{};
-  Set<String> parentLowerDirs = const <String>{};
+  bool Function(String path) preExisting = (_) => false;
   if (resolvedTreeEntries.isNotEmpty) {
-    final baseline = await _readParentBaseline(
+    final baseline = await lockBaseline(
       comparison: comparison,
+      id: ctx.id,
       commit: commit,
     );
-    if (baseline.rule != null) {
-      return fail(baseline.rule!, baseline.reason!, field: 'commit');
+    if (baseline.error != null) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: [baseline.error!],
+      );
     }
-    parentLowerPaths = baseline.lowerPaths;
-    parentLowerDirs = baseline.lowerDirs;
+    preExisting = baseline.preExisting!;
   }
 
   // Check per-file and aggregate byte limits before reading any blob bytes.
@@ -886,11 +890,7 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
       );
     }
 
-    final introduced = !_isPreExistingPath(
-      item.path,
-      parentLowerPaths,
-      parentLowerDirs,
-    );
+    final introduced = !preExisting(item.path);
     if (!introduced) {
       alwaysRunPaths.add(item.path);
     }
@@ -973,83 +973,6 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
     },
     diagnostics: const <Diagnostic>[],
   );
-}
-
-Future<
-  ({
-    Set<String> lowerPaths,
-    Set<String> lowerDirs,
-    String? rule,
-    String? reason,
-  })
->
-_readParentBaseline({
-  required ComparisonSource comparison,
-  required String commit,
-}) async {
-  final List<String> parents;
-  try {
-    parents = await comparison.parents(commit);
-  } catch (e) {
-    return (
-      lowerPaths: const <String>{},
-      lowerDirs: const <String>{},
-      rule: 'test_lock.parents_unreadable',
-      reason: 'Unable to read parents of commit "$commit": $e',
-    );
-  }
-  final lowerPaths = <String>{};
-  final lowerDirs = <String>{};
-  final seenParents = <String>{};
-  for (final parentCommit in parents) {
-    if (!seenParents.add(parentCommit)) continue;
-    final Map<String, TreeEntry> parentTree;
-    try {
-      parentTree = await comparison.tree(parentCommit);
-    } catch (e) {
-      return (
-        lowerPaths: const <String>{},
-        lowerDirs: const <String>{},
-        rule: 'test_lock.parent_tree_unreadable',
-        reason:
-            'Unable to read Git tree for parent commit "$parentCommit" of "$commit": $e',
-      );
-    }
-    for (final existingPath in parentTree.keys) {
-      final lower = existingPath.toLowerCase();
-      lowerPaths.add(lower);
-      var slash = lower.indexOf('/');
-      while (slash != -1) {
-        lowerDirs.add(lower.substring(0, slash));
-        slash = lower.indexOf('/', slash + 1);
-      }
-    }
-  }
-  return (
-    lowerPaths: lowerPaths,
-    lowerDirs: lowerDirs,
-    rule: null,
-    reason: null,
-  );
-}
-
-bool _isPreExistingPath(
-  String path,
-  Set<String> parentLowerPaths,
-  Set<String> parentLowerDirs,
-) {
-  final lower = path.toLowerCase();
-  if (parentLowerPaths.contains(lower) || parentLowerDirs.contains(lower)) {
-    return true;
-  }
-  var slash = lower.indexOf('/');
-  while (slash != -1) {
-    if (parentLowerPaths.contains(lower.substring(0, slash))) {
-      return true;
-    }
-    slash = lower.indexOf('/', slash + 1);
-  }
-  return false;
 }
 
 String? _structuredReportFieldName(
@@ -2946,23 +2869,29 @@ Future<TransitionPrepareResult> prepareTestLockUpgradeAsync(
 
   // Derive introduction provenance against the original lock commit and all
   // its parents (never a later grant commit or HEAD).
-  final baseline = await _readParentBaseline(
-    comparison: comparison,
-    commit: originalCommit,
-  );
-  if (baseline.rule != null) {
-    return fail(baseline.rule!, baseline.reason!, field: 'commit');
+  bool Function(String path) preExisting = (_) => false;
+  if (manifestFiles.isNotEmpty) {
+    final baseline = await lockBaseline(
+      comparison: comparison,
+      id: ctx.id,
+      commit: originalCommit,
+    );
+    if (baseline.error != null) {
+      return (
+        eventFields: const <String, Object?>{},
+        sectionEdits: const <String, String>{},
+        extraResultData: const <String, Object?>{},
+        diagnostics: [baseline.error!],
+      );
+    }
+    preExisting = baseline.preExisting!;
   }
 
   final upgradeFiles = <Fields>[];
   final alwaysRunPaths = <String>[];
   for (final entry in manifestFiles) {
     final path = entry['path'] as String;
-    final introduced = !_isPreExistingPath(
-      path,
-      baseline.lowerPaths,
-      baseline.lowerDirs,
-    );
+    final introduced = !preExisting(path);
     if (entry.containsKey('introduced') && entry['introduced'] != introduced) {
       return fail(
         'test_lock.introduced_mismatch',
