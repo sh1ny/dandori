@@ -2,7 +2,15 @@ import 'dart:convert';
 
 import 'checks.dart';
 import 'codec.dart';
-import 'discovery.dart' show actorRoleAllowsAgent, actorRoleLabel;
+import 'discovery.dart'
+    show
+        ActiveReadOption,
+        NextTransitionCandidate,
+        RequiredInputSpec,
+        actorRoleAllowsAgent,
+        actorRoleLabel,
+        buildStepSkillPayload,
+        selectNextGuidanceChoice;
 import 'graph.dart';
 import 'integrity.dart';
 import 'store.dart';
@@ -47,6 +55,14 @@ const Map<String, String> _primeRuleDescriptions = {
 const String primeSessionFallbackLine =
     'Dandori briefing unavailable. Run dandori prime manually before acting.';
 
+const Set<String> _isolatedReleaseRules = {
+  'release.digest_mismatch',
+  'release.pending',
+  'graph.missing_released_child',
+};
+
+final RegExp _safeShellTokenPattern = RegExp(r'^[A-Za-z0-9_./:@=+-]+$');
+
 /// Runs `dandori prime` from a single workflow configuration and at most one
 /// read-only `Store.locked` snapshot.
 Future<Result> runPrime({
@@ -86,26 +102,83 @@ Future<Result> runPrime({
     );
   }
 
-  final ({GraphSnapshot graph, List<Diagnostic> errors}) snapshotResult =
-      await store.locked((snapshot) async {
-        final extra = snapshot is DiagnosticSnapshot
-            ? snapshot.storeDiagnostics
-            : const <Diagnostic>[];
-        final graph = analyzeGraph(
-          snapshot.list(),
-          codec,
-          registry: registry,
-          extraDiagnostics: extra,
-        );
-        return (graph: graph, errors: graph.diagnostics);
-      });
-
-  if (snapshotResult.errors.isNotEmpty) {
-    return _primeErrors(
-      code: 1,
-      json: json,
-      diagnostics: snapshotResult.errors,
+  final GraphSnapshot graph = await store.locked((snapshot) async {
+    final extra = snapshot is DiagnosticSnapshot
+        ? snapshot.storeDiagnostics
+        : const <Diagnostic>[];
+    return analyzeGraph(
+      snapshot.list(),
+      codec,
+      registry: registry,
+      extraDiagnostics: extra,
     );
+  });
+
+  if (graph.diagnostics.isNotEmpty) {
+    final globalErrors = <Diagnostic>[];
+    for (final diag in graph.diagnostics) {
+      final isIsolated =
+          graph.byId.containsKey(diag.location) &&
+          _isolatedReleaseRules.contains(diag.rule);
+      if (!isIsolated) {
+        globalErrors.add(diag);
+      }
+    }
+    if (globalErrors.isNotEmpty) {
+      return _primeErrors(code: 1, json: json, diagnostics: globalErrors);
+    }
+  }
+
+  final agent = <Map<String, Object?>>[];
+  final personOnly = <Map<String, Object?>>[];
+  final waiting = <Map<String, Object?>>[];
+
+  for (final id in graph.orderedIds) {
+    final kindSpec = graph.kindOf(id);
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) continue;
+
+    final stored = graph.byId[id]!;
+    final skill = buildStepSkillPayload(graph, id);
+    final baseRow = <String, Object?>{
+      'id': id,
+      'revision': stored.revision,
+      'kind': kindSpec.name,
+      'status': status,
+      'title': stored.item.title,
+      'skill': skill,
+    };
+
+    final subtreeDiagnostics = graph.diagnosticsAffecting(id);
+    if (subtreeDiagnostics.isNotEmpty) {
+      waiting.add({
+        ...baseRow,
+        'next': <String, Object?>{
+          'mode': 'unavailable',
+          'command': null,
+          'argv': const <String>[],
+          'actorRole': null,
+          'requiredPerson': null,
+          'requiredAgent': null,
+          'terminal': false,
+          'missingInputs': const <Object?>[],
+          'diagnosticCodes': [for (final d in subtreeDiagnostics) d.rule],
+          'reason': subtreeDiagnostics.first.reason,
+        },
+      });
+      continue;
+    }
+
+    final routed = _projectLiveItem(graph: graph, id: id, person: person);
+    final fullRow = {...baseRow, 'next': routed.next};
+    switch (routed.group) {
+      case _PrimeGroup.agent:
+        agent.add(fullRow);
+      case _PrimeGroup.personOnly:
+        personOnly.add(fullRow);
+      case _PrimeGroup.waiting:
+        waiting.add(fullRow);
+    }
   }
 
   return _formatPrimeResult(
@@ -115,13 +188,469 @@ Future<Result> runPrime({
     restrictedActions: restrictedActions,
     createGuidance: createGuidance,
     warnings: warnings,
-    agent: const [],
-    personOnly: const [],
-    waiting: const [],
+    agent: agent,
+    personOnly: personOnly,
+    waiting: waiting,
     json: json,
     session: session,
   );
 }
+
+enum _PrimeGroup { agent, personOnly, waiting }
+
+({_PrimeGroup group, Map<String, Object?> next}) _projectLiveItem({
+  required GraphSnapshot graph,
+  required String id,
+  required String? person,
+}) {
+  final stored = graph.byId[id]!;
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final choice = selectNextGuidanceChoice(graph, id);
+
+  // 1. Prefer applicable workflow read steps for the current format and state.
+  if (choice.activeReads.isNotEmpty) {
+    final primary = choice.activeReads.first;
+    final argv = _buildReadArgv(id, primary);
+    final missingInputs = <Map<String, Object?>>[
+      if (primary.reviewerRoles.length > 1 && primary.options.isNotEmpty)
+        {
+          'field': primary.options.first,
+          'option': '--${primary.options.first}',
+          'placeholder': '<role>',
+          'choices': primary.reviewerRoles,
+        },
+    ];
+    return (
+      group: _PrimeGroup.agent,
+      next: {
+        'mode': 'read',
+        'command': primary.command,
+        'argv': argv,
+        'actorRole': 'reviewer',
+        'requiredPerson': null,
+        'requiredAgent': null,
+        'terminal': false,
+        'missingInputs': missingInputs,
+        'diagnosticCodes': const <String>[],
+        if (primary.reviewerRoles.isNotEmpty)
+          'reviewers': primary.reviewerRoles,
+        if (choice.activeReads.length > 1)
+          'alternatives': [
+            for (final alt in choice.activeReads.skip(1))
+              {'command': alt.command, 'argv': _buildReadArgv(id, alt)},
+          ],
+      },
+    );
+  }
+
+  // 2. Otherwise consider the first viable suggested outgoing transition.
+  final viable = choice.firstViable;
+  if (viable != null) {
+    return _routeViableTransition(
+      graph: graph,
+      id: id,
+      revision: stored.revision,
+      candidate: viable,
+      person: person,
+    );
+  }
+
+  // 3. If completion alone is blocked for lack of children and child creation
+  // is permitted now (and not generated release children), point to breakdown.
+  final firstBlocked = choice.firstBlocked;
+  if (firstBlocked != null &&
+      firstBlocked.unmet?.rule == 'graph.no_done_child' &&
+      kindSpec.allowedChildren.isNotEmpty &&
+      kindSpec.canHaveChildrenIn.contains(status) &&
+      kindSpec.generatedChildKind == null) {
+    final allowed = kindSpec.allowedChildren.toList();
+    if (person == null) {
+      return (
+        group: _PrimeGroup.waiting,
+        next: {
+          'mode': 'waiting',
+          'command': 'show',
+          'argv': [id],
+          'actorRole': 'author',
+          'requiredPerson': null,
+          'requiredAgent': null,
+          'terminal': false,
+          'missingInputs': [
+            {
+              'field': 'person',
+              'option': '--person',
+              'placeholder': '<person>',
+            },
+          ],
+          'diagnosticCodes': const ['identity.required'],
+          'allowedChildren': allowed,
+        },
+      );
+    }
+    final kindToken = allowed.length == 1
+        ? allowed.single
+        : '<${allowed.join('|')}>';
+    return (
+      group: _PrimeGroup.agent,
+      next: {
+        'mode': 'breakdown',
+        'command': graph.workflow.createAction,
+        'argv': [
+          '--kind',
+          kindToken,
+          '--parent',
+          id,
+          '--summary',
+          '<SUMMARY>',
+          '--text-file',
+          '<FILE>',
+          '--person',
+          person,
+          '--agent',
+          '<agent>',
+        ],
+        'actorRole': 'author',
+        'requiredPerson': person,
+        'requiredAgent': null,
+        'terminal': false,
+        'missingInputs': [
+          if (allowed.length > 1)
+            {
+              'field': 'kind',
+              'option': '--kind',
+              'placeholder': kindToken,
+              'choices': allowed,
+            },
+          {
+            'field': graph.workflow.summaryFieldName,
+            'option': '--summary',
+            'placeholder': '<SUMMARY>',
+          },
+          {'field': 'text', 'option': '--text-file', 'placeholder': '<FILE>'},
+          {'field': 'agent', 'option': '--agent', 'placeholder': '<agent>'},
+        ],
+        'diagnosticCodes': const <String>[],
+        'allowedChildren': allowed,
+      },
+    );
+  }
+
+  // 4. Otherwise keep the item in waiting with a show lookup (never a blocked mutation).
+  return (
+    group: _PrimeGroup.waiting,
+    next: {
+      'mode': 'waiting',
+      'command': 'show',
+      'argv': [id],
+      'actorRole': firstBlocked != null
+          ? actorRoleLabel(firstBlocked.transition.actor)
+          : null,
+      'requiredPerson': null,
+      'requiredAgent': null,
+      'terminal': false,
+      'missingInputs': const <Object?>[],
+      'diagnosticCodes': [
+        if (firstBlocked?.unmet != null)
+          firstBlocked!.unmet!.rule
+        else
+          'workflow.no_suggestion',
+      ],
+      'reason':
+          firstBlocked?.unmet?.reason ??
+          'No suggested transition is available from status "$status".',
+    },
+  );
+}
+
+List<String> _buildReadArgv(String id, ActiveReadOption option) {
+  if (option.reviewerRoles.isNotEmpty && option.options.isNotEmpty) {
+    final roleArg = option.reviewerRoles.length == 1
+        ? option.reviewerRoles.single
+        : '<role>';
+    return [id, '--${option.options.first}', roleArg, '--json'];
+  }
+  return [id, '--json'];
+}
+
+({_PrimeGroup group, Map<String, Object?> next}) _routeViableTransition({
+  required GraphSnapshot graph,
+  required String id,
+  required String revision,
+  required NextTransitionCandidate candidate,
+  required String? person,
+}) {
+  final transition = candidate.transition;
+  final role = transition.actor;
+  final allowsAgent = actorRoleAllowsAgent(role);
+  final hasApprovals = transition.approvals.isNotEmpty;
+  final needsTerminal = candidate.needsTerminal;
+  final planOwner = graph.effectiveOwnerOf(id);
+  final effectiveAssignee = graph.effectiveAssigneeOf(id);
+  final createAuthor = graph.replays[id]?.createAuthor;
+  final missingInputs = _formatRequiredInputs(candidate.requiredInputs);
+
+  // Direct-only or approval/terminal-gated transitions always belong in personOnly.
+  if (!allowsAgent || needsTerminal || hasApprovals) {
+    final String? requiredPerson = switch (role) {
+      ActorRole.owner => planOwner,
+      ActorRole.assignee => effectiveAssignee,
+      ActorRole.creator => createAuthor?.person,
+      ActorRole.authorOrOwner => planOwner,
+      ActorRole.directPerson ||
+      ActorRole.author ||
+      ActorRole.reviewer => person,
+    };
+    final argv = <String>[
+      id,
+      '--person',
+      requiredPerson ?? '<person>',
+      '--revision',
+      revision,
+      for (final input in candidate.requiredInputs)
+        if (input.cliOption != null) ...[
+          '--${input.cliOption}',
+          input.placeholder ?? input.field.toUpperCase(),
+        ],
+    ];
+    return (
+      group: _PrimeGroup.personOnly,
+      next: {
+        'mode': candidate.conditional ? 'conditional_handoff' : 'handoff',
+        'command': transition.action,
+        'argv': argv,
+        'actorRole': actorRoleLabel(role),
+        'requiredPerson': requiredPerson,
+        'requiredAgent': null,
+        'terminal': needsTerminal,
+        'missingInputs': missingInputs,
+        'diagnosticCodes': const <String>[],
+        if (hasApprovals)
+          'inspect': {
+            'command': 'approval-request',
+            'argv': [id],
+          },
+      },
+    );
+  }
+
+  // Exact creator pair: never suggest changing agent identity to impersonate.
+  if (role == ActorRole.creator) {
+    if (createAuthor != null) {
+      if (createAuthor.agent == null && person == createAuthor.person) {
+        return (
+          group: _PrimeGroup.personOnly,
+          next: {
+            'mode': candidate.conditional ? 'conditional_handoff' : 'handoff',
+            'command': transition.action,
+            'argv': [
+              id,
+              '--person',
+              createAuthor.person,
+              '--revision',
+              revision,
+              for (final input in candidate.requiredInputs)
+                if (input.cliOption != null) ...[
+                  '--${input.cliOption}',
+                  input.placeholder ?? input.field.toUpperCase(),
+                ],
+            ],
+            'actorRole': actorRoleLabel(role),
+            'requiredPerson': createAuthor.person,
+            'requiredAgent': null,
+            'terminal': false,
+            'missingInputs': missingInputs,
+            'diagnosticCodes': const <String>[],
+          },
+        );
+      }
+      return (
+        group: _PrimeGroup.waiting,
+        next: {
+          'mode': 'waiting',
+          'command': 'show',
+          'argv': [id],
+          'actorRole': actorRoleLabel(role),
+          'requiredPerson': createAuthor.person,
+          'requiredAgent': createAuthor.agent,
+          'terminal': false,
+          'missingInputs': const <Object?>[],
+          'diagnosticCodes': const ['actor.creator_required'],
+        },
+      );
+    }
+  }
+
+  // Author or owner: preserve creator route and direct owner alternative.
+  if (role == ActorRole.authorOrOwner) {
+    if (person == null) {
+      return _waitingForIdentity(id, role, requiredPerson: planOwner);
+    }
+    if (createAuthor != null &&
+        createAuthor.agent == null &&
+        person == createAuthor.person) {
+      return (
+        group: _PrimeGroup.personOnly,
+        next: {
+          'mode': candidate.conditional ? 'conditional_handoff' : 'handoff',
+          'command': transition.action,
+          'argv': [
+            id,
+            '--person',
+            person,
+            '--revision',
+            revision,
+            for (final input in candidate.requiredInputs)
+              if (input.cliOption != null) ...[
+                '--${input.cliOption}',
+                input.placeholder ?? input.field.toUpperCase(),
+              ],
+          ],
+          'actorRole': actorRoleLabel(role),
+          'requiredPerson': person,
+          'requiredAgent': null,
+          'terminal': false,
+          'missingInputs': missingInputs,
+          'diagnosticCodes': const <String>[],
+        },
+      );
+    }
+    if (person == planOwner) {
+      return (
+        group: _PrimeGroup.personOnly,
+        next: {
+          'mode': candidate.conditional ? 'conditional_handoff' : 'handoff',
+          'command': transition.action,
+          'argv': [
+            id,
+            '--person',
+            planOwner,
+            '--revision',
+            revision,
+            for (final input in candidate.requiredInputs)
+              if (input.cliOption != null) ...[
+                '--${input.cliOption}',
+                input.placeholder ?? input.field.toUpperCase(),
+              ],
+          ],
+          'actorRole': actorRoleLabel(role),
+          'requiredPerson': planOwner,
+          'requiredAgent': null,
+          'terminal': false,
+          'missingInputs': missingInputs,
+          'diagnosticCodes': const <String>[],
+        },
+      );
+    }
+    return (
+      group: _PrimeGroup.waiting,
+      next: {
+        'mode': 'waiting',
+        'command': 'show',
+        'argv': [id],
+        'actorRole': actorRoleLabel(role),
+        'requiredPerson': createAuthor?.person ?? planOwner,
+        'requiredAgent': createAuthor?.agent,
+        'terminal': false,
+        'missingInputs': const <Object?>[],
+        'diagnosticCodes': const ['actor.author_or_owner_required'],
+      },
+    );
+  }
+
+  // Assignee role: must match effective assignee.
+  if (role == ActorRole.assignee) {
+    if (person == null) {
+      return _waitingForIdentity(id, role, requiredPerson: effectiveAssignee);
+    }
+    if (person != effectiveAssignee) {
+      return (
+        group: _PrimeGroup.waiting,
+        next: {
+          'mode': 'waiting',
+          'command': 'show',
+          'argv': [id],
+          'actorRole': actorRoleLabel(role),
+          'requiredPerson': effectiveAssignee,
+          'requiredAgent': null,
+          'terminal': false,
+          'missingInputs': const <Object?>[],
+          'diagnosticCodes': const ['actor.different_assignee'],
+        },
+      );
+    }
+  } else {
+    // Author / reviewer roles require a known person for delegated writes.
+    if (person == null) {
+      return _waitingForIdentity(id, role);
+    }
+  }
+
+  final argv = <String>[
+    id,
+    '--person',
+    person,
+    '--agent',
+    '<agent>',
+    '--revision',
+    revision,
+    for (final input in candidate.requiredInputs)
+      if (input.cliOption != null) ...[
+        '--${input.cliOption}',
+        input.placeholder ?? input.field.toUpperCase(),
+      ],
+  ];
+  return (
+    group: _PrimeGroup.agent,
+    next: {
+      'mode': candidate.conditional ? 'conditional_delegated' : 'delegated',
+      'command': transition.action,
+      'argv': argv,
+      'actorRole': actorRoleLabel(role),
+      'requiredPerson': role == ActorRole.assignee ? effectiveAssignee : null,
+      'requiredAgent': null,
+      'terminal': false,
+      'missingInputs': [
+        {'field': 'agent', 'option': '--agent', 'placeholder': '<agent>'},
+        ...missingInputs,
+      ],
+      'diagnosticCodes': const <String>[],
+    },
+  );
+}
+
+({_PrimeGroup group, Map<String, Object?> next}) _waitingForIdentity(
+  String id,
+  ActorRole role, {
+  String? requiredPerson,
+}) => (
+  group: _PrimeGroup.waiting,
+  next: {
+    'mode': 'waiting',
+    'command': 'show',
+    'argv': [id],
+    'actorRole': actorRoleLabel(role),
+    'requiredPerson': requiredPerson,
+    'requiredAgent': null,
+    'terminal': false,
+    'missingInputs': [
+      {'field': 'person', 'option': '--person', 'placeholder': '<person>'},
+    ],
+    'diagnosticCodes': const ['identity.required'],
+  },
+);
+
+List<Map<String, Object?>> _formatRequiredInputs(
+  List<RequiredInputSpec> inputs,
+) => [
+  for (final input in inputs)
+    {
+      'field': input.field,
+      'kind': input.kind.name,
+      if (input.cliOption != null) 'option': '--${input.cliOption}',
+      'placeholder': input.placeholder ?? input.field.toUpperCase(),
+    },
+];
 
 List<Map<String, Object?>> _deriveRestrictedActions(
   Workflow workflow,
@@ -255,7 +784,7 @@ Result _formatPrimeResult({
     ..writeln(
       person == null
           ? 'Person: ask (ask the person which name to use; pass --person <NAME>)'
-          : 'Person: $person (source: $personSource)',
+          : 'Person: ${_formatSafeValue(person)} (source: $personSource)',
     );
 
   if (warnings.isNotEmpty) {
@@ -281,6 +810,47 @@ Result _formatPrimeResult({
     }
   }
 
+  void writeGroup(String label, List<Map<String, Object?>> rows) {
+    if (rows.isEmpty) return;
+    buffer
+      ..writeln()
+      ..writeln('$label (${rows.length}):');
+    for (final row in rows) {
+      final title = _escapeControls(row['title'] as String);
+      buffer.writeln(
+        '- ${row['id']} (${row['kind']}, ${row['status']}) $title',
+      );
+      final skill = row['skill'] as Map<String, Object?>?;
+      if (skill != null) {
+        buffer.writeln('  Skill: ${skill['id']}@${skill['version']}');
+      } else {
+        buffer.writeln('  Skill: none');
+      }
+      final next = row['next'] as Map<String, Object?>;
+      final command = next['command'] as String?;
+      final argv = (next['argv'] as List).cast<String>();
+      final inspect = next['inspect'] as Map<String, Object?>?;
+      if (inspect != null) {
+        final inspectCmd = inspect['command'] as String;
+        final inspectArgv = (inspect['argv'] as List).cast<String>();
+        buffer.writeln('  Inspect: ${_renderCommand(inspectCmd, inspectArgv)}');
+      }
+      if (command != null) {
+        buffer.writeln(
+          '  Next (${next['mode']}): ${_renderCommand(command, argv)}',
+        );
+      } else {
+        buffer.writeln(
+          '  Next (${next['mode']}): ${next['reason'] ?? 'unavailable'}',
+        );
+      }
+    }
+  }
+
+  writeGroup('Agent work', agent);
+  writeGroup('Person-only decisions', personOnly);
+  writeGroup('Waiting', waiting);
+
   if (storeState == 'absent' ||
       (agent.isEmpty && personOnly.isEmpty && waiting.isEmpty)) {
     final rootKinds = (createGuidance['rootKinds'] as List).join(', ');
@@ -290,6 +860,34 @@ Result _formatPrimeResult({
   }
 
   return (code: 0, out: buffer.toString(), err: '');
+}
+
+String _renderCommand(String command, List<String> argv) {
+  final allSafe =
+      _safeShellTokenPattern.hasMatch(command) &&
+      argv.every(_safeShellTokenPattern.hasMatch);
+  if (allSafe) {
+    return argv.isEmpty
+        ? 'dandori $command'
+        : 'dandori $command ${argv.join(' ')}';
+  }
+  return 'command=${jsonEncode(command)} args=${jsonEncode(argv)}';
+}
+
+String _formatSafeValue(String value) =>
+    _safeShellTokenPattern.hasMatch(value) ? value : jsonEncode(value);
+
+String _escapeControls(String value) {
+  final buffer = StringBuffer();
+  for (final rune in value.runes) {
+    if (rune <= 0x1F || (rune >= 0x7F && rune <= 0x9F)) {
+      buffer.write(r'\u');
+      buffer.write(rune.toRadixString(16).padLeft(4, '0'));
+    } else {
+      buffer.writeCharCode(rune);
+    }
+  }
+  return buffer.toString();
 }
 
 Result _primeErrors({
