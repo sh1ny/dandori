@@ -46,7 +46,12 @@ abstract interface class DiagnosticSnapshot implements Snapshot {
 /// Optional interface for snapshots that defer store initialization and
 /// lock acquisition until a live write is about to proceed.
 abstract interface class WritePreparableSnapshot implements Snapshot {
-  void prepareForWrite();
+  /// Acquires real store exclusion for a lazily uncreated store and reloads
+  /// any concurrently written records. Returns `true` when the supposed empty
+  /// view changed before exclusion was acquired (when [throwOnChanged] is
+  /// false), or throws [StorageException] when [throwOnChanged] is true or the
+  /// reloaded store is invalid.
+  bool prepareForWrite({bool throwOnChanged = true});
 }
 
 /// Local filesystem store backed by a [DocumentCodec] and [Workflow].
@@ -812,8 +817,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
   }
 
   @override
-  void prepareForWrite() {
-    if (_storeExists) return;
+  bool prepareForWrite({bool throwOnChanged = true}) {
+    if (_storeExists) return false;
     // Acquire the exclusive lock before writing, then reload any records
     // created by a concurrent first-create writer and require the supposed
     // empty view to still be empty and valid.
@@ -843,11 +848,15 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
       );
     }
     if (rows.isNotEmpty) {
-      throw StorageException(
-        'Store changed before first create completed: expected an empty store.',
-        location: storeRoot,
-      );
+      if (throwOnChanged) {
+        throw StorageException(
+          'Store changed before first create completed: expected an empty store.',
+          location: storeRoot,
+        );
+      }
+      return true;
     }
+    return false;
   }
 
   @override

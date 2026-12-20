@@ -382,6 +382,9 @@ class DandoriEngine {
       );
     }
 
+    final dispatchStore = publicationStore == null
+        ? ReadOnlyStore(store)
+        : store;
     final writeSession = _guard.bind(
       readStore: store,
       publicationStore: publicationStore ?? store,
@@ -390,16 +393,16 @@ class DandoriEngine {
     try {
       final cmd = parsed.command;
       if (cmd == 'check') {
-        return await _runCheck(parsed, store);
+        return await _runCheck(parsed, dispatchStore);
       }
       if (cmd == 'list') {
-        return await _runList(parsed, store);
+        return await _runList(parsed, dispatchStore);
       }
       if (cmd == 'show') {
-        return await _runShow(parsed, store);
+        return await _runShow(parsed, dispatchStore);
       }
       if (cmd == 'next') {
-        return await _runNext(parsed, store);
+        return await _runNext(parsed, dispatchStore);
       }
       if (cmd == workflow.createAction) {
         return await _runCreate(parsed, writeSession, now, readText);
@@ -411,11 +414,11 @@ class DandoriEngine {
         return await _runImport(parsed, writeSession, now);
       }
       if (cmd == 'approval-request') {
-        return await _runApprovalRequest(parsed, store);
+        return await _runApprovalRequest(parsed, dispatchStore);
       }
       final readStepName = workflow.readCommands[cmd];
       if (readStepName != null) {
-        return await _runReadStep(cmd, readStepName, parsed, store);
+        return await _runReadStep(cmd, readStepName, parsed, dispatchStore);
       }
       if (workflow.transitionActions.contains(cmd)) {
         return await _runTransition(

@@ -22,6 +22,59 @@ typedef SnapshotFingerprintEntry = ({
 
 enum GuardedMode { createRoot, standard, importRecord }
 
+/// Read-only [Store] adapter passed to command dispatch so no writable
+/// [Snapshot] can reach non-guard code, even in production.
+class ReadOnlyStore implements Store {
+  const ReadOnlyStore(this._inner);
+
+  final Store _inner;
+
+  @override
+  Future<T> locked<T>(Future<T> Function(Snapshot) use) =>
+      _inner.locked((snapshot) {
+        final wrapped = snapshot is DiagnosticSnapshot
+            ? _ReadOnlyDiagnosticSnapshot(snapshot)
+            : _ReadOnlySnapshot(snapshot);
+        return use(wrapped);
+      });
+}
+
+class _ReadOnlySnapshot implements Snapshot {
+  const _ReadOnlySnapshot(this._inner);
+
+  final Snapshot _inner;
+
+  @override
+  Stored? get(String id) => _inner.get(id);
+
+  @override
+  Iterable<Stored> list() => _inner.list();
+
+  @override
+  Future<Stored> create(Item item) async =>
+      throw StateError('Read-only dispatch store cannot create records.');
+
+  @override
+  Future<Stored> replace(String id, String expectedRevision, Item item) async =>
+      throw StateError('Read-only dispatch store cannot replace records.');
+}
+
+class _ReadOnlyDiagnosticSnapshot extends _ReadOnlySnapshot
+    implements DiagnosticSnapshot {
+  const _ReadOnlyDiagnosticSnapshot(DiagnosticSnapshot super.inner);
+
+  DiagnosticSnapshot get _diag => _inner as DiagnosticSnapshot;
+
+  @override
+  bool get storeExists => _diag.storeExists;
+
+  @override
+  String get storeRoot => _diag.storeRoot;
+
+  @override
+  List<Diagnostic> get storeDiagnostics => _diag.storeDiagnostics;
+}
+
 class GuardedView {
   const GuardedView({required this.graph, required this.records});
 
@@ -341,6 +394,19 @@ class GuardedCommit {
     return graph.isValid ? const <Diagnostic>[] : graph.diagnostics;
   }
 
+  Diagnostic? _prepareWriteInLock(Snapshot writeSnapshot, String location) {
+    if (writeSnapshot is WritePreparableSnapshot &&
+        writeSnapshot.prepareForWrite(throwOnChanged: false)) {
+      return Diagnostic(
+        location: location,
+        rule: 'store.snapshot_changed',
+        reason: 'Store changed before first create completed; commit aborted without retry.',
+        repair: 'Re-run the command against the current store.',
+      );
+    }
+    return null;
+  }
+
   Future<({GraphSnapshot graph, Diagnostic? error})> _recoverInLock(
     Snapshot writeSnapshot,
     GraphSnapshot graph, {
@@ -400,9 +466,7 @@ class GuardedCommit {
         ),
       );
     }
-    if (writeSnapshot is WritePreparableSnapshot) {
-      writeSnapshot.prepareForWrite();
-    }
+    final prepErr = _prepareWriteInLock(writeSnapshot, publish.id);
     if (checkConfig) {
       final configErr = await verifyConfigurationUnchanged(
         location: publish.id,
@@ -412,6 +476,9 @@ class GuardedCommit {
       if (configErr != null) {
         return errorResult(code: 1, json: json, diagnostics: [configErr]);
       }
+    }
+    if (prepErr != null) {
+      return errorResult(code: 1, json: json, diagnostics: [prepErr]);
     }
     final stored = publish.replaceId == null
         ? await writeSnapshot.create(publish.candidate)
@@ -486,9 +553,7 @@ class GuardedCommit {
     }
 
     return await publicationStore.locked((writeSnapshot) async {
-      if (writeSnapshot is WritePreparableSnapshot) {
-        writeSnapshot.prepareForWrite();
-      }
+      final prepErr = _prepareWriteInLock(writeSnapshot, stage.location);
       final configErr = await verifyConfigurationUnchanged(
         location: stage.location,
         initialSourceDigests: initialSourceDigests,
@@ -496,6 +561,9 @@ class GuardedCommit {
       );
       if (configErr != null) {
         return errorResult(code: 1, json: json, diagnostics: [configErr]);
+      }
+      if (prepErr != null) {
+        return errorResult(code: 1, json: json, diagnostics: [prepErr]);
       }
       final freshRecords = writeSnapshot.list().toList();
       if (!snapshotsEqual(
@@ -558,99 +626,12 @@ class GuardedCommit {
     required FutureOr<GuardedDecision> Function(GuardedView view) decide,
   }) async {
     final requireStoreExists = mode != GuardedMode.createRoot;
-
-    if (identical(readStore, publicationStore)) {
-      final phase1 = await publicationStore.locked((snapshot) async {
-        var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
-        final initialErrors = _checkInitialGraph(graph, mode);
-        if (initialErrors.isNotEmpty) {
-          return (
-            result: errorResult(
-              code: 1,
-              json: json,
-              diagnostics: initialErrors,
-            ),
-            stage: null as GuardedStage?,
-            initialView: null as GuardedView?,
-            fingerprint: null as List<SnapshotFingerprintEntry>?,
-          );
-        }
-        if (!dryRun) {
-          final recovered = await _recoverInLock(
-            snapshot,
-            graph,
-            location: location,
-            requireStoreExists: requireStoreExists,
-          );
-          if (recovered.error != null) {
-            return (
-              result: errorResult(
-                code: 1,
-                json: json,
-                diagnostics: [recovered.error!],
-              ),
-              stage: null as GuardedStage?,
-              initialView: null as GuardedView?,
-              fingerprint: null as List<SnapshotFingerprintEntry>?,
-            );
-          }
-          graph = recovered.graph;
-        }
-        final records = snapshot.list().toList();
-        final view = GuardedView(graph: graph, records: records);
-        final decision = await decide(view);
-        switch (decision) {
-          case GuardedDone(:final result):
-            return (
-              result: result,
-              stage: null as GuardedStage?,
-              initialView: null as GuardedView?,
-              fingerprint: null as List<SnapshotFingerprintEntry>?,
-            );
-          case GuardedStage():
-            return (
-              result: null as Result?,
-              stage: decision,
-              initialView: view,
-              fingerprint: snapshotFingerprint(records),
-            );
-          case GuardedPublish():
-            final published = await _publishInLock(
-              writeSnapshot: snapshot,
-              publish: decision,
-              existingRecords: records,
-              dryRun: dryRun,
-              json: json,
-              checkConfig: true,
-            );
-            return (
-              result: published,
-              stage: null as GuardedStage?,
-              initialView: null as GuardedView?,
-              fingerprint: null as List<SnapshotFingerprintEntry>?,
-            );
-        }
-      });
-
-      if (phase1.result != null) return phase1.result!;
-      return await _completeStage(
-        publicationStore: publicationStore,
-        mode: mode,
-        dryRun: dryRun,
-        json: json,
-        stage: phase1.stage!,
-        initialView: phase1.initialView!,
-        beforeFingerprint: phase1.fingerprint!,
-      );
-    }
+    final singleStore = identical(readStore, publicationStore);
 
     var repairAttempted = false;
     while (true) {
-      final step = await readStore.locked((readSnapshot) async {
-        final graph = _analyze(
-          readSnapshot,
-          requireStoreExists: requireStoreExists,
-        );
+      final step = await readStore.locked((snapshot) async {
+        var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
         final initialErrors = _checkInitialGraph(graph, mode);
         if (initialErrors.isNotEmpty) {
           return (
@@ -666,19 +647,44 @@ class GuardedCommit {
             fingerprint: null as List<SnapshotFingerprintEntry>?,
           );
         }
+
         if (!dryRun &&
             !repairAttempted &&
             inspectPendingReleases(graph).isNotEmpty) {
-          return (
-            needsRepair: true,
-            result: null as Result?,
-            stage: null as GuardedStage?,
-            publish: null as GuardedPublish?,
-            initialView: null as GuardedView?,
-            fingerprint: null as List<SnapshotFingerprintEntry>?,
+          if (!singleStore) {
+            return (
+              needsRepair: true,
+              result: null as Result?,
+              stage: null as GuardedStage?,
+              publish: null as GuardedPublish?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
+            );
+          }
+          final recovered = await _recoverInLock(
+            snapshot,
+            graph,
+            location: location,
+            requireStoreExists: requireStoreExists,
           );
+          if (recovered.error != null) {
+            return (
+              needsRepair: false,
+              result: errorResult(
+                code: 1,
+                json: json,
+                diagnostics: [recovered.error!],
+              ),
+              stage: null as GuardedStage?,
+              publish: null as GuardedPublish?,
+              initialView: null as GuardedView?,
+              fingerprint: null as List<SnapshotFingerprintEntry>?,
+            );
+          }
+          graph = recovered.graph;
         }
-        final records = readSnapshot.list().toList();
+
+        final records = snapshot.list().toList();
         final view = GuardedView(graph: graph, records: records);
         final decision = await decide(view);
         switch (decision) {
@@ -701,6 +707,24 @@ class GuardedCommit {
               fingerprint: snapshotFingerprint(records),
             );
           case GuardedPublish():
+            if (singleStore) {
+              final published = await _publishInLock(
+                writeSnapshot: snapshot,
+                publish: decision,
+                existingRecords: records,
+                dryRun: dryRun,
+                json: json,
+                checkConfig: true,
+              );
+              return (
+                needsRepair: false,
+                result: published,
+                stage: null as GuardedStage?,
+                publish: null as GuardedPublish?,
+                initialView: null as GuardedView?,
+                fingerprint: null as List<SnapshotFingerprintEntry>?,
+              );
+            }
             final validation = validateCandidateInGraph(
               codec: codec,
               registry: registry,
@@ -801,9 +825,7 @@ class GuardedCommit {
       final publish = step.publish!;
       final beforeFp = step.fingerprint!;
       return await publicationStore.locked((writeSnapshot) async {
-        if (writeSnapshot is WritePreparableSnapshot) {
-          writeSnapshot.prepareForWrite();
-        }
+        final prepErr = _prepareWriteInLock(writeSnapshot, publish.id);
         final configErr = await verifyConfigurationUnchanged(
           location: publish.id,
           initialSourceDigests: initialSourceDigests,
@@ -811,6 +833,9 @@ class GuardedCommit {
         );
         if (configErr != null) {
           return errorResult(code: 1, json: json, diagnostics: [configErr]);
+        }
+        if (prepErr != null) {
+          return errorResult(code: 1, json: json, diagnostics: [prepErr]);
         }
         final freshRecords = writeSnapshot.list().toList();
         if (!snapshotsEqual(beforeFp, snapshotFingerprint(freshRecords))) {
