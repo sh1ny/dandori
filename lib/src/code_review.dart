@@ -1465,6 +1465,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   }
   final citationLookup = citations.lookup!;
 
+  final seenRoles = <String>{};
   final normalizedReports = <Fields>[];
   for (final rawReport in rawReports) {
     if (rawReport is! Map<String, Object?>) {
@@ -1502,6 +1503,13 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         'Submit reports only for: ${expectedReviewerById.keys.join(', ')}.',
       );
     }
+    if (!seenRoles.add(role)) {
+      return fail(
+        'code_review.duplicate_reviewer',
+        'Duplicate report for reviewer "$role".',
+        'Submit exactly one report per selected reviewer.',
+      );
+    }
 
     if (rawReport['id'] != ctx.id ||
         rawReport['revision'] != stored.revision ||
@@ -1512,6 +1520,31 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
         'code_review.report_mismatch',
         'Report for "$role" does not match the active submission identity.',
         'Match id, revision, submit, round, and candidate on every report.',
+      );
+    }
+
+    final person = rawReport['person'];
+    final agent = rawReport['agent'];
+    if (person is! String || person.trim().isEmpty) {
+      return fail(
+        'code_review.invalid_actor',
+        'Report for "$role" requires a nonblank "person".',
+        'Set "person" on the report for "$role".',
+      );
+    }
+    if (agent != null && (agent is! String || agent.trim().isEmpty)) {
+      return fail(
+        'code_review.invalid_actor',
+        'Report for "$role" has invalid "agent".',
+        'Provide a nonblank string or omit "agent".',
+      );
+    }
+    final reportActor = ActorPair(person, agent as String?);
+    if (state.excluded.contains(reportActor)) {
+      return fail(
+        'code_review.excluded_actor',
+        'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "${ctx.id}".',
+        'Use an independent reviewer who did not implement or submit the story.',
       );
     }
 
@@ -1616,13 +1649,31 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   }
 
   final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final policy = state.pinnedPolicy;
+  final limit = policy?['roundLimit'] as int?;
+  final configuredRelease = policy?['release'] as String?;
+  final batchRound = state.batchRound == 0 ? 1 : state.batchRound;
+  final entersRelease =
+      verdictRole == VerdictRole.request &&
+      limit != null &&
+      configuredRelease != null &&
+      batchRound >= limit &&
+      ctx.transition.edges.any(
+        (edge) =>
+            edge.toStep == configuredRelease &&
+            edge.gates.any((gid) {
+              final gate = ctx.graph.workflow.gates[gid];
+              return gate != null &&
+                  gate.checks.any((c) => c.name == 'codeReviewRelease');
+            }),
+      );
   final applied = applyCodeReviewVerdict(
     prior: state,
     reports: normalizedReports,
     lead: ctx.actor,
     verdict: verdictRole,
     position: (stored.item.fields['history'] as List).length + 1,
-    entersRelease: false,
+    entersRelease: entersRelease,
     id: ctx.id,
     field: 'report',
   );
