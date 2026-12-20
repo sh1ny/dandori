@@ -20,6 +20,7 @@ import 'workflow.dart';
 const String testLockStateKey = 'testLock';
 const String testLockManifestCheckName = 'testLockManifest';
 const String testLockGrantCheckName = 'testLockGrant';
+const String testLockUpgradeCheckName = 'testLockUpgrade';
 
 final RegExp _commitShaPattern = RegExp(r'^[0-9a-f]{40}(?:[0-9a-f]{24})?$');
 final RegExp _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
@@ -63,14 +64,23 @@ class TestLockReplayState {
   int? manifestPosition;
   Fields? manifest;
   String? manifestDigest;
+  int? upgradePosition;
+  Fields? upgrade;
+  String? upgradeDigest;
+  final Map<String, ({String task, bool introduced})> upgradedByPath = {};
   final List<({int position, Fields grant, String reason})> grants = [];
   final Map<String, ({int position, Fields grant})> latestGrantByPath = {};
 
   /// Returns the effective task ownership and introduction provenance for a
-  /// manifest file entry.
+  /// manifest file entry, reflecting an appended lock upgrade if present.
   ({String? task, bool? introduced}) effectiveAssociationFor(
     Fields manifestEntry,
   ) {
+    final path = manifestEntry['path'] as String;
+    final upgraded = upgradedByPath[path];
+    if (upgraded != null) {
+      return (task: upgraded.task, introduced: upgraded.introduced);
+    }
     final task = manifestEntry['task'] as String?;
     final introduced = manifestEntry['introduced'] as bool?;
     return (task: task, introduced: introduced);
@@ -2403,4 +2413,583 @@ Future<({List<Fields> grants, Diagnostic? error})> buildCorrectionContext({
     });
   }
   return (grants: result, error: null);
+}
+
+const Set<String> _upgradeInputKeys = {'commit', 'manifestDigest', 'files'};
+const Set<String> _upgradeFileInputKeys = {'path', 'task'};
+const Set<String> _upgradeReportKeys = {
+  'manifestPosition',
+  'manifestDigest',
+  'commit',
+  'files',
+  'upgradeDigest',
+};
+const Set<String> _upgradeReportFileKeys = {'path', 'task', 'introduced'};
+
+bool _manifestHasTaskAssignments(Fields manifest) {
+  final files = manifest['files'];
+  if (files is! List) return false;
+  for (final entry in files) {
+    if (entry is Map<String, Object?> && entry.containsKey('task')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Snapshot check for `upgrade-lock`: requires a nonempty, wholly unassigned
+/// sealed test-lock manifest that has not already been upgraded.
+Diagnostic? checkTestLockUpgradeSnapshot(SnapshotCheckContext ctx) {
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  if (kindSpec.testLock == null) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'test_lock.unsupported',
+      reason:
+          'Format "${kindSpec.formatId ?? kindSpec.name}" does not declare a testLock policy.',
+      repair: 'Use a format with a testLock policy.',
+    );
+  }
+  final state = testLockStateOf(ctx.graph, ctx.id);
+  final manifest = state?.manifest;
+  if (state == null || manifest == null) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'test_lock.required',
+      reason:
+          '"${kindSpec.name}" "${ctx.id}" must lock tests before upgrading task bindings.',
+      repair: 'Run the test-lock transition first.',
+    );
+  }
+  final files = manifest['files'] as List;
+  if (files.isEmpty) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'test_lock.already_assigned',
+      reason:
+          '"${kindSpec.name}" "${ctx.id}" has an empty test-lock manifest and needs no task binding upgrade.',
+      repair: 'Do not run "${ctx.action}" on an empty manifest.',
+    );
+  }
+  if (state.upgrade != null || _manifestHasTaskAssignments(manifest)) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'test_lock.already_assigned',
+      reason:
+          '"${kindSpec.name}" "${ctx.id}" already has sealed task assignments for its locked tests.',
+      repair: 'Do not run "${ctx.action}" on an already-assigned lock.',
+    );
+  }
+  return null;
+}
+
+/// Async prepare hook for `upgrade-lock`: validates explicit per-file task
+/// mappings against the original lock commit and its parents (not HEAD) and
+/// seals an append-only upgrade report preserving original locks and grants.
+Future<TransitionPrepareResult> prepareTestLockUpgradeAsync(
+  TransitionAsyncPrepareContext ctx,
+) async {
+  TransitionPrepareResult fail(
+    String rule,
+    String reason, {
+    String? field,
+    String? repair,
+  }) => (
+    eventFields: const {},
+    sectionEdits: const {},
+    extraResultData: const {},
+    diagnostics: [
+      Diagnostic(
+        location: ctx.id,
+        field: field,
+        rule: rule,
+        reason: reason,
+        repair:
+            repair ??
+            'Fix the lock upgrade input and re-run "${ctx.transition.action}".',
+      ),
+    ],
+  );
+
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  final policy = kindSpec.testLock;
+  final lockState = testLockStateOf(ctx.graph, ctx.id);
+  final manifest = lockState?.manifest;
+  if (policy == null ||
+      lockState == null ||
+      manifest == null ||
+      lockState.manifestPosition == null ||
+      lockState.manifestDigest == null) {
+    return fail(
+      'test_lock.required',
+      '"${kindSpec.name}" "${ctx.id}" has no sealed test-lock manifest.',
+    );
+  }
+
+  final manifestFiles = (manifest['files'] as List).cast<Fields>();
+  if (manifestFiles.isEmpty ||
+      lockState.upgrade != null ||
+      _manifestHasTaskAssignments(manifest)) {
+    return fail(
+      'test_lock.already_assigned',
+      '"${kindSpec.name}" "${ctx.id}" already has sealed task assignments.',
+    );
+  }
+
+  final rawText = ctx.rawInput;
+  if (rawText == null) {
+    return fail(
+      'test_lock.upgrade_input_missing',
+      'Transition "${ctx.transition.action}" requires JSON input via --text-file.',
+      field: 'report',
+    );
+  }
+
+  final Object? decoded;
+  try {
+    decoded = strictJsonDecode(rawText);
+  } on FormatException catch (e) {
+    return fail(
+      'test_lock.upgrade_input_json',
+      'Lock upgrade JSON is invalid: ${e.message}',
+      field: 'report',
+    );
+  }
+  if (decoded is! Map<String, Object?>) {
+    return fail(
+      'test_lock.upgrade_input_shape',
+      'Lock upgrade JSON must be an object.',
+      field: 'report',
+    );
+  }
+  for (final key in decoded.keys) {
+    if (!_upgradeInputKeys.contains(key)) {
+      return fail(
+        'test_lock.upgrade_unknown_field',
+        'Unknown field "$key" in lock upgrade input.',
+        field: key,
+      );
+    }
+  }
+
+  final originalCommit = manifest['commit'] as String;
+  final commit = decoded['commit'];
+  if (commit is! String || !_commitShaPattern.hasMatch(commit)) {
+    return fail(
+      'test_lock.commit_invalid',
+      'Field "commit" must be a full lowercase hexadecimal commit SHA.',
+      field: 'commit',
+    );
+  }
+  if (commit != originalCommit) {
+    return fail(
+      'test_lock.commit_mismatch',
+      'Upgrade commit "$commit" does not match locked manifest commit "$originalCommit".',
+      field: 'commit',
+    );
+  }
+
+  final manifestDigestInput = decoded['manifestDigest'];
+  if (manifestDigestInput is! String ||
+      !_sha256HexPattern.hasMatch(manifestDigestInput)) {
+    return fail(
+      'test_lock.manifest_mismatch',
+      'Field "manifestDigest" must be a 64-character lowercase SHA-256 hex digest matching the sealed manifest.',
+      field: 'manifestDigest',
+    );
+  }
+  if (manifestDigestInput != lockState.manifestDigest) {
+    return fail(
+      'test_lock.manifest_mismatch',
+      'Upgrade manifestDigest "$manifestDigestInput" does not match sealed manifest "${lockState.manifestDigest}".',
+      field: 'manifestDigest',
+    );
+  }
+
+  final rawFiles = decoded['files'];
+  if (rawFiles is! List<Object?>) {
+    return fail(
+      'test_lock.files_type',
+      'Field "files" must be a JSON array.',
+      field: 'files',
+    );
+  }
+
+  final manifestByPath = <String, Fields>{
+    for (final entry in manifestFiles) entry['path'] as String: entry,
+  };
+  final directTaskSet = directTaskChildrenOf(ctx.graph, ctx.id).toSet();
+  final taskByPath = <String, String>{};
+
+  for (var i = 0; i < rawFiles.length; i++) {
+    final entry = rawFiles[i];
+    if (entry is! Map<String, Object?>) {
+      return fail(
+        'test_lock.file_entry_shape',
+        'Upgrade files[$i] must be a JSON object.',
+        field: 'files',
+      );
+    }
+    for (final key in entry.keys) {
+      if (!_upgradeFileInputKeys.contains(key)) {
+        return fail(
+          'test_lock.file_unknown_field',
+          'Unknown field "$key" in upgrade files[$i].',
+          field: key,
+        );
+      }
+    }
+    final path = entry['path'];
+    if (path is! String || path.isEmpty) {
+      return fail(
+        'test_lock.path_type',
+        'Upgrade files[$i].path must be a non-empty string.',
+        field: 'files',
+      );
+    }
+    if (taskByPath.containsKey(path)) {
+      return fail(
+        'test_lock.duplicate_path',
+        'Duplicate path "$path" in lock upgrade files.',
+        field: 'files',
+      );
+    }
+    if (!manifestByPath.containsKey(path)) {
+      return fail(
+        'test_lock.unlisted_path',
+        'Path "$path" is not listed in the locked test manifest for "${ctx.id}".',
+        field: 'files',
+      );
+    }
+    final rawTask = entry['task'];
+    if (rawTask is! String || !directTaskSet.contains(rawTask)) {
+      return fail(
+        'test_lock.invalid_task',
+        'Upgrade entry "$path" task "$rawTask" must be a full direct child task ID of "${ctx.id}".',
+        field: 'task',
+      );
+    }
+    taskByPath[path] = rawTask;
+  }
+
+  if (taskByPath.length != manifestFiles.length) {
+    final missing = [
+      for (final entry in manifestFiles)
+        if (!taskByPath.containsKey(entry['path'] as String))
+          entry['path'] as String,
+    ];
+    return fail(
+      'test_lock.incomplete_mapping',
+      'Lock upgrade must map every locked file; missing: ${missing.join(', ')}.',
+      field: 'files',
+    );
+  }
+
+  final comparison = ctx.comparison;
+  if (comparison == null) {
+    return fail(
+      'test_lock.comparison_unavailable',
+      'Git comparison source is unavailable for "${ctx.transition.action}".',
+    );
+  }
+
+  // Verify every original file against the original lock commit (not HEAD).
+  final Map<String, TreeEntry> tree;
+  try {
+    tree = await comparison.tree(originalCommit);
+  } catch (e) {
+    return fail(
+      'test_lock.commit_unreadable',
+      'Unable to read Git tree for original lock commit "$originalCommit": $e',
+      field: 'commit',
+    );
+  }
+
+  final manifestPolicy = manifest['policy'] as Fields;
+  final maxFileBytes = manifestPolicy['maxFileBytes'] as int;
+  final maxTotalBytes = manifestPolicy['maxTotalBytes'] as int;
+  final sizeCache = <String, int>{};
+  final blobCache = <String, ({List<int> bytes, String sha256})>{};
+  var totalBytes = 0;
+
+  for (final entry in manifestFiles) {
+    final path = entry['path'] as String;
+    final expectedMode = entry['mode'] as String;
+    final expectedBlob = entry['blob'] as String;
+    final expectedBytes = entry['bytes'] as int;
+    final expectedSha256 = entry['sha256'] as String;
+
+    final treeEntry = tree[path];
+    if (treeEntry == null) {
+      return fail(
+        'test_lock.missing_file',
+        'Original locked file "$path" is missing from commit "$originalCommit".',
+        field: 'commit',
+      );
+    }
+    if (treeEntry.mode != expectedMode) {
+      return fail(
+        'test_lock.mode_changed',
+        'Original locked file "$path" in commit "$originalCommit" has mode "${treeEntry.mode}", expected "$expectedMode".',
+        field: 'commit',
+      );
+    }
+    if (treeEntry.object != expectedBlob) {
+      return fail(
+        'test_lock.blob_mismatch',
+        'Original locked file "$path" in commit "$originalCommit" has blob "${treeEntry.object}", expected "$expectedBlob".',
+        field: 'commit',
+      );
+    }
+
+    var byteSize = sizeCache[expectedBlob];
+    if (byteSize == null) {
+      try {
+        byteSize = await comparison.blobSize(expectedBlob);
+      } catch (e) {
+        return fail(
+          'test_lock.blob_unreadable',
+          'Unable to inspect original blob "$expectedBlob" for "$path": $e',
+          field: 'commit',
+        );
+      }
+      sizeCache[expectedBlob] = byteSize;
+    }
+    if (byteSize != expectedBytes || byteSize > maxFileBytes) {
+      return fail(
+        'test_lock.digest_mismatch',
+        'Original locked file "$path" size $byteSize does not match sealed size $expectedBytes.',
+        field: 'commit',
+      );
+    }
+    totalBytes += byteSize;
+    if (totalBytes > maxTotalBytes) {
+      return fail(
+        'test_lock.total_too_large',
+        'Original locked files total size $totalBytes exceeds ${_formatByteLimit(maxTotalBytes)}.',
+        field: 'commit',
+      );
+    }
+
+    var cached = blobCache[expectedBlob];
+    if (cached == null) {
+      final List<int> bytes;
+      try {
+        bytes = await comparison.blob(expectedBlob);
+      } catch (e) {
+        return fail(
+          'test_lock.blob_unreadable',
+          'Unable to read original blob "$expectedBlob" for "$path": $e',
+          field: 'commit',
+        );
+      }
+      cached = (bytes: bytes, sha256: _sha256Bytes(bytes));
+      blobCache[expectedBlob] = cached;
+    }
+    if (cached.bytes.length != expectedBytes ||
+        cached.sha256 != expectedSha256) {
+      return fail(
+        'test_lock.digest_mismatch',
+        'Original locked file "$path" digest "${cached.sha256}" does not match sealed digest "$expectedSha256".',
+        field: 'commit',
+      );
+    }
+  }
+
+  // Derive introduction provenance against the original lock commit and all
+  // its parents (never a later grant commit or HEAD).
+  final baseline = await _readParentBaseline(
+    comparison: comparison,
+    commit: originalCommit,
+  );
+  if (baseline.rule != null) {
+    return fail(baseline.rule!, baseline.reason!, field: 'commit');
+  }
+
+  final upgradeFiles = <Fields>[];
+  final alwaysRunPaths = <String>[];
+  for (final entry in manifestFiles) {
+    final path = entry['path'] as String;
+    final introduced = !_isPreExistingPath(
+      path,
+      baseline.lowerPaths,
+      baseline.lowerDirs,
+    );
+    if (entry.containsKey('introduced') && entry['introduced'] != introduced) {
+      return fail(
+        'test_lock.introduced_mismatch',
+        'Derived introduction provenance ($introduced) for "$path" disagrees with sealed manifest (${entry['introduced']}).',
+        field: 'commit',
+      );
+    }
+    if (!introduced) {
+      alwaysRunPaths.add(path);
+    }
+    upgradeFiles.add(<String, Object?>{
+      'path': path,
+      'task': taskByPath[path]!,
+      'introduced': introduced,
+    });
+  }
+
+  final upgradeBody = <String, Object?>{
+    'manifestPosition': lockState.manifestPosition,
+    'manifestDigest': lockState.manifestDigest,
+    'commit': originalCommit,
+    'files': upgradeFiles,
+  };
+  final upgradeDigest = computeManifestDigest(upgradeBody);
+  final sealedUpgrade = <String, Object?>{
+    ...upgradeBody,
+    'upgradeDigest': upgradeDigest,
+  };
+
+  final reportField = _structuredReportFieldName(
+    ctx.graph.workflow,
+    ctx.transition,
+  );
+  if (reportField == null) {
+    return fail(
+      'test_lock.missing_report_field',
+      'Transition "${ctx.transition.action}" must declare a structuredJson evidence field.',
+    );
+  }
+
+  return (
+    eventFields: <String, Object?>{reportField: sealedUpgrade},
+    sectionEdits: const <String, String>{},
+    extraResultData: <String, Object?>{
+      'upgradeDigest': upgradeDigest,
+      'alwaysRun': alwaysRunPaths,
+    },
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Offline replay check for `upgrade-lock`: verifies one-shot upgrade shape,
+/// manifest binding, sorted file order, introduction booleans, and sealed
+/// `upgradeDigest` without Git.
+Diagnostic? replayTestLockUpgrade(ReplayCheckContext ctx) {
+  Diagnostic bad(String reason) => Diagnostic(
+    location: ctx.id,
+    field: ctx.fieldLabel,
+    rule: 'test_lock.upgrade_replay',
+    reason: reason,
+    repair: 'Restore the unmodified sealed lock-upgrade event.',
+  );
+
+  if (ctx.kindSpec.testLock == null) {
+    return bad(
+      'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
+    );
+  }
+  final state = _stateFor(ctx.state);
+  final manifest = state.manifest;
+  if (manifest == null ||
+      state.manifestPosition == null ||
+      state.manifestDigest == null) {
+    return bad(
+      '"${ctx.action}" requires a sealed test-lock manifest before event ${ctx.position}.',
+    );
+  }
+  if (state.upgrade != null) {
+    return bad(
+      'Item "${ctx.id}" already has a lock upgrade at event ${state.upgradePosition}.',
+    );
+  }
+  final manifestFiles = (manifest['files'] as List).cast<Fields>();
+  if (manifestFiles.isEmpty) {
+    return bad('Cannot upgrade an empty test-lock manifest.');
+  }
+  if (_manifestHasTaskAssignments(manifest)) {
+    return bad('Cannot upgrade a manifest that already binds task IDs.');
+  }
+
+  final reportField = _structuredReportFieldName(ctx.workflow, ctx.transition);
+  if (reportField == null) {
+    return bad(
+      'Transition "${ctx.action}" does not declare a structuredJson report field.',
+    );
+  }
+  final raw = ctx.event[reportField];
+  if (raw is! Map<String, Object?>) {
+    return bad('Lock-upgrade event is missing structured "$reportField".');
+  }
+  for (final key in raw.keys) {
+    if (!_upgradeReportKeys.contains(key)) {
+      return bad('Lock-upgrade report contains unknown key "$key".');
+    }
+  }
+
+  if (raw['manifestPosition'] != state.manifestPosition ||
+      raw['manifestDigest'] != state.manifestDigest) {
+    return bad('Lock-upgrade report does not match sealed manifest identity.');
+  }
+  if (raw['commit'] != manifest['commit']) {
+    return bad(
+      'Lock-upgrade report commit "${raw['commit']}" does not match manifest commit "${manifest['commit']}".',
+    );
+  }
+
+  final rawFiles = raw['files'];
+  if (rawFiles is! List || rawFiles.length != manifestFiles.length) {
+    return bad(
+      'Lock-upgrade report file count does not match sealed manifest.',
+    );
+  }
+
+  final upgraded = <String, ({String task, bool introduced})>{};
+  for (var i = 0; i < manifestFiles.length; i++) {
+    final mf = manifestFiles[i];
+    final expectedPath = mf['path'] as String;
+    final uf = rawFiles[i];
+    if (uf is! Map<String, Object?>) {
+      return bad('Lock-upgrade report files[$i] must be an object.');
+    }
+    for (final key in uf.keys) {
+      if (!_upgradeReportFileKeys.contains(key)) {
+        return bad(
+          'Lock-upgrade report files[$i] contains unknown key "$key".',
+        );
+      }
+    }
+    if (uf['path'] != expectedPath) {
+      return bad(
+        'Lock-upgrade report files[$i] path does not match "$expectedPath".',
+      );
+    }
+    final taskVal = uf['task'];
+    if (taskVal is! String || taskVal.trim().isEmpty) {
+      return bad('Lock-upgrade report "$expectedPath" has invalid task ID.');
+    }
+    final introVal = uf['introduced'];
+    if (introVal is! bool) {
+      return bad(
+        'Lock-upgrade report "$expectedPath" has invalid introduced flag.',
+      );
+    }
+    if (mf.containsKey('introduced') && mf['introduced'] != introVal) {
+      return bad(
+        'Lock-upgrade report "$expectedPath" introduced flag disagrees with sealed manifest.',
+      );
+    }
+    upgraded[expectedPath] = (task: taskVal, introduced: introVal);
+  }
+
+  final recordedDigest = raw['upgradeDigest'];
+  if (recordedDigest is! String ||
+      !_sha256HexPattern.hasMatch(recordedDigest)) {
+    return bad('Lock-upgrade report is missing valid "upgradeDigest".');
+  }
+  final bodyWithoutDigest = Map<String, Object?>.from(raw)
+    ..remove('upgradeDigest');
+  if (recordedDigest != computeManifestDigest(bodyWithoutDigest)) {
+    return bad('Lock-upgrade report digest mismatch.');
+  }
+
+  state.upgradePosition = ctx.position;
+  state.upgrade = raw;
+  state.upgradeDigest = recordedDigest;
+  state.upgradedByPath.addAll(upgraded);
+  return null;
 }

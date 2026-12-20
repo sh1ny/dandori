@@ -3309,6 +3309,14 @@ class _WorkflowCompiler {
             );
           }
         }
+        if (pt.spec.checks.contains(testLockUpgradeCheckName)) {
+          if (pf.testLock == null) {
+            _fail(
+              pt.node,
+              'Transition "${pt.id}" carries "$testLockUpgradeCheckName" on format "${pf.id}" which does not declare testLock.',
+            );
+          }
+        }
       }
 
       // 2. Acyclicity after removing all loop-marked edges (including self-edges).

@@ -880,6 +880,16 @@ transitions:
       - {id: test-lock-manifest, name: testLockManifest}
     edges:
       - {id: lock-open, from: change-v1-open, to: change-v1-open, loop: test-locks}
+  - id: change-v1-upgrade-lock
+    command: upgrade-lock
+    actor: creator
+    suggest: false
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: test-lock-upgrade, name: testLockUpgrade}
+    edges:
+      - {id: upgrade-open, from: change-v1-open, to: change-v1-open, loop: test-lock-upgrades}
   - id: change-v1-approve-test
     command: approve-test
     actor: owner
@@ -1218,6 +1228,16 @@ transitions:
       - {id: test-lock-manifest, name: testLockManifest}
     edges:
       - {id: lock-open, from: story-v3-open, to: story-v3-open, loop: test-locks}
+  - id: story-v3-upgrade-lock
+    command: upgrade-lock
+    actor: creator
+    suggest: false
+    requiredFields: [report]
+    guards:
+      - {id: no-blocked-ancestor, name: noBlockedAncestor}
+      - {id: test-lock-upgrade, name: testLockUpgrade}
+    edges:
+      - {id: upgrade-open, from: story-v3-open, to: story-v3-open, loop: test-lock-upgrades}
   - id: story-v3-approve-test
     command: approve-test
     actor: owner
@@ -1485,4 +1505,5 @@ loops:
   - {id: work-blocks, limit: 100}
   - {id: code-returns, limit: 100}
   - {id: test-locks, limit: 1}
+  - {id: test-lock-upgrades, limit: 1}
   - {id: test-grants, limit: 100}
