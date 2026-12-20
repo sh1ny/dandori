@@ -2,7 +2,7 @@
 format: 2
 id: "t-e2b2afada0dcd3c4604c4702cc9de344"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Verify creation bytes only for pending roots"
 parent: "s-1ea78aefa7b5ac86963fc90191975418"
 depends: []
@@ -10,8 +10,9 @@ design: ["p-a4006ff9ce317028e70d65366aa7c545#context","p-a4006ff9ce317028e70d653
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"Astra","channel":"cli","at":"2026-12-20T11:13:30Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-20T12:59:02Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-20T13:51:02Z","reason":"Implemented release receipt indexing and pending-only creation digest verification in lib/src/release.dart. CI run https://github.com/sh1ny/dandori/actions/runs/50633249432 passed on windows-latest, ubuntu-latest and macos-latest."}
 complexity: "complex"
-seal: {"metadata":"2a394120b3129c752c4c59172ad213ea6a9fc2d3e52cd1176f6ff9fdd5a173c2","structure":"72cfcdfa430054ea926c73f70b14d79a648203bc01cd6b86d94ec342fce0e9dc","Triage":"f0648062b83f6f1185e5fc9b9e33b12a86e2851cb098e83a291a9a4f02067659","Design detail":"722db0871ac8269ad1b06d471ff4636f6e99e54cb02ebe6795094d4c89173d70","Work":"9815faf60e6c99040204a3a3a95b417920e42db13f0668fffa251e28859ca8f7","Acceptance":"d7791dc760cff05b9419b57c75ce655fe1ba3330c4554e16243641cf5eb8fa2b","Notes":"7f8754b37df2abfd37f6d50cd9ca4df7e063194859d170464a6a3feecf803ad4"}
+seal: {"metadata":"9ed10306488018f2f93897410f344b2daaf394815c99b1e1166d624228e30510","structure":"72cfcdfa430054ea926c73f70b14d79a648203bc01cd6b86d94ec342fce0e9dc","Triage":"f0648062b83f6f1185e5fc9b9e33b12a86e2851cb098e83a291a9a4f02067659","Design detail":"722db0871ac8269ad1b06d471ff4636f6e99e54cb02ebe6795094d4c89173d70","Work":"9815faf60e6c99040204a3a3a95b417920e42db13f0668fffa251e28859ca8f7","Acceptance":"d7791dc760cff05b9419b57c75ce655fe1ba3330c4554e16243641cf5eb8fa2b","Notes":"7f8754b37df2abfd37f6d50cd9ca4df7e063194859d170464a6a3feecf803ad4"}
 ---
 # Verify creation bytes only for pending roots
 
