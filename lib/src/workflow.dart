@@ -237,6 +237,7 @@ class SkillSpec {
     this.sourceLayer,
     this.resourcePath,
     this.instructions,
+    this.files = const {},
   });
 
   final String id;
@@ -246,8 +247,12 @@ class SkillSpec {
   final String? sourceLayer;
   final String? resourcePath;
   final String? instructions;
+  final Map<String, String> files;
 
-  SkillSpec withInstructions(String normalizedInstructions) => SkillSpec(
+  SkillSpec withInstructions(
+    String normalizedInstructions, {
+    Map<String, String> files = const {},
+  }) => SkillSpec(
     id: id,
     version: version,
     directory: directory,
@@ -255,6 +260,7 @@ class SkillSpec {
     sourceLayer: sourceLayer,
     resourcePath: resourcePath,
     instructions: normalizedInstructions,
+    files: Map<String, String>.unmodifiable(files),
   );
 }
 

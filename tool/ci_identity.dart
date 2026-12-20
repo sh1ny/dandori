@@ -1,16 +1,31 @@
 import 'dart:io';
 
+import 'package:dandori/dandori.dart';
+
 final _shaPattern = RegExp(r'^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$');
 final _digitsPattern = RegExp(r'^\d+$');
 
-void main(List<String> args) {
-  if (args.length != 1) {
-    stderr.writeln('Usage: dart tool/ci_identity.dart <checked-out-sha>');
+Future<void> main(List<String> args) async {
+  if (args.length > 1) {
+    stderr.writeln('Usage: dart run tool/ci_identity.dart [<checked-out-sha>]');
     exitCode = 1;
     return;
   }
 
-  final checkedOutSha = args.first.trim();
+  final String checkedOutSha;
+  if (args.length == 1) {
+    checkedOutSha = args.first.trim();
+  } else {
+    try {
+      checkedOutSha = (await gitComparison(
+        Directory.current.path,
+      ).head()).trim();
+    } catch (error) {
+      stderr.writeln('Failed to read checked-out SHA: $error');
+      exitCode = 1;
+      return;
+    }
+  }
   if (!_shaPattern.hasMatch(checkedOutSha)) {
     stderr.writeln('Invalid checked-out SHA: "$checkedOutSha".');
     exitCode = 1;
@@ -27,6 +42,8 @@ void main(List<String> args) {
   );
   final githubSha = _requiredEnv(env, 'GITHUB_SHA', pattern: _shaPattern);
   final summaryPath = _requiredEnv(env, 'GITHUB_STEP_SUMMARY');
+  final requireOutput = args.isEmpty || env.containsKey('GITHUB_OUTPUT');
+  final outputPath = requireOutput ? _requiredEnv(env, 'GITHUB_OUTPUT') : null;
   final prHeadSha = event == 'pull_request'
       ? _requiredEnv(env, 'PR_HEAD_SHA', pattern: _shaPattern)
       : null;
@@ -36,6 +53,7 @@ void main(List<String> args) {
       attempt == null ||
       githubSha == null ||
       summaryPath == null ||
+      (requireOutput && outputPath == null) ||
       (event == 'pull_request' && prHeadSha == null)) {
     exitCode = 1;
     return;
@@ -55,16 +73,22 @@ void main(List<String> args) {
   }
 
   final block = buffer.toString();
-  final summaryFile = File(summaryPath);
+  _appendText(File(summaryPath), block);
+  if (outputPath != null) {
+    _appendText(File(outputPath), 'checkout_sha=$checkedOutSha\n');
+  }
+  stdout.write(block);
+}
+
+void _appendText(File file, String content) {
   var prefix = '';
-  if (summaryFile.existsSync()) {
-    final existing = summaryFile.readAsStringSync();
+  if (file.existsSync()) {
+    final existing = file.readAsStringSync();
     if (existing.isNotEmpty && !existing.endsWith('\n')) {
       prefix = '\n';
     }
   }
-  summaryFile.writeAsStringSync('$prefix$block', mode: FileMode.append);
-  stdout.write(block);
+  file.writeAsStringSync('$prefix$content', mode: FileMode.append);
 }
 
 String? _requiredEnv(Map<String, String> env, String name, {RegExp? pattern}) {

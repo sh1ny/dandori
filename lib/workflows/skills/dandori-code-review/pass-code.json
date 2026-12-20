@@ -1,0 +1,21 @@
+{
+  "id": "s-0123456789abcdef0123456789abcdef",
+  "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "submit": 3,
+  "round": 1,
+  "candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reports": [
+    {
+      "id": "s-0123456789abcdef0123456789abcdef",
+      "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "submit": 3,
+      "round": 1,
+      "candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reviewer": "correctness",
+      "person": "reviewer-person",
+      "agent": "reviewer-agent",
+      "findings": [],
+      "decisions": []
+    }
+  ]
+}

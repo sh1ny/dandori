@@ -1,0 +1,34 @@
+{
+  "id": "s-0123456789abcdef0123456789abcdef",
+  "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "submit": 3,
+  "round": 1,
+  "candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reports": [
+    {
+      "id": "s-0123456789abcdef0123456789abcdef",
+      "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "submit": 3,
+      "round": 1,
+      "candidate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reviewer": "correctness",
+      "person": "reviewer-person",
+      "agent": "reviewer-agent",
+      "findings": [
+        {
+          "severity": "major",
+          "class": "behavior",
+          "likelihood": "Occurs whenever a caller submits an empty inventory.",
+          "trigger": "Call the reader on an empty commit tree.",
+          "effect": "The reader throws instead of returning an empty map.",
+          "at": {
+            "side": "new",
+            "path": "lib/src/example.dart",
+            "line": 12
+          }
+        }
+      ],
+      "decisions": []
+    }
+  ]
+}

@@ -913,6 +913,12 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
       replay: replayTestLockGrant,
       prepareApprovalAsync: prepareTestLockGrantAsync,
     ),
+    'testLockUpgrade': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockUpgradeSnapshot,
+      replay: replayTestLockUpgrade,
+      prepareAsync: prepareTestLockUpgradeAsync,
+    ),
     'ancestorTestLocked': RegisteredCheck(
       nonNegatable: true,
       stateInvariant: true,

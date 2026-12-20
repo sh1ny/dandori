@@ -998,6 +998,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       );
     }
     final verified = await verifyLockedTree(
+      graph: ctx.graph,
       id: ctx.id,
       comparison: comparison,
       commit: candidate,
@@ -2416,6 +2417,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       );
     }
     final verified = await verifyLockedTree(
+      graph: ctx.graph,
       id: ctx.id,
       comparison: comparison,
       commit: expectedCandidate,
@@ -3159,6 +3161,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     }
     final blobCache = <String, ({List<int> bytes, String sha256})>{};
     final passVerified = await verifyLockedTree(
+      graph: ctx.graph,
       id: ctx.id,
       comparison: comparison,
       commit: latestCandidate,
@@ -3177,6 +3180,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     passTestLockProof = passVerified.proof;
     if (tested != latestCandidate) {
       final testedVerified = await verifyLockedTree(
+        graph: ctx.graph,
         id: ctx.id,
         comparison: comparison,
         commit: tested,
@@ -3193,6 +3197,14 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
         );
       }
       testedTestLockProof = testedVerified.proof;
+      if (jsonEncode(_canonicalizeForDigest(passTestLockProof?['retired'])) !=
+          jsonEncode(_canonicalizeForDigest(testedTestLockProof?['retired']))) {
+        return fail(
+          'test_lock.retirement_mismatch',
+          'Retired test suite sets differ between reviewed candidate "$latestCandidate" and tested commit "$tested".',
+          'Ensure reviewed and tested commits have identical retired test suites.',
+        );
+      }
     }
   }
 
@@ -3327,6 +3339,20 @@ Diagnostic? replayCodeReviewFinish(ReplayCheckContext ctx) {
       label: 'testedTestLock',
     );
     if (testedProofErr != null) return testedProofErr;
+    final passProof = report['testLock'];
+    final testedProof = report['testedTestLock'];
+    if (passProof is Map<String, Object?> &&
+        testedProof is Map<String, Object?> &&
+        jsonEncode(_canonicalizeForDigest(passProof['retired'])) !=
+            jsonEncode(_canonicalizeForDigest(testedProof['retired']))) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.testedTestLock',
+        rule: 'test_lock.retirement_mismatch',
+        reason: 'Retired test suite sets differ between reviewed and tested proofs.',
+        repair: 'Restore matching reviewed and tested test-lock proofs.',
+      );
+    }
   }
   return null;
 }

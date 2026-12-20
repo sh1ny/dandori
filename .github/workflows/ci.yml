@@ -34,16 +34,13 @@ jobs:
           install: true
           cache: true
           github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish checkout identity
-        shell: bash
-        env:
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          checkout_sha="$(git rev-parse HEAD)"
-          echo "tool/ci_identity.dart checkout argument: $checkout_sha"
-          dart tool/ci_identity.dart "$checkout_sha"
       - name: Setup dependencies and dev skills
         run: mise run setup
+      - name: Publish checkout identity
+        id: identity
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: dart run tool/ci_identity.dart
       - name: Check bundled default workflow
         run: dart run tool/bundle_default_workflow.dart --check
       - name: Static analysis
@@ -53,4 +50,6 @@ jobs:
       - name: Build native CLI and fixture plugins
         run: mise run build-native
       - name: Run full test suite
+        env:
+          DANDORI_CI_CHECKOUT_SHA: ${{ steps.identity.outputs.checkout_sha }}
         run: mise run test-all

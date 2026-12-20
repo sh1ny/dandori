@@ -294,7 +294,10 @@ Future<Result> runSetupCommand({
   ];
   final destinations = [
     for (final relRoot in targetRoots)
-      for (final s in workflow.skills) '$relRoot/${s.id}/SKILL.md',
+      for (final s in workflow.skills) ...[
+        '$relRoot/${s.id}/SKILL.md',
+        for (final name in s.files.keys) '$relRoot/${s.id}/$name',
+      ],
   ];
   const trustNotice =
       'Inspect project-supplied workflow skills before trusting or running them.';
@@ -504,11 +507,13 @@ class _ReceiptEntry {
     required this.version,
     required this.sha256,
     required this.installedSha256,
+    this.files = const {},
   });
 
   final String version;
   final String sha256;
   final String installedSha256;
+  final Map<String, String> files;
 }
 
 class _RootPlan {
@@ -633,7 +638,61 @@ _RootPlan _inspectRoot({
         'bump the skill version to update.',
       );
     }
-    if (skill.version != managed.version || skill.sha256 != managed.sha256) {
+
+    var companionNeedsWrite = false;
+    final desiredCompanionDigests = <String, String>{
+      for (final e in skill.files.entries)
+        e.key: sha256.convert(utf8.encode(e.value)).toString(),
+    };
+    final allCompanionNames = <String>{
+      ...managed.files.keys,
+      ...desiredCompanionDigests.keys,
+    }.toList()..sort();
+    for (final name in allCompanionNames) {
+      final companionPath = _resolveSafeDiskPath(
+        absRoot,
+        [skill.id, name],
+        label: 'Skill companion "$relRoot/${skill.id}/$name"',
+        allowMissing: true,
+      );
+      final cType = FileSystemEntity.typeSync(
+        companionPath,
+        followLinks: false,
+      );
+      final expectedOld = managed.files[name];
+      final expectedNew = desiredCompanionDigests[name];
+      if (expectedOld == null) {
+        if (cType != FileSystemEntityType.notFound) {
+          throw FormatException(
+            'Refusing to overwrite unrelated file "$companionPath" not managed by dandori setup.',
+          );
+        }
+        companionNeedsWrite = true;
+      } else {
+        if (cType == FileSystemEntityType.notFound) {
+          if (expectedNew != null) companionNeedsWrite = true;
+        } else if (cType != FileSystemEntityType.file) {
+          throw FormatException(
+            'Managed skill file "$companionPath" is not a regular file.',
+          );
+        } else {
+          final currentCompanionDigest = _digestFileLf(companionPath);
+          if (currentCompanionDigest != expectedOld) {
+            throw FormatException(
+              'Managed skill file "$relRoot/${skill.id}/$name" has local edits; '
+              'revert or remove it before running dandori setup.',
+            );
+          }
+          if (expectedNew != expectedOld) {
+            companionNeedsWrite = true;
+          }
+        }
+      }
+    }
+
+    if (skill.version != managed.version ||
+        skill.sha256 != managed.sha256 ||
+        companionNeedsWrite) {
       skillsToWrite.add(skill);
     }
   }
@@ -712,6 +771,12 @@ int _publishRoot({
         utf8.encode(skill.instructions!),
         flush: true,
       );
+      for (final entry in skill.files.entries) {
+        final stagedCompanion = File(
+          _joinSegments(stageRoot, [skill.id, entry.key]),
+        );
+        stagedCompanion.writeAsBytesSync(utf8.encode(entry.value), flush: true);
+      }
     }
     for (final skill in plan.skillsToWrite) {
       final stagedPath = _joinSegments(stageRoot, [skill.id, 'SKILL.md']);
@@ -724,6 +789,25 @@ int _publishRoot({
       }
       File(stagedPath).renameSync(destPath);
       writes++;
+      for (final entry in skill.files.entries) {
+        final stagedCompanion = _joinSegments(stageRoot, [skill.id, entry.key]);
+        final destCompanion = _joinPath(destDir.path, entry.key);
+        final destCompanionFile = File(destCompanion);
+        if (destCompanionFile.existsSync()) {
+          destCompanionFile.deleteSync();
+        }
+        File(stagedCompanion).renameSync(destCompanion);
+        writes++;
+      }
+      final prevFiles = plan.previousReceipt[skill.id]?.files ?? const {};
+      for (final oldName in prevFiles.keys) {
+        if (skill.files.containsKey(oldName)) continue;
+        final obsoleteCompanion = File(_joinPath(destDir.path, oldName));
+        if (obsoleteCompanion.existsSync()) {
+          obsoleteCompanion.deleteSync();
+          writes++;
+        }
+      }
     }
     if (stageDir.existsSync()) {
       stageDir.deleteSync(recursive: true);
@@ -736,6 +820,14 @@ int _publishRoot({
     if (oldFile.existsSync()) {
       oldFile.deleteSync();
       writes++;
+    }
+    final oldCompanions = plan.previousReceipt[oldId]?.files ?? const {};
+    for (final name in oldCompanions.keys) {
+      final oldComp = File(_joinPath(oldDir.path, name));
+      if (oldComp.existsSync()) {
+        oldComp.deleteSync();
+        writes++;
+      }
     }
     if (oldDir.existsSync() && oldDir.listSync().isEmpty) {
       oldDir.deleteSync();
@@ -751,6 +843,11 @@ int _publishRoot({
           'version': s.version,
           'sha256': s.sha256,
           'installedSha256': s.sha256,
+          if (s.files.isNotEmpty)
+            'files': {
+              for (final e in s.files.entries)
+                e.key: sha256.convert(utf8.encode(e.value)).toString(),
+            },
         },
     },
   };
@@ -811,10 +908,28 @@ Map<String, _ReceiptEntry> _readReceipt(String receiptPath) {
         'Setup receipt "$receiptPath" has invalid entry for "${entry.key}".',
       );
     }
+    final rawFiles = val['files'];
+    final files = <String, String>{};
+    if (rawFiles != null) {
+      if (rawFiles is! Map<String, Object?>) {
+        throw FormatException(
+          'Setup receipt "$receiptPath" has invalid "files" for "${entry.key}".',
+        );
+      }
+      for (final fEntry in rawFiles.entries) {
+        if (fEntry.value is! String) {
+          throw FormatException(
+            'Setup receipt "$receiptPath" has invalid digest for "${entry.key}/${fEntry.key}".',
+          );
+        }
+        files[fEntry.key] = fEntry.value as String;
+      }
+    }
     result[entry.key] = _ReceiptEntry(
       version: val['version'] as String,
       sha256: val['sha256'] as String,
       installedSha256: val['installedSha256'] as String,
+      files: files,
     );
   }
   return result;
