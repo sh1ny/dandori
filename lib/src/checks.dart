@@ -363,6 +363,7 @@ class CheckRegistry {
     'list',
     'show',
     'next',
+    'prime',
     'replace',
     'setup',
     'approval-request',

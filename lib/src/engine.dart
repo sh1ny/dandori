@@ -93,7 +93,11 @@ bool isHelpRequested(List<String> args, Workflow workflow) {
 
 /// Renders command help strictly from [workflow] and [registry] without
 /// hard-coding default kind, action, or option names.
-String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
+String renderWorkflowHelp(
+  Workflow workflow,
+  CheckRegistry registry, {
+  List<String> hostCommands = const [],
+}) {
   final buffer = StringBuffer()
     ..writeln('Usage: dandori [--root <DIR>] <command> [options]')
     ..writeln()
@@ -146,7 +150,11 @@ String renderWorkflowHelp(Workflow workflow, CheckRegistry registry) {
 
   buffer
     ..writeln()
-    ..writeln('Commands:')
+    ..writeln('Commands:');
+  for (final line in hostCommands) {
+    buffer.writeln(line);
+  }
+  buffer
     ..writeln('  check          Validate all records in the store [--json]')
     ..writeln(
       '  list           List records [--kind <KIND>] [--status <STATUS>] '

@@ -2,8 +2,8 @@
 /// level and distinguishes integer literals from floating-point literals.
 library;
 
-Object? strictJsonDecode(String source) {
-  final parser = _StrictJsonParser(source);
+Object? strictJsonDecode(String source, {int? maxDepth}) {
+  final parser = _StrictJsonParser(source, maxDepth: maxDepth);
   final value = parser.parseValue();
   parser.skipWhitespace();
   if (!parser.isAtEnd) {
@@ -17,10 +17,12 @@ Object? strictJsonDecode(String source) {
 }
 
 class _StrictJsonParser {
-  _StrictJsonParser(this.source);
+  _StrictJsonParser(this.source, {this.maxDepth});
 
   final String source;
+  final int? maxDepth;
   int offset = 0;
+  int _depth = 0;
 
   bool get isAtEnd => offset >= source.length;
 
@@ -58,88 +60,109 @@ class _StrictJsonParser {
   }
 
   Map<String, Object?> _parseObject() {
-    offset++; // {
-    skipWhitespace();
-    final result = <String, Object?>{};
-    if (!isAtEnd && source.codeUnitAt(offset) == 0x7D) {
-      offset++;
-      return result;
-    }
-    while (true) {
+    _enterContainer();
+    try {
+      offset++; // {
       skipWhitespace();
-      if (isAtEnd || source.codeUnitAt(offset) != 0x22) {
-        throw FormatException(
-          'Expected string key in JSON object.',
-          source,
-          offset,
-        );
-      }
-      final keyOffset = offset;
-      final key = _parseString();
-      if (result.containsKey(key)) {
-        throw FormatException(
-          'Duplicate JSON object key "$key".',
-          source,
-          keyOffset,
-        );
-      }
-      skipWhitespace();
-      if (isAtEnd || source.codeUnitAt(offset) != 0x3A) {
-        throw FormatException(
-          'Expected ":" after JSON object key "$key".',
-          source,
-          offset,
-        );
-      }
-      offset++; // :
-      result[key] = parseValue();
-      skipWhitespace();
-      if (isAtEnd) {
-        throw FormatException('Unterminated JSON object.', source, offset);
-      }
-      final next = source.codeUnitAt(offset);
-      if (next == 0x7D) {
+      final result = <String, Object?>{};
+      if (!isAtEnd && source.codeUnitAt(offset) == 0x7D) {
         offset++;
         return result;
       }
-      if (next != 0x2C) {
-        throw FormatException(
-          'Expected "," or "}" in JSON object.',
-          source,
-          offset,
-        );
+      while (true) {
+        skipWhitespace();
+        if (isAtEnd || source.codeUnitAt(offset) != 0x22) {
+          throw FormatException(
+            'Expected string key in JSON object.',
+            source,
+            offset,
+          );
+        }
+        final keyOffset = offset;
+        final key = _parseString();
+        if (result.containsKey(key)) {
+          throw FormatException(
+            'Duplicate JSON object key "$key".',
+            source,
+            keyOffset,
+          );
+        }
+        skipWhitespace();
+        if (isAtEnd || source.codeUnitAt(offset) != 0x3A) {
+          throw FormatException(
+            'Expected ":" after JSON object key "$key".',
+            source,
+            offset,
+          );
+        }
+        offset++; // :
+        result[key] = parseValue();
+        skipWhitespace();
+        if (isAtEnd) {
+          throw FormatException('Unterminated JSON object.', source, offset);
+        }
+        final next = source.codeUnitAt(offset);
+        if (next == 0x7D) {
+          offset++;
+          return result;
+        }
+        if (next != 0x2C) {
+          throw FormatException(
+            'Expected "," or "}" in JSON object.',
+            source,
+            offset,
+          );
+        }
+        offset++; // ,
       }
-      offset++; // ,
+    } finally {
+      _depth--;
     }
   }
 
   List<Object?> _parseArray() {
-    offset++; // [
-    skipWhitespace();
-    final result = <Object?>[];
-    if (!isAtEnd && source.codeUnitAt(offset) == 0x5D) {
-      offset++;
-      return result;
-    }
-    while (true) {
-      result.add(parseValue());
+    _enterContainer();
+    try {
+      offset++; // [
       skipWhitespace();
-      if (isAtEnd) {
-        throw FormatException('Unterminated JSON array.', source, offset);
-      }
-      final next = source.codeUnitAt(offset);
-      if (next == 0x5D) {
+      final result = <Object?>[];
+      if (!isAtEnd && source.codeUnitAt(offset) == 0x5D) {
         offset++;
         return result;
       }
-      if (next != 0x2C) {
-        throw FormatException(
-          'Expected "," or "]" in JSON array.',
-          source,
-          offset,
-        );
+      while (true) {
+        result.add(parseValue());
+        skipWhitespace();
+        if (isAtEnd) {
+          throw FormatException('Unterminated JSON array.', source, offset);
+        }
+        final next = source.codeUnitAt(offset);
+        if (next == 0x5D) {
+          offset++;
+          return result;
+        }
+        if (next != 0x2C) {
+          throw FormatException(
+            'Expected "," or "]" in JSON array.',
+            source,
+            offset,
+          );
+        }
+        offset++; // ,
       }
-      offset++; // ,
+    } finally {
+      _depth--;
+    }
+  }
+
+  void _enterContainer() {
+    _depth++;
+    if (maxDepth != null && _depth > maxDepth!) {
+      throw FormatException(
+        'JSON nesting exceeds maximum depth of $maxDepth.',
+        source,
+        offset,
+      );
     }
   }
 

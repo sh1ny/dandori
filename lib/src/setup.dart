@@ -247,6 +247,12 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
   );
 }
 
+final String setupHelpText =
+    'Usage:\n'
+    '  dandori setup --agent <$setupAgentTargetPipe> [--agent ...] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n'
+    '  dandori setup --default-person <NAME> [--dry-run] [--json]\n'
+    '  dandori setup --clear-person [--dry-run] [--json]\n';
+
 /// Executes `dandori setup` for explicit agent targets without requiring a store
 /// or launching any external plugin providers.
 Future<Result> runSetupCommand({
@@ -261,12 +267,7 @@ Future<Result> runSetupCommand({
   final dryRun = arguments.contains('--dry-run');
 
   if (arguments.contains('--help') || arguments.contains('-h')) {
-    return (
-      code: 0,
-      out:
-          'Usage: dandori setup --agent <$setupAgentTargetPipe> [--agent ...] [--dry-run] [--json] [--root <dir>] [--patch <file>]\n',
-      err: '',
-    );
+    return (code: 0, out: setupHelpText, err: '');
   }
 
   final agents = <String>[];
