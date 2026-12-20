@@ -1404,7 +1404,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
 
   // Verify reviewed-tree HEAD equality and index valid citations once for all
   // role reports and findings.
-  final citations = await verdictCitations(
+  final citations = await verdictCitationsDetailed(
     comparison: comparison,
     workflow: ctx.graph.workflow,
     id: ctx.id,
@@ -1580,28 +1580,15 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
           'Provide valid unit path and kind.',
         );
       }
-      final inChangedScope = citationLookup(unitPath, unitKind, side, line);
-      if (inChangedScope == null) {
-        if (unitKind == 'metadata') {
-          if (side != 'new' || line != 1) {
-            return fail(
-              'code_review.invalid_citation',
-              'Finding ${i + 1} for "$role" metadata citation must use side "new" and line 1.',
-              'Normalize metadata-unit citations to side "new" and line 1.',
-            );
-          }
-          return fail(
-            'code_review.invalid_citation',
-            'Finding ${i + 1} for "$role" cites metadata unit "$unitPath", which has no metadata change in the diff.',
-            'Cite a path that has a metadata (EOF newline) change.',
-          );
-        }
+      final check = citationLookup(unitPath, unitKind, side, line);
+      if (check.inChangedScope == null) {
         return fail(
           'code_review.invalid_citation',
-          'Finding ${i + 1} for "$role" cites $unitPath ($side:$line), which is not a changed line in the diff.',
-          'Cite an actual changed line from the code review packet.',
+          'Finding ${i + 1} for "$role" ${check.reason!}',
+          check.repair!,
         );
       }
+      final inChangedScope = check.inChangedScope!;
 
       final findingId = '$expectedRound.$role.${i + 1}';
       final normalized = <String, Object?>{
@@ -2383,103 +2370,24 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
   }
 
   // Verify Git ancestry, PR merge parents, and tree equivalence outside lock.
-  late final String passTreeDigest;
-  late final String testedTreeDigest;
-  late final Fields ancestryProof;
-  try {
-    final headBefore = await comparison.head();
-    passTreeDigest = await reviewedTreeDigest(comparison, latestCandidate);
-    final headDescends = await comparison.isAncestor(
-      latestCandidate,
-      headBefore,
-    );
-    final checkoutTreeDigest = await reviewedTreeDigest(comparison, headBefore);
-    if (!headDescends || checkoutTreeDigest != passTreeDigest) {
-      return fail(
-        'code_review.checkout_mismatch',
-        'Repository HEAD "$headBefore" does not match the reviewed tree of "$latestCandidate".',
-        'Check out a commit descending from "$latestCandidate" with the same reviewed tree.',
-      );
-    }
-
-    if (checkout == 'direct') {
-      final testedDescends = await comparison.isAncestor(
-        latestCandidate,
-        tested,
-      );
-      testedTreeDigest = await reviewedTreeDigest(comparison, tested);
-      if (!testedDescends || testedTreeDigest != passTreeDigest) {
-        return fail(
-          'code_review.tested_mismatch',
-          'Tested commit "$tested" does not descend from "$latestCandidate" with the same reviewed tree.',
-          'Run CI on "$latestCandidate" or a descendant with an identical reviewed tree.',
-        );
-      }
-      ancestryProof = <String, Object?>{
-        'checkedHead': headBefore,
-        'headDescendsFromCandidate': true,
-        'testedDescendsFromCandidate': true,
-      };
-    } else {
-      if (tested == prHead || tested == latestCandidate) {
-        return fail(
-          'code_review.merge_not_distinct',
-          'PR merge tested commit "$tested" must be distinct from head "$prHead" and candidate "$latestCandidate".',
-          'Record the actual merge commit SHA tested by CI.',
-        );
-      }
-      final prHeadDescends = await comparison.isAncestor(
-        latestCandidate,
-        prHead!,
-      );
-      final prHeadTreeDigest = await reviewedTreeDigest(comparison, prHead);
-      if (!prHeadDescends || prHeadTreeDigest != passTreeDigest) {
-        return fail(
-          'code_review.head_mismatch',
-          'PR head "$prHead" does not descend from "$latestCandidate" with the same reviewed tree.',
-          'Ensure the PR head matches the reviewed tree.',
-        );
-      }
-      final mergeParents = await comparison.parents(tested);
-      if (mergeParents.length < 2 || mergeParents[1] != prHead) {
-        return fail(
-          'code_review.merge_parent_mismatch',
-          'PR merge commit "$tested" must be a merge commit whose second parent is "$prHead".',
-          'Record the actual PR merge commit with second parent "$prHead".',
-        );
-      }
-      testedTreeDigest = await reviewedTreeDigest(comparison, tested);
-      if (testedTreeDigest != passTreeDigest) {
-        return fail(
-          'code_review.merge_tree_mismatch',
-          'PR merge commit "$tested" tree differs from the reviewed candidate "$latestCandidate".',
-          'Rebase or re-review if the target branch altered the merged tree.',
-        );
-      }
-      ancestryProof = <String, Object?>{
-        'checkedHead': headBefore,
-        'headDescendsFromCandidate': true,
-        'prHeadDescendsFromCandidate': true,
-        'mergeSecondParentMatchesHead': true,
-        'mergeParents': mergeParents,
-      };
-    }
-
-    final headAfter = await comparison.head();
-    if (headAfter != headBefore) {
-      return fail(
-        'code_review.head_moved',
-        'Repository HEAD moved from "$headBefore" to "$headAfter" during finish verification.',
-        'Keep HEAD stable and retry finish.',
-      );
-    }
-  } on FormatException catch (error) {
-    return fail(
-      'code_review.git_error',
-      error.message,
-      'Ensure all referenced commits exist in the local Git repository.',
+  final proof = await finishEvidence(
+    comparison: comparison,
+    id: ctx.id,
+    candidate: latestCandidate,
+    tested: tested,
+    prHead: prHead,
+  );
+  if (proof.error != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: [proof.error!],
     );
   }
+  final passTreeDigest = proof.passTreeDigest!;
+  final testedTreeDigest = proof.testedTreeDigest!;
+  final ancestryProof = proof.ancestry!;
 
   Fields? passTestLockProof;
   Fields? testedTestLockProof;
@@ -2829,20 +2737,19 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     );
   }
 
-  try {
-    final currentHead = await comparison.head();
-    if (currentHead != candidate) {
-      return fail(
-        'code_review.head_mismatch',
-        'Repository HEAD "$currentHead" does not match candidate "$candidate".',
-        'Check out "$candidate" or withdraw and resubmit before accepting.',
-      );
-    }
-  } on FormatException catch (error) {
-    return fail(
-      'code_review.git_error',
-      error.message,
-      'Ensure repository HEAD is readable and retry.',
+  final headErr = await verifyExactCheckout(
+    comparison: comparison,
+    id: ctx.id,
+    candidate: candidate,
+  );
+  if (headErr != null) {
+    return (
+      eventFields: const <String, Object?>{},
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      approvalSubject: null,
+      promptSection: null,
+      diagnostics: [headErr],
     );
   }
 

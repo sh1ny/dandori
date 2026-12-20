@@ -242,7 +242,7 @@ String _reviewedTreeDigestFromMap(Map<String, TreeEntry> filteredTree) {
   return sha256.convert(utf8.encode(jsonEncode(entries))).toString();
 }
 
-Future<String> reviewedTreeDigest(
+Future<String> _reviewedTreeDigest(
   ComparisonSource comparison,
   String commit, {
   Map<String, Map<String, TreeEntry>>? cachedTrees,
@@ -263,12 +263,12 @@ Future<bool> _sameReviewedTree(
   Map<String, Map<String, TreeEntry>>? cachedTrees,
 }) async {
   if (commitA == commitB) return true;
-  final a = await reviewedTreeDigest(
+  final a = await _reviewedTreeDigest(
     comparison,
     commitA,
     cachedTrees: cachedTrees,
   );
-  final b = await reviewedTreeDigest(
+  final b = await _reviewedTreeDigest(
     comparison,
     commitB,
     cachedTrees: cachedTrees,
@@ -697,18 +697,46 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> comparePinnedRound({
       ),
     );
   }
-  final roundBase =
-      (submission['roundBase'] is String
-          ? submission['roundBase'] as String
-          : null) ??
-      base;
+  final rawRoundBase = submission['roundBase'];
+  if (submission.containsKey('roundBase') && rawRoundBase is! String) {
+    return (
+      result: null,
+      error: Diagnostic(
+        location: id,
+        rule: 'code_review.invalid_submission',
+        reason: 'Submission for "$id" has non-string roundBase.',
+        repair:
+            'Restore a valid string roundBase or omit it for legacy records.',
+      ),
+    );
+  }
+  final rawRoundDigest = submission['roundTreeDigest'];
+  if (submission.containsKey('roundTreeDigest') && rawRoundDigest is! String) {
+    return (
+      result: null,
+      error: Diagnostic(
+        location: id,
+        rule: 'code_review.invalid_submission',
+        reason: 'Submission for "$id" has non-string roundTreeDigest.',
+        repair: 'Restore a valid string roundTreeDigest or omit it for legacy records.',
+      ),
+    );
+  }
+  final rawTreeDigest = submission['treeDigest'];
+  if (submission.containsKey('treeDigest') && rawTreeDigest is! String) {
+    return (
+      result: null,
+      error: Diagnostic(
+        location: id,
+        rule: 'code_review.invalid_submission',
+        reason: 'Submission for "$id" has non-string treeDigest.',
+        repair: 'Restore a valid string treeDigest.',
+      ),
+    );
+  }
+  final roundBase = (rawRoundBase as String?) ?? base;
   final expectedRoundDigest =
-      (submission['roundTreeDigest'] is String
-          ? submission['roundTreeDigest'] as String
-          : null) ??
-      (submission['treeDigest'] is String
-          ? submission['treeDigest'] as String
-          : null);
+      (rawRoundDigest as String?) ?? (rawTreeDigest as String?);
 
   final cmp = await _compareCodeTrees(
     comparison: comparison,
@@ -747,7 +775,24 @@ typedef CitationLookup = bool? Function(
   int line,
 );
 
-Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
+/// Result of checking a single citation against the verdict comparison scope.
+typedef CitationCheck = ({
+  bool? inChangedScope,
+  String? reason,
+  String? repair,
+});
+
+/// Evaluates a single citation, returning either `inChangedScope` or the
+/// rejection reason and repair when invalid.
+typedef DetailedCitationLookup = CitationCheck Function(
+  String path,
+  String kind,
+  String side,
+  int line,
+);
+
+Future<({DetailedCitationLookup? lookup, Diagnostic? error})>
+verdictCitationsDetailed({
   required ComparisonSource comparison,
   required Workflow workflow,
   required String id,
@@ -774,11 +819,18 @@ Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
       ),
     );
   }
-  final roundBase =
-      (submission['roundBase'] is String
-          ? submission['roundBase'] as String
-          : null) ??
-      base;
+  final rawRoundBase = submission['roundBase'];
+  if (submission.containsKey('roundBase') && rawRoundBase is! String) {
+    return (
+      lookup: null,
+      error: fail(
+        'code_review.invalid_submission',
+        'Submission for "$id" has non-string roundBase.',
+        'Restore a valid string roundBase or omit it for legacy records.',
+      ),
+    );
+  }
+  final roundBase = (rawRoundBase as String?) ?? base;
 
   final cachedTrees = <String, Map<String, TreeEntry>>{};
 
@@ -873,20 +925,107 @@ Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
     validMetadataPaths.addAll(roundMetadataPaths);
   }
 
-  bool? lookup(String path, String kind, String side, int line) {
+  CitationCheck lookup(String path, String kind, String side, int line) {
     if (kind == 'metadata') {
-      if (side != 'new' || line != 1) return null;
-      if (!validMetadataPaths.contains(path)) return null;
-      return roundMetadataPaths.contains(path);
+      if (side != 'new' || line != 1) {
+        return (
+          inChangedScope: null,
+          reason: 'metadata citation must use side "new" and line 1.',
+          repair: 'Normalize metadata-unit citations to side "new" and line 1.',
+        );
+      }
+      if (!validMetadataPaths.contains(path)) {
+        return (
+          inChangedScope: null,
+          reason:
+              'cites metadata unit "$path", which has no metadata change in the diff.',
+          repair: 'Cite a path that has a metadata (EOF newline) change.',
+        );
+      }
+      return (
+        inChangedScope: roundMetadataPaths.contains(path),
+        reason: null,
+        repair: null,
+      );
     }
     if (kind == 'content') {
-      if (!validCitations.contains((path, side, line))) return null;
-      return roundCitations.contains((path, side, line));
+      if (!validCitations.contains((path, side, line))) {
+        return (
+          inChangedScope: null,
+          reason:
+              'cites $path ($side:$line), which is not a changed line in the diff.',
+          repair: 'Cite an actual changed line from the code review packet.',
+        );
+      }
+      return (
+        inChangedScope: roundCitations.contains((path, side, line)),
+        reason: null,
+        repair: null,
+      );
     }
-    return null;
+    return (
+      inChangedScope: null,
+      reason: 'citation unit kind "$kind" must be "content" or "metadata".',
+      repair: 'Provide valid unit path and kind.',
+    );
   }
 
   return (lookup: lookup, error: null);
+}
+
+Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
+  required ComparisonSource comparison,
+  required Workflow workflow,
+  required String id,
+  required Fields submission,
+}) async {
+  final detailed = await verdictCitationsDetailed(
+    comparison: comparison,
+    workflow: workflow,
+    id: id,
+    submission: submission,
+  );
+  if (detailed.error != null) {
+    return (lookup: null, error: detailed.error);
+  }
+  final check = detailed.lookup!;
+  return (
+    lookup: (path, kind, side, line) =>
+        check(path, kind, side, line).inChangedScope,
+    error: null,
+  );
+}
+
+/// Verifies that live repository HEAD equals [candidate] exactly without
+/// reviewed-tree fallback.
+Future<Diagnostic?> verifyExactCheckout({
+  required ComparisonSource comparison,
+  required String id,
+  required String candidate,
+}) async {
+  try {
+    final currentHead = await comparison.head();
+    if (currentHead != candidate) {
+      return Diagnostic(
+        location: id,
+        field: 'report',
+        rule: 'code_review.head_mismatch',
+        reason:
+            'Repository HEAD "$currentHead" does not match candidate "$candidate".',
+        repair:
+            'Check out "$candidate" or withdraw and resubmit before accepting.',
+      );
+    }
+    return null;
+  } on FormatException catch (error) {
+    return Diagnostic(
+      location: id,
+      field: 'report',
+      rule: 'code_review.git_error',
+      reason: error.message,
+      repair: 'Ensure repository HEAD is readable and retry.',
+    );
+  }
 }
 
 /// A non-null PR head selects PR merge evidence rather than a direct checkout.
@@ -904,7 +1043,135 @@ finishEvidence({
   required String candidate,
   required String tested,
   String? prHead,
-}) => throw UnimplementedError();
+}) async {
+  ({
+    Fields? ancestry,
+    String? passTreeDigest,
+    String? testedTreeDigest,
+    Diagnostic? error,
+  })
+  fail(String rule, String reason, String repair) => (
+    ancestry: null,
+    passTreeDigest: null,
+    testedTreeDigest: null,
+    error: Diagnostic(
+      location: id,
+      field: 'report',
+      rule: rule,
+      reason: reason,
+      repair: repair,
+    ),
+  );
+
+  final cachedTrees = <String, Map<String, TreeEntry>>{};
+  final cachedDigests = <String, String>{};
+  Future<String> digestOf(String commit) async {
+    final hit = cachedDigests[commit];
+    if (hit != null) return hit;
+    final computed = await _reviewedTreeDigest(
+      comparison,
+      commit,
+      cachedTrees: cachedTrees,
+    );
+    cachedDigests[commit] = computed;
+    return computed;
+  }
+
+  try {
+    final headBefore = await comparison.head();
+    final passTreeDigest = await digestOf(candidate);
+    final headDescends = await comparison.isAncestor(candidate, headBefore);
+    final checkoutTreeDigest = await digestOf(headBefore);
+    if (!headDescends || checkoutTreeDigest != passTreeDigest) {
+      return fail(
+        'code_review.checkout_mismatch',
+        'Repository HEAD "$headBefore" does not match the reviewed tree of "$candidate".',
+        'Check out a commit descending from "$candidate" with the same reviewed tree.',
+      );
+    }
+
+    late final String testedTreeDigest;
+    late final Fields ancestryProof;
+    if (prHead == null) {
+      final testedDescends = await comparison.isAncestor(candidate, tested);
+      testedTreeDigest = await digestOf(tested);
+      if (!testedDescends || testedTreeDigest != passTreeDigest) {
+        return fail(
+          'code_review.tested_mismatch',
+          'Tested commit "$tested" does not descend from "$candidate" with the same reviewed tree.',
+          'Run CI on "$candidate" or a descendant with an identical reviewed tree.',
+        );
+      }
+      ancestryProof = <String, Object?>{
+        'checkedHead': headBefore,
+        'headDescendsFromCandidate': true,
+        'testedDescendsFromCandidate': true,
+      };
+    } else {
+      if (tested == prHead || tested == candidate) {
+        return fail(
+          'code_review.merge_not_distinct',
+          'PR merge tested commit "$tested" must be distinct from head "$prHead" and candidate "$candidate".',
+          'Record the actual merge commit SHA tested by CI.',
+        );
+      }
+      final prHeadDescends = await comparison.isAncestor(candidate, prHead);
+      final prHeadTreeDigest = await digestOf(prHead);
+      if (!prHeadDescends || prHeadTreeDigest != passTreeDigest) {
+        return fail(
+          'code_review.head_mismatch',
+          'PR head "$prHead" does not descend from "$candidate" with the same reviewed tree.',
+          'Ensure the PR head matches the reviewed tree.',
+        );
+      }
+      final mergeParents = await comparison.parents(tested);
+      if (mergeParents.length < 2 || mergeParents[1] != prHead) {
+        return fail(
+          'code_review.merge_parent_mismatch',
+          'PR merge commit "$tested" must be a merge commit whose second parent is "$prHead".',
+          'Record the actual PR merge commit with second parent "$prHead".',
+        );
+      }
+      testedTreeDigest = await digestOf(tested);
+      if (testedTreeDigest != passTreeDigest) {
+        return fail(
+          'code_review.merge_tree_mismatch',
+          'PR merge commit "$tested" tree differs from the reviewed candidate "$candidate".',
+          'Rebase or re-review if the target branch altered the merged tree.',
+        );
+      }
+      ancestryProof = <String, Object?>{
+        'checkedHead': headBefore,
+        'headDescendsFromCandidate': true,
+        'prHeadDescendsFromCandidate': true,
+        'mergeSecondParentMatchesHead': true,
+        'mergeParents': mergeParents,
+      };
+    }
+
+    final headAfter = await comparison.head();
+    if (headAfter != headBefore) {
+      return fail(
+        'code_review.head_moved',
+        'Repository HEAD moved from "$headBefore" to "$headAfter" during finish verification.',
+        'Keep HEAD stable and retry finish.',
+      );
+    }
+
+    return (
+      ancestry: ancestryProof,
+      passTreeDigest: passTreeDigest,
+      testedTreeDigest: testedTreeDigest,
+      error: null,
+    );
+  } on FormatException catch (error) {
+    return fail(
+      'code_review.git_error',
+      error.message,
+      'Ensure all referenced commits exist in the local Git repository.',
+    );
+  }
+}
 
 Future<({bool Function(String path)? preExisting, Diagnostic? error})>
 lockBaseline({
