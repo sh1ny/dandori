@@ -228,10 +228,29 @@ void _applyOperation(
         );
       }
       final existing = current.entries[leaf.key];
+      final isStepRoundLimit =
+          segments.length == 2 &&
+          segments[0].key == 'steps' &&
+          segments[0].idSelector != null &&
+          leaf.key == 'roundLimit' &&
+          leaf.idSelector == null;
       if (existing == null) {
-        fail(
-          'Target scalar "$rawPath" does not exist; "set" only replaces existing scalars.',
-        );
+        if (!isStepRoundLimit) {
+          fail(
+            'Target scalar "$rawPath" does not exist; "set" only replaces existing scalars.',
+          );
+        }
+        if (valueNode is! YamlScalarNode) {
+          fail('Operation "set" on "$rawPath" requires a scalar value.');
+        }
+        if (valueNode.value is! int) {
+          fail(
+            'Type mismatch for "set" on "$rawPath": expected int, got ${valueNode.value.runtimeType}.',
+          );
+        }
+        current.entries[leaf.key] = cloneYamlNode(valueNode);
+        current.keyLines[leaf.key] = opMap.line;
+        break;
       }
       if (existing is! YamlScalarNode) {
         fail(

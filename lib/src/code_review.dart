@@ -219,7 +219,7 @@ StepSpec? _reviewStepForTransition(
   for (final st in destStatuses) {
     final step = kindSpec.stepsByStatus[st];
     if (step == null) continue;
-    if (step.roundLimit != null) return step;
+    if (step.reviewCycle == ReviewCycle.code) return step;
     fallback ??= step;
   }
   return fallback;

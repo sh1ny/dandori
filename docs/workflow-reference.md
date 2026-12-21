@@ -20,7 +20,7 @@ A patch has `schema`, `type` and `operations`. Each operation has `op` and `path
 
 | `op` | Target and `value` |
 | --- | --- |
-| `set` | Replace an existing scalar with one of the same type. `id`, `type` and `schema` are immutable. |
+| `set` | Replace an existing scalar with one of the same type, or insert `steps[id=...].roundLimit` as an integer on an existing step. `id`, `type` and `schema` are immutable. |
 | `append` | Add a mapping with a new `id` to a supported ID list. The list can be omitted in the base. |
 | `remove` | Select one existing list member by ID. Omit `value`. |
 
@@ -59,7 +59,7 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 
 ## Steps and transitions
 
-`steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
+`steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Plan review steps declare `reviewCycle: plan` (or bind `reviewPacket` in `readSteps[]`). Code review steps set `selection`, `choices` and `release` with attached reviewers. Any review step can set an optional positive integer `roundLimit` to override its cycle default.
 
 `transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. Actor values are `author`, `reviewer`, `owner`, `assignee`, `authorOrOwner` and `directPerson`. Owner and direct-person actions exclude agents. Use a guard such as `distinctReviewer` when a reviewer must be independent.
 
@@ -77,8 +77,9 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 | `triageTriggers[]` | Ordered question IDs with a `minimum` level ID. |
 | `designProfiles[]` | `id`, `triageBlock`, distinct `lightTier` and `fullTier`, answer lists `hitAnswers` and `clearAnswers`, and ordered `lightBlocks` and `fullBlocks`. Full includes all light blocks. |
 | `ratingScales[]` | `id` and `values[]`, each with an `id` and `level`. |
+| `reviewCycles` | Optional `{plan: {rounds: N}, code: {rounds: N}}` mapping. Each omitted cycle or `rounds` field defaults independently to `3`. Accepts positive integers only. |
 | `reviewers[]` | `id`, `skill` and `attachments[]`. An attachment has `id`, review `step` and `when` (`always` or `minimum` with `rank`). |
-| `steps[].selection` | `default` uses the required roles. `explicit` adds configured `choices[]` by ID. `auto` allows justified additions at submission. Neither removes required roles. `roundLimit` bounds a batch; `release` names the step reached when further fixes need owner action. |
+| `steps[].selection` | `default` uses the required roles. `explicit` adds configured `choices[]` by ID. `auto` allows justified additions at submission. Neither removes required roles. `roundLimit` overrides the cycle's `rounds` for that step; `release` names the step reached when further fixes need owner action. |
 | `raiseRules[]` | Each has `id`, `kind` and `level`. Match `changedLines` with `threshold`, `pathSegment` with `segments`, `exactPath` with `paths`, `addedText` with `literal`, or `pluginBinding`. A `trigger` names the associated triage question. |
 
 ## Skills
