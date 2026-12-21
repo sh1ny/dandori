@@ -80,7 +80,6 @@ const Set<String> _workflowTopLevelKeys = {
   'ratingScales',
   'reviewers',
   'raiseRules',
-  'reviewCycles',
   'kinds',
   'steps',
   'gates',
@@ -135,9 +134,6 @@ const Set<String> _testLockKeys = {
   'excludeLockedFromSize',
 };
 
-const Set<String> _reviewCyclesKeys = {'plan', 'code'};
-const Set<String> _reviewCycleKeys = {'rounds'};
-
 const Set<String> _stepKeys = {
   'id',
   'formatRef',
@@ -145,7 +141,6 @@ const Set<String> _stepKeys = {
   'terminal',
   'role',
   'skill',
-  'reviewCycle',
   'selection',
   'choices',
   'roundLimit',
@@ -1324,45 +1319,6 @@ class _WorkflowCompiler {
       }
     }
 
-    // Parse optional reviewCycles.
-    var planReviewRounds = 3;
-    var codeReviewRounds = 3;
-    final reviewCyclesNode = root['reviewCycles'];
-    if (reviewCyclesNode != null) {
-      final rcMap = _asMap(reviewCyclesNode, 'reviewCycles');
-      _checkClosedKeys(rcMap, _reviewCyclesKeys, 'reviewCycles');
-      for (final cycleEntry in [('plan', true), ('code', false)]) {
-        final cycleKey = cycleEntry.$1;
-        final cycleNode = rcMap[cycleKey];
-        if (cycleNode != null) {
-          final cycleMap = _asMap(cycleNode, 'reviewCycles.$cycleKey');
-          _checkClosedKeys(
-            cycleMap,
-            _reviewCycleKeys,
-            'reviewCycles.$cycleKey',
-          );
-          final rounds = _optInt(cycleMap, 'rounds');
-          if (rounds != null) {
-            if (rounds <= 0) {
-              _fail(
-                cycleMap['rounds']!,
-                'reviewCycles.$cycleKey.rounds must be a positive integer.',
-              );
-            }
-            if (cycleEntry.$2) {
-              planReviewRounds = rounds;
-            } else {
-              codeReviewRounds = rounds;
-            }
-          }
-        }
-      }
-    }
-    final reviewCycles = ReviewCyclesSpec(
-      planRounds: planReviewRounds,
-      codeRounds: codeReviewRounds,
-    );
-
     // Parse optional levels.
     final levels = <LevelSpec>[];
     final levelsById = <String, LevelSpec>{};
@@ -2340,18 +2296,6 @@ class _WorkflowCompiler {
           'Step "$id" references unknown skill "$skillId".',
         );
       }
-      final reviewCycleRaw = _optString(smap, 'reviewCycle');
-      ReviewCycle? declaredReviewCycle;
-      if (reviewCycleRaw != null) {
-        declaredReviewCycle = switch (reviewCycleRaw) {
-          'plan' => ReviewCycle.plan,
-          'code' => ReviewCycle.code,
-          _ => _fail(
-            smap['reviewCycle']!,
-            'Step "$id" reviewCycle "$reviewCycleRaw" must be "plan" or "code".',
-          ),
-        };
-      }
       final selection = _optString(smap, 'selection');
       if (selection != null &&
           selection != 'default' &&
@@ -2397,7 +2341,6 @@ class _WorkflowCompiler {
         terminal: terminal,
         role: role,
         skill: skillId,
-        reviewCycle: declaredReviewCycle,
         selection: selection,
         choices: List<String>.unmodifiable(choices),
         roundLimit: roundLimit,
@@ -2540,101 +2483,49 @@ class _WorkflowCompiler {
       }
     }
 
-    final reviewPacketStepIds = <String>{};
-    final codeReviewPacketStepIds = <String>{};
-    for (final pf in formatsById.values) {
-      for (final rs in pf.readSteps) {
-        if (rs.stepName == 'reviewPacket') {
-          reviewPacketStepIds.addAll(rs.stepIds);
-        } else if (rs.stepName == 'codeReviewPacket') {
-          codeReviewPacketStepIds.addAll(rs.stepIds);
-        }
-      }
-    }
-
-    for (final stepId in stepsById.keys.toList()) {
-      final ps = stepsById[stepId]!;
-      final attached = attachmentsByStep[stepId] ?? const [];
-      final hasCodeReviewBindings =
+    for (final ps in stepsById.values) {
+      final attached = attachmentsByStep[ps.spec.id] ?? const [];
+      final hasReviewPolicy =
           ps.spec.selection != null ||
           ps.spec.choices.isNotEmpty ||
+          ps.spec.roundLimit != null ||
           ps.spec.release != null ||
-          attached.isNotEmpty ||
-          codeReviewPacketStepIds.contains(stepId) ||
-          ps.spec.reviewCycle == ReviewCycle.code;
-      final hasPlanReviewBindings =
-          ps.spec.reviewCycle == ReviewCycle.plan ||
-          reviewPacketStepIds.contains(stepId);
-      if (hasCodeReviewBindings && hasPlanReviewBindings) {
-        _fail(
-          ps.node,
-          'Step "$stepId" cannot combine plan and code review bindings.',
-        );
-      }
-      ReviewCycle? resolvedCycle;
-      int? resolvedRoundLimit;
-      if (hasCodeReviewBindings) {
+          attached.isNotEmpty;
+      if (hasReviewPolicy) {
         final hasAlways = attached.any((e) => e.attachment.when == 'always');
         if (!hasAlways) {
           _fail(
             ps.node,
-            'Step "$stepId" must have at least one reviewer attached with when "always".',
+            'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
+          );
+        }
+        if (ps.spec.roundLimit == null) {
+          _fail(
+            ps.node,
+            'Review step "${ps.spec.id}" must declare a positive integer roundLimit.',
           );
         }
         if (ps.spec.release == null) {
-          _fail(ps.node, 'Review step "$stepId" must declare a release step.');
+          _fail(
+            ps.node,
+            'Review step "${ps.spec.id}" must declare a release step.',
+          );
         }
-        resolvedCycle = ReviewCycle.code;
-        resolvedRoundLimit = ps.spec.roundLimit ?? reviewCycles.codeRounds;
-      } else if (hasPlanReviewBindings) {
-        resolvedCycle = ReviewCycle.plan;
-        resolvedRoundLimit = ps.spec.roundLimit ?? reviewCycles.planRounds;
-      } else if (ps.spec.roundLimit != null) {
-        _fail(
-          ps.node['roundLimit']!,
-          'Step "$stepId" cannot declare roundLimit because it is not a review step.',
-        );
       }
       final attachedIds = {for (final e in attached) e.reviewerId};
       for (final cid in ps.spec.choices) {
         if (!reviewersById.containsKey(cid)) {
           _fail(
             ps.node['choices']!,
-            'Step "$stepId" choice "$cid" references unknown reviewer.',
+            'Step "${ps.spec.id}" choice "$cid" references unknown reviewer.',
           );
         }
         if (!attachedIds.contains(cid)) {
           _fail(
             ps.node['choices']!,
-            'Step "$stepId" choice "$cid" is not attached to step "$stepId".',
+            'Step "${ps.spec.id}" choice "$cid" is not attached to step "${ps.spec.id}".',
           );
         }
-      }
-      if (resolvedCycle != ps.spec.reviewCycle ||
-          resolvedRoundLimit != ps.spec.roundLimit) {
-        final resolvedSpec = StepSpec(
-          id: ps.spec.id,
-          formatRef: ps.spec.formatRef,
-          status: ps.spec.status,
-          terminal: ps.spec.terminal,
-          role: ps.spec.role,
-          skill: ps.spec.skill,
-          reviewCycle: resolvedCycle,
-          selection: ps.spec.selection,
-          choices: ps.spec.choices,
-          roundLimit: resolvedRoundLimit,
-          release: ps.spec.release,
-          triggers: ps.spec.triggers,
-        );
-        final updated = _ParsedStep(
-          spec: resolvedSpec,
-          node: ps.node,
-          triggerNodes: ps.triggerNodes,
-        );
-        stepsById[stepId] = updated;
-        final fmtList = stepsByFormat[ps.spec.formatRef]!;
-        final idx = fmtList.indexOf(ps);
-        if (idx >= 0) fmtList[idx] = updated;
       }
     }
 
@@ -3781,7 +3672,6 @@ class _WorkflowCompiler {
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
       reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
       raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
-      reviewCycles: reviewCycles,
       policySources: List<({String name, String sha256})>.unmodifiable(
         policySources,
       ),

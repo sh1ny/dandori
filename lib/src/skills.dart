@@ -388,7 +388,6 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     skills: List<SkillSpec>.unmodifiable(resolved),
     reviewers: workflow.reviewers,
     raiseRules: workflow.raiseRules,
-    reviewCycles: workflow.reviewCycles,
     levels: workflow.levels,
     triageTriggers: workflow.triageTriggers,
     designProfiles: workflow.designProfiles,

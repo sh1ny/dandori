@@ -131,20 +131,6 @@ class RatingScaleSpec {
 
 enum StepRole { active, blocked, done, dropped }
 
-enum ReviewCycle { plan, code }
-
-class ReviewCyclesSpec {
-  const ReviewCyclesSpec({this.planRounds = 3, this.codeRounds = 3});
-
-  final int planRounds;
-  final int codeRounds;
-
-  int roundsFor(ReviewCycle cycle) => switch (cycle) {
-    ReviewCycle.plan => planRounds,
-    ReviewCycle.code => codeRounds,
-  };
-}
-
 enum TriggerPhase { enter, leave, transition }
 
 class ActionOutputsSpec {
@@ -344,7 +330,6 @@ class StepSpec {
     this.terminal = false,
     this.role,
     this.skill,
-    this.reviewCycle,
     this.selection,
     this.choices = const [],
     this.roundLimit,
@@ -358,7 +343,6 @@ class StepSpec {
   final bool terminal;
   final StepRole? role;
   final String? skill;
-  final ReviewCycle? reviewCycle;
   final String? selection;
   final List<String> choices;
   final int? roundLimit;
@@ -723,7 +707,6 @@ class Workflow {
     this.skills = const [],
     this.reviewers = const [],
     this.raiseRules = const [],
-    this.reviewCycles = const ReviewCyclesSpec(),
     this.levels = const [],
     this.triageTriggers = const [],
     this.designProfiles = const [],
@@ -759,7 +742,6 @@ class Workflow {
   final List<SkillSpec> skills;
   final List<ReviewerSpec> reviewers;
   final List<RaiseRuleSpec> raiseRules;
-  final ReviewCyclesSpec reviewCycles;
   final List<LevelSpec> levels;
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
@@ -933,7 +915,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       skills: workflow.skills,
       reviewers: workflow.reviewers,
       raiseRules: workflow.raiseRules,
-      reviewCycles: workflow.reviewCycles,
       levels: workflow.levels,
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,
