@@ -71,7 +71,7 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 
 ## Review policy
 
-**Migrating a custom workflow to named cycles (proposed).** If your workflow defines review steps, add a top-level `reviewCycles` map when you upgrade to the named-cycle release. For example:
+**Migrating a custom workflow to named cycles.** If your workflow defines review steps, add a top-level `reviewCycles` map when you upgrade to the named-cycle release. For example:
 
 ```yaml
 reviewCycles:

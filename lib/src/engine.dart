@@ -3037,7 +3037,10 @@ class DandoriEngine {
 
         if (hasAsyncPrepare) {
           final allowedStructuredFields = <String>{
-            for (final fieldName in transition.requiredFields)
+            for (final fieldName in [
+              ...transition.requiredFields,
+              ...transition.optionalFields,
+            ])
               if (workflow.evidenceFields[fieldName]?.kind ==
                   EvidenceKind.structuredJson)
                 fieldName,
@@ -3939,7 +3942,10 @@ class DandoriEngine {
     }
 
     final allowedStructuredFields = <String>{
-      for (final fieldName in transition.requiredFields)
+      for (final fieldName in [
+        ...transition.requiredFields,
+        ...transition.optionalFields,
+      ])
         if (workflow.evidenceFields[fieldName]?.kind ==
             EvidenceKind.structuredJson)
           fieldName,
@@ -4098,6 +4104,11 @@ class DandoriEngine {
           if (extraEventFields.containsKey(fieldName)) {
             event[fieldName] = extraEventFields[fieldName];
           }
+      }
+    }
+    for (final fieldName in transition.optionalFields) {
+      if (extraEventFields.containsKey(fieldName)) {
+        event[fieldName] = extraEventFields[fieldName];
       }
     }
     if (extraEventFields.containsKey(releaseReceiptKey)) {

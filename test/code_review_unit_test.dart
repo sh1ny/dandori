@@ -224,16 +224,25 @@ void main() {
       workflow,
       'steps',
     ).singleWhere((s) => s['id'] == 'story-review');
-    Future<ConfiguredWorkflow> load() => loadWorkflow(
-      patches: [
-        layer('''
+    final withoutRelease = Map<String, Object?>.from(step);
+    expect(withoutRelease.remove('release'), isNotNull);
+    final withReleasePatch = layer('''
   - {op: remove, path: "steps[id=story-review]"}
-  - {op: append, path: steps, value: ${jsonEncode(step)}}'''),
-      ],
+  - {op: append, path: steps, value: ${jsonEncode(step)}}''');
+    final missingReleasePatch = layer('''
+  - {op: remove, path: "steps[id=story-review]"}
+  - {op: append, path: steps, value: ${jsonEncode(withoutRelease)}}''');
+    await loadWorkflow(patches: [withReleasePatch]);
+    await expectLater(
+      loadWorkflow(patches: [missingReleasePatch]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('story-review'), contains('release')),
+        ),
+      ),
     );
-    await load();
-    expect(step.remove('release'), isNotNull);
-    await expectLater(load(), throwsFormatException);
   });
 
   test('resolveGitExecutable skips relative, project-local, and git.cmd-only PATH entries', () async {
