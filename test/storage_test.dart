@@ -16,23 +16,34 @@ void main() {
         await store.locked((snapshot) => snapshot.create(item));
       }
       final folder = record(root).parent;
+      expect(
+        folder.uri.pathSegments.where((s) => s.isNotEmpty).last,
+        isNot(planId),
+      );
       for (final (kind, id) in [
         ('epics', epicId),
         ('stories', storyId),
         ('tasks', first),
       ]) {
-        final file = File.fromUri(folder.uri.resolve('$kind/$id.md'));
+        final file = record(root, id);
+        expect(
+          file.parent.path,
+          File.fromUri(folder.uri.resolve('$kind/x')).parent.path,
+        );
+        expect(file.uri.pathSegments.last, isNot('$id.md'));
         expect(decodeMarkdown(await file.readAsString()).item.fields['id'], id);
       }
+      await cli(root, ['reindex']);
       await cli(root, ['check']);
-      final task = File.fromUri(folder.uri.resolve('tasks/$first.md'));
+      final task = record(root, first);
+      final taskName = task.uri.pathSegments.last;
       final duplicate = await task.copy(
-        folder.uri.resolve('stories/$first.md').toFilePath(),
+        folder.uri.resolve('stories/$taskName').toFilePath(),
       );
       expect((await cli(root, ['check'], code: 1)).err, contains(first));
       await duplicate.delete();
       await task.rename(
-        folder.uri.resolve('tasks/${first.toUpperCase()}.md').toFilePath(),
+        folder.uri.resolve('tasks/${taskName.toUpperCase()}').toFilePath(),
       );
       await cli(root, ['check'], code: 1);
     },

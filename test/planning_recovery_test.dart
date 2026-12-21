@@ -62,7 +62,9 @@ void main() {
     );
     final root = await sandbox();
     final tasks = children(c);
-    final rootFile = record(root, c.id);
+    final rootFile = File.fromUri(
+      root.uri.resolve('.dandori/plans/${c.id}/plan.md'),
+    );
     await rootFile.parent.create(recursive: true);
     await rootFile.writeAsString(encodeMarkdown(c.s.item(c.id)));
     final original = await rootFile.readAsBytes();

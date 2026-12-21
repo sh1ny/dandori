@@ -55,9 +55,7 @@ void main() {
             if (kind == 'story') ...['--parent', planId],
           ], input: body(item));
           final id = data(result)['id'] as String;
-          final file = kind == 'story'
-              ? File.fromUri(record(root).parent.uri.resolve('stories/$id.md'))
-              : record(root, id);
+          final file = record(root, id);
           final stored = decodeMarkdown(await file.readAsString());
           expect(stored.item.fields['format'], kind == 'story' ? 3 : 1);
           expect(stored.item.fields['kind'], kind);
