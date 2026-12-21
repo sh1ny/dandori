@@ -94,14 +94,24 @@ bool _isGeneratedConflict(String text) {
   return sawBlock;
 }
 
-/// Escapes Markdown, HTML, and control characters for a single index table
-/// header or cell so untrusted titles never break table structure or inject
-/// links/markup.
+bool _isIndexBidiControl(int rune) =>
+    (rune >= 0x202A && rune <= 0x202E) ||
+    (rune >= 0x2066 && rune <= 0x2069) ||
+    rune == 0x200E ||
+    rune == 0x200F ||
+    rune == 0x061C;
+
+/// Escapes Markdown, HTML, bidi overrides, line/paragraph separators, and C0/C1
+/// control characters for a single index table header or cell so untrusted
+/// titles never break table structure or inject links/markup.
 String escapeIndexCell(String raw) {
   final buffer = StringBuffer();
   var prevSpace = false;
-  for (final codeUnit in raw.codeUnits) {
-    if (codeUnit < 0x20 || codeUnit == 0x7F) {
+  for (final rune in raw.runes) {
+    if (rune < 0x20 ||
+        (rune >= 0x7F && rune <= 0x9F) ||
+        rune == 0x2028 ||
+        rune == 0x2029) {
       if (!prevSpace) {
         buffer.write(' ');
         prevSpace = true;
@@ -109,7 +119,12 @@ String escapeIndexCell(String raw) {
       continue;
     }
     prevSpace = false;
-    switch (codeUnit) {
+    if (_isIndexBidiControl(rune)) {
+      buffer.write(r'\u');
+      buffer.write(rune.toRadixString(16).padLeft(4, '0'));
+      continue;
+    }
+    switch (rune) {
       case 0x26: // &
         buffer.write('&amp;');
       case 0x3C: // <
@@ -130,8 +145,14 @@ String escapeIndexCell(String raw) {
         buffer.write(r'\)');
       case 0x60: // `
         buffer.write(r'\`');
+      case 0x2A: // *
+        buffer.write(r'\*');
+      case 0x5F: // _
+        buffer.write(r'\_');
+      case 0x7E: // ~
+        buffer.write(r'\~');
       default:
-        buffer.writeCharCode(codeUnit);
+        buffer.writeCharCode(rune);
     }
   }
   return buffer.toString().trim();

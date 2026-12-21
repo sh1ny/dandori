@@ -723,9 +723,10 @@ class GuardedCommit {
 
   Future<T> _lockMaintenance<T>(
     Store store,
-    Future<T> Function(Snapshot) use,
-  ) => store is MaintenanceStore
-      ? store.lockedForMaintenance(use)
+    Future<T> Function(Snapshot) use, {
+    TempFilePolicy tempFiles = TempFilePolicy.refuse,
+  }) => store is MaintenanceStore
+      ? store.lockedForMaintenance(use, tempFiles: tempFiles)
       : store.locked(use);
 
   Future<Result> executeReindex({
@@ -742,6 +743,7 @@ class GuardedCommit {
             json: json,
             onSuccess: onSuccess,
           ),
+          tempFiles: TempFilePolicy.ignore,
         )
       : publicationStore.locked(
           (writeSnapshot) async => _executeReindexInLock(
@@ -1018,6 +1020,18 @@ class GuardedCommit {
 
     final applied = writeSnapshot.applyMigrationPlan(plan, startInventory);
     if (!applied.ok) {
+      if (json && (applied.failedOp != null || applied.lastConfirmed != null)) {
+        return (
+          code: applied.errorCode,
+          out:
+              '${jsonEncode({
+                'ok': false,
+                'data': {'failedOp': applied.failedOp, 'lastConfirmed': applied.lastConfirmed},
+                'errors': [applied.error!.toJson()],
+              })}\n',
+          err: '',
+        );
+      }
       return errorResult(
         code: applied.errorCode,
         json: json,
@@ -1103,11 +1117,20 @@ class GuardedCommit {
         writeError: null,
       );
     }
+    final orderedRepairItems =
+        [
+          for (final group in plan.eligible)
+            for (final child in group.children)
+              (rootId: group.rootId, child: child),
+        ]..sort(
+          (a, b) => (a.child.fields['id']?.toString() ?? '').compareTo(
+            b.child.fields['id']?.toString() ?? '',
+          ),
+        );
     if (writeSnapshot is PreflightSnapshot) {
-      final repairItems = [
-        for (final group in plan.eligible) ...group.children,
-      ];
-      final preflightErrors = writeSnapshot.preflightCreateBatch(repairItems);
+      final preflightErrors = writeSnapshot.preflightCreateBatch([
+        for (final entry in orderedRepairItems) entry.child,
+      ]);
       if (preflightErrors.isNotEmpty) {
         return (
           graph: graph,
@@ -1119,27 +1142,26 @@ class GuardedCommit {
       }
     }
     final repairedIds = <String>[];
-    for (final group in plan.eligible) {
-      for (final child in group.children) {
-        final childId = child.fields['id']?.toString() ?? group.rootId;
-        try {
-          await writeSnapshot.create(child);
-          repairedIds.add(childId);
-        } on StorageException catch (error) {
-          return (
-            graph: graph,
-            records: records,
-            repairedIds: repairedIds,
-            configErrors: const <Diagnostic>[],
-            writeError: Diagnostic(
-              location: childId,
-              rule: 'store.write_uncertain',
-              reason:
-                  'Repair write for "$childId" failed or acknowledgement was lost: ${error.message}',
-              repair: 'Re-read the store to inspect persisted state before acting again.',
-            ),
-          );
-        }
+    for (final entry in orderedRepairItems) {
+      final child = entry.child;
+      final childId = child.fields['id']?.toString() ?? entry.rootId;
+      try {
+        await writeSnapshot.create(child);
+        repairedIds.add(childId);
+      } on StorageException catch (error) {
+        return (
+          graph: graph,
+          records: records,
+          repairedIds: repairedIds,
+          configErrors: const <Diagnostic>[],
+          writeError: Diagnostic(
+            location: childId,
+            rule: 'store.write_uncertain',
+            reason:
+                'Repair write for "$childId" failed or acknowledgement was lost: ${error.message}',
+            repair: 'Re-read the store to inspect persisted state before acting again.',
+          ),
+        );
       }
     }
     final freshRecords = writeSnapshot.list().toList();
@@ -1284,7 +1306,13 @@ class GuardedCommit {
         ],
       );
     }
-    for (final child in publish.generatedChildren) {
+    final orderedChildren = publish.generatedChildren.toList()
+      ..sort(
+        (a, b) => (a.fields['id']?.toString() ?? '').compareTo(
+          b.fields['id']?.toString() ?? '',
+        ),
+      );
+    for (final child in orderedChildren) {
       final childId = child.fields['id']?.toString() ?? publish.id;
       try {
         await writeSnapshot.create(child);
@@ -1545,15 +1573,11 @@ class GuardedCommit {
           }
           if (recovered.writeError != null) {
             final diags = <Diagnostic>[recovered.writeError!];
-            if (recovered.repairedIds.isNotEmpty) {
-              final partialGraph = _analyze(
-                snapshot,
-                requireStoreExists: requireStoreExists,
-              );
+            if (recovered.repairedIds.isNotEmpty &&
+                snapshot is IndexWriteSnapshot) {
               diags.addAll(
-                _refreshIndexAfterCommit(
-                  writeSnapshot: snapshot,
-                  graph: partialGraph,
+                snapshot.rereadAndRefreshIndex(
+                  registry,
                   committedIds: recovered.repairedIds,
                 ),
               );
@@ -1837,15 +1861,11 @@ class GuardedCommit {
           }
           if (recovered.writeError != null) {
             final diags = <Diagnostic>[recovered.writeError!];
-            if (recovered.repairedIds.isNotEmpty) {
-              final partialGraph = _analyze(
-                writeSnapshot,
-                requireStoreExists: requireStoreExists,
-              );
+            if (recovered.repairedIds.isNotEmpty &&
+                writeSnapshot is IndexWriteSnapshot) {
               diags.addAll(
-                _refreshIndexAfterCommit(
-                  writeSnapshot: writeSnapshot,
-                  graph: partialGraph,
+                writeSnapshot.rereadAndRefreshIndex(
+                  registry,
                   committedIds: recovered.repairedIds,
                 ),
               );

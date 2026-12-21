@@ -86,6 +86,9 @@ abstract interface class IndexReadSnapshot implements Snapshot {
   );
 }
 
+/// How [_MarkdownSnapshot.load] handles leftover `.dandori-tmp-*.tmp` files.
+enum TempFilePolicy { sweep, ignore, refuse }
+
 /// Optional writable index publication capability implemented only by locked
 /// writable filesystem snapshots (never exposed through read-only wrappers).
 abstract interface class IndexWriteSnapshot implements IndexReadSnapshot {
@@ -95,12 +98,22 @@ abstract interface class IndexWriteSnapshot implements IndexReadSnapshot {
     GraphSnapshot graph, {
     bool dryRun = false,
   });
+
+  /// Reopens the store from disk under the current lock and refreshes
+  /// `.dandori/INDEX.md` only when the reread store is valid.
+  List<Diagnostic> rereadAndRefreshIndex(
+    CheckRegistry registry, {
+    required List<String> committedIds,
+  });
 }
 
 /// Optional store interface for maintenance operations that must acquire the
-/// exclusive lock without sweeping leftover temporary files.
+/// exclusive lock with explicit temporary-file handling.
 abstract interface class MaintenanceStore implements Store {
-  Future<T> lockedForMaintenance<T>(Future<T> Function(Snapshot) use);
+  Future<T> lockedForMaintenance<T>(
+    Future<T> Function(Snapshot) use, {
+    TempFilePolicy tempFiles = TempFilePolicy.refuse,
+  });
 }
 
 typedef InventoryDigestEntry = ({
@@ -162,15 +175,17 @@ class MarkdownStore implements MaintenanceStore {
 
   @override
   Future<T> locked<T>(Future<T> Function(Snapshot) use) =>
-      _locked(use, sweepStaleTemps: true);
+      _locked(use, tempFiles: TempFilePolicy.sweep);
 
   @override
-  Future<T> lockedForMaintenance<T>(Future<T> Function(Snapshot) use) =>
-      _locked(use, sweepStaleTemps: false);
+  Future<T> lockedForMaintenance<T>(
+    Future<T> Function(Snapshot) use, {
+    TempFilePolicy tempFiles = TempFilePolicy.refuse,
+  }) => _locked(use, tempFiles: tempFiles);
 
   Future<T> _locked<T>(
     Future<T> Function(Snapshot) use, {
-    required bool sweepStaleTemps,
+    required TempFilePolicy tempFiles,
   }) async {
     final rootDir = Directory(root);
     final rootPath = rootDir.absolute.path;
@@ -220,7 +235,7 @@ class MarkdownStore implements MaintenanceStore {
         codec: codec,
         faultHook: faultHook,
         needsFirstInitGitignore: !lockExistedBefore,
-        sweepStaleTemps: sweepStaleTemps,
+        tempFiles: tempFiles,
       );
       return await use(snapshot);
     } finally {
@@ -424,6 +439,7 @@ class _MarkdownSnapshot
     required this.rootLayoutsById,
     required this.storeDiagnostics,
     required bool storeExists,
+    this.rawDigestsById = const <String, String>{},
     this.faultHook,
     this.migrationRoots = const <MigrationRootInput>[],
     this.migrationAllowedDiagnostics = const <Diagnostic>{},
@@ -449,6 +465,7 @@ class _MarkdownSnapshot
   final DocumentCodec codec;
   final List<Stored> rows;
   final Map<String, String> pathsById;
+  final Map<String, String> rawDigestsById;
   final Map<String, String> rootDirsById;
   final Map<String, RootLayout> rootLayoutsById;
 
@@ -495,7 +512,7 @@ class _MarkdownSnapshot
     required DocumentCodec codec,
     StoreFaultHook? faultHook,
     bool needsFirstInitGitignore = false,
-    bool sweepStaleTemps = true,
+    TempFilePolicy tempFiles = TempFilePolicy.sweep,
   }) {
     final workflow = codec.workflow;
     final rootKinds = workflow.rootKinds;
@@ -508,6 +525,7 @@ class _MarkdownSnapshot
     final plansDir = Directory(_join(dandoriDir.path, 'plans'));
     final rows = <Stored>[];
     final pathsById = <String, String>{};
+    final rawDigestsById = <String, String>{};
     final rootDirsById = <String, String>{};
     final rootLayoutsById = <String, RootLayout>{};
     final diagnostics = <Diagnostic>[];
@@ -760,8 +778,10 @@ class _MarkdownSnapshot
 
         if (childType == FileSystemEntityType.file) {
           if (_tempFilePattern.hasMatch(childName)) {
-            if (sweepStaleTemps && !isStaging) {
+            if (!isStaging && tempFiles == TempFilePolicy.sweep) {
               _deleteStaleTempFile(child.path);
+            } else if (!isStaging && tempFiles == TempFilePolicy.ignore) {
+              // Dry-run reindex ignores leftover temp files without sweeping.
             } else {
               stagingValid = false;
               diagnostics.add(
@@ -827,6 +847,7 @@ class _MarkdownSnapshot
               codec: codec,
               rows: rows,
               pathsById: pathsById,
+              rawDigestsById: rawDigestsById,
               diagnostics: diagnostics,
             );
             if (decoded != null) {
@@ -955,8 +976,10 @@ class _MarkdownSnapshot
             continue;
           }
           if (_tempFilePattern.hasMatch(fileName)) {
-            if (sweepStaleTemps && !isStaging) {
+            if (!isStaging && tempFiles == TempFilePolicy.sweep) {
               _deleteStaleTempFile(itemEntry.path);
+            } else if (!isStaging && tempFiles == TempFilePolicy.ignore) {
+              // Dry-run reindex ignores leftover temp files without sweeping.
             } else {
               stagingValid = false;
               diagnostics.add(
@@ -1043,6 +1066,7 @@ class _MarkdownSnapshot
             codec: codec,
             rows: rows,
             pathsById: pathsById,
+            rawDigestsById: rawDigestsById,
             diagnostics: diagnostics,
           );
           if (decoded != null) {
@@ -1164,6 +1188,7 @@ class _MarkdownSnapshot
       codec: codec,
       rows: rows,
       pathsById: pathsById,
+      rawDigestsById: rawDigestsById,
       rootDirsById: rootDirsById,
       rootLayoutsById: rootLayoutsById,
       storeDiagnostics: diagnostics,
@@ -1217,6 +1242,7 @@ class _MarkdownSnapshot
     required DocumentCodec codec,
     required List<Stored> rows,
     required Map<String, String> pathsById,
+    required Map<String, String> rawDigestsById,
     required List<Diagnostic> diagnostics,
   }) {
     final List<int> bytes;
@@ -1321,6 +1347,7 @@ class _MarkdownSnapshot
       );
     } else {
       pathsById[actualId] = filePath;
+      rawDigestsById[actualId] = sha256.convert(bytes).toString();
     }
 
     rows.add(stored);
@@ -1871,16 +1898,59 @@ class _MarkdownSnapshot
   }
 
   @override
+  List<Diagnostic> rereadAndRefreshIndex(
+    CheckRegistry registry, {
+    required List<String> committedIds,
+  }) {
+    if (!_storeExists) return const <Diagnostic>[];
+    final rootDir = Directory(_checkoutPrefix());
+    final dandoriDir = Directory(_join(rootDir.path, storeDirName));
+    final fresh = _MarkdownSnapshot.load(
+      rootDir: rootDir,
+      dandoriDir: dandoriDir,
+      codec: codec,
+      faultHook: faultHook,
+      tempFiles: TempFilePolicy.ignore,
+    );
+    if (fresh.storeDiagnostics.isNotEmpty) {
+      // Never present an invalid snapshot as current.
+      return const <Diagnostic>[];
+    }
+    final freshGraph = analyzeGraph(fresh.rows, codec, registry: registry);
+    if (!freshGraph.isValid) {
+      return const <Diagnostic>[];
+    }
+    try {
+      final refresh = fresh.refreshIndex(freshGraph);
+      return refresh.errors;
+    } on StorageException catch (error) {
+      final ids = committedIds.join(', ');
+      return [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.index_write_failed',
+          reason:
+              'Committed $ids, but refreshing "$storeIndexRelPath" failed: ${error.message}',
+          repair:
+              'Run "dandori reindex" to regenerate "$storeIndexRelPath"; do not repeat the transition.',
+        ),
+      ];
+    }
+  }
+
+  @override
   Map<String, InventoryDigestEntry> captureInventoryDigests() {
     final result = <String, InventoryDigestEntry>{};
     for (final row in rows) {
       final id = row.item.fields['id'] as String;
       final absPath = pathsById[id];
       if (absPath == null) continue;
-      final bytes = _readFileBytes(absPath, id);
+      final digest =
+          rawDigestsById[id] ??
+          sha256.convert(_readFileBytes(absPath, id)).toString();
       result[id] = (
         path: _projectRelativePosix(absPath),
-        sha256: sha256.convert(bytes).toString(),
+        sha256: digest,
         revision: row.revision,
         parent: row.item.fields['parent'] as String?,
       );
@@ -1899,26 +1969,25 @@ class _MarkdownSnapshot
     return false;
   }
 
-  bool _destinationOccupied(String toAbsPath) {
-    if (FileSystemEntity.typeSync(toAbsPath, followLinks: false) !=
-        FileSystemEntityType.notFound) {
-      return true;
-    }
-    final parentDir = File(toAbsPath).parent;
-    if (FileSystemEntity.typeSync(parentDir.path, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      return false;
-    }
-    final targetLower = _basename(toAbsPath).toLowerCase();
-    for (final entry in parentDir.listSync(
-      recursive: false,
-      followLinks: false,
-    )) {
-      if (_basename(entry.path).toLowerCase() == targetLower) {
-        return true;
+  Set<String> _parentEntriesLower(
+    String parentPath,
+    Map<String, Set<String>> cache,
+  ) {
+    final key = (Platform.isWindows || Platform.isMacOS)
+        ? parentPath.toLowerCase()
+        : parentPath;
+    return cache.putIfAbsent(key, () {
+      final entries = <String>{};
+      if (FileSystemEntity.typeSync(parentPath, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        for (final entry in Directory(
+          parentPath,
+        ).listSync(recursive: false, followLinks: false)) {
+          entries.add(_basename(entry.path).toLowerCase());
+        }
       }
-    }
-    return false;
+      return entries;
+    });
   }
 
   @override
@@ -1975,6 +2044,7 @@ class _MarkdownSnapshot
 
     String? lastConfirmed;
     int codeForState() => lastConfirmed == null ? 1 : 3;
+    final parentEntriesCache = <String, Set<String>>{};
     for (final op in plan.operations) {
       final opLabel = '${op.from} -> ${op.to}';
       final fromAbs = _resolveProjectRelative(op.from);
@@ -2044,7 +2114,18 @@ class _MarkdownSnapshot
           ),
         );
       }
-      if (_destinationOccupied(toAbs)) {
+      final toParentPath = File(toAbs).parent.path;
+      final parentEntries = _parentEntriesLower(
+        toParentPath,
+        parentEntriesCache,
+      );
+      final toBaseLower = _basename(toAbs).toLowerCase();
+      final fromBaseLower = _basename(fromAbs).toLowerCase();
+      final occupied =
+          FileSystemEntity.typeSync(toAbs, followLinks: false) !=
+              FileSystemEntityType.notFound ||
+          (toBaseLower != fromBaseLower && parentEntries.contains(toBaseLower));
+      if (occupied) {
         return (
           ok: false,
           failedOp: opLabel,
@@ -2067,6 +2148,8 @@ class _MarkdownSnapshot
         } else {
           File(fromAbs).renameSync(toAbs);
         }
+        parentEntries.remove(fromBaseLower);
+        parentEntries.add(toBaseLower);
         faultHook?.call('migrate.ack', opLabel);
         lastConfirmed = opLabel;
       } on Object catch (error) {
@@ -2109,7 +2192,7 @@ class _MarkdownSnapshot
       dandoriDir: dandoriDir,
       codec: codec,
       faultHook: faultHook,
-      sweepStaleTemps: false,
+      tempFiles: TempFilePolicy.refuse,
     );
     if (fresh.storeDiagnostics.isNotEmpty) {
       return (errors: fresh.storeDiagnostics, errorCode: 3, indexAction: null);
@@ -2168,7 +2251,7 @@ class _MarkdownSnapshot
     try {
       final refresh = fresh.refreshIndex(freshGraph);
       if (refresh.errors.isNotEmpty) {
-        return (errors: refresh.errors, errorCode: 1, indexAction: null);
+        return (errors: refresh.errors, errorCode: 3, indexAction: null);
       }
       return (
         errors: const <Diagnostic>[],

@@ -3,6 +3,7 @@ library;
 
 import 'package:crypto/crypto.dart';
 import 'package:dandori/src/store.dart' show MarkdownStore, StorageException;
+import 'package:dandori/src/store_index.dart' show escapeIndexCell;
 
 import 'support/planning.dart' as planning;
 import 'support/readable_store.dart';
@@ -141,9 +142,33 @@ void main() {
     final report = Map<String, Object?>.from(
       submitEvent['report'] as Map<String, Object?>,
     );
+    // Compute the real pre-upgrade candidateTreeDigest from the candidate tree
+    // when only .dandori/plans/ and .dandori/.lock were excluded (so the user's
+    // .dandori/INDEX.md WAS included in the pinned digest).
+    final rawTree = await g.tree(planning.candidate);
+    final preUpgradePaths =
+        rawTree.keys
+            .where(
+              (p) => !p.startsWith('.dandori/plans/') && p != '.dandori/.lock',
+            )
+            .toList()
+          ..sort();
+    expect(preUpgradePaths, contains(indexPath));
     final oldDigestWithUserIndex = sha256
-        .convert(utf8.encode('legacy-tree-including-$indexPath'))
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              for (final p in preUpgradePaths)
+                {
+                  'path': p,
+                  'mode': rawTree[p]!.mode,
+                  'object': rawTree[p]!.object,
+                },
+            ]),
+          ),
+        )
         .toString();
+    expect(oldDigestWithUserIndex, isNot(report['candidateTreeDigest']));
     report['candidateTreeDigest'] = oldDigestWithUserIndex;
     submitEvent['report'] = report;
     final pinned = (
@@ -315,4 +340,21 @@ void main() {
       );
     }),
   );
+
+  test('escapeIndexCell neutralizes C1 controls, bidi overrides, U+2028/2029 and Markdown emphasis', () {
+    const input =
+        'A\u0085B\u009bC\u2028D\u2029E \u202eRTL\u2066 *bold* _em_ ~strike~';
+    final escaped = escapeIndexCell(input);
+    expect(escaped, isNot(contains('\u0085')));
+    expect(escaped, isNot(contains('\u009b')));
+    expect(escaped, isNot(contains('\u2028')));
+    expect(escaped, isNot(contains('\u2029')));
+    expect(escaped, isNot(contains('\u202e')));
+    expect(escaped, isNot(contains('\u2066')));
+    expect(escaped, contains(r'\u202e'));
+    expect(escaped, contains(r'\u2066'));
+    expect(escaped, contains(r'\*bold\*'));
+    expect(escaped, contains(r'\_em\_'));
+    expect(escaped, contains(r'\~strike\~'));
+  });
 }
