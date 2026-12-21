@@ -172,4 +172,93 @@ void main() {
     );
     planning.refused(refused, 'code_review.invalid_report');
   });
+
+  test(
+    'partial release repair refreshes index for committed child before returning write_uncertain',
+    () => inStore((c) async {
+      final scene = await released(
+        input: brief(bullets: ['simple | First.', 'simple | Second.']),
+      );
+      final rootFile = c.put(
+        '$plans/${scene.id}/plan.md',
+        encodeMarkdown(scene.s.item(scene.id)),
+      );
+      var recordWrites = 0;
+      final faultyStore = MarkdownStore(
+        c.root.path,
+        codec: scene.s.runner.codec,
+        faultHook: (op, path) {
+          if (op == 'record.write') {
+            recordWrites++;
+            if (recordWrites == 2) {
+              throw const StorageException(
+                'Injected second repair child failure',
+                location: 'repair',
+              );
+            }
+          }
+        },
+      );
+      final result = await command(
+        scene.s.runner,
+        faultyStore,
+        c.session,
+        edit(decodeMarkdown(rootFile.readAsStringSync())),
+        text: 'Note',
+        json: true,
+      );
+      expect(result.code, 3, reason: result.out);
+      diagnostic(result, 'store.write_uncertain');
+      // Index was refreshed to reflect the first committed repair child.
+      expect(c.at(indexPath).existsSync(), isTrue);
+      expect(
+        c
+            .at(indexPath)
+            .readAsLinesSync()
+            .singleWhere((l) => l.contains(scene.id)),
+        matches(RegExp(r'\|\s*1\s*\|?\s*$')),
+      );
+      await c.run(['check'], runner: scene.s.runner);
+    }),
+  );
+
+  test(
+    'release repair refreshes index even when the subsequent command refuses',
+    () => inStore((c) async {
+      final scene = await released(input: brief(bullets: ['simple | Only.']));
+      c.put(
+        '$plans/${scene.id}/plan.md',
+        encodeMarkdown(scene.s.item(scene.id)),
+      );
+      // Pass a stale revision so repair commits the missing child, then the
+      // replace command refuses with store.stale_revision (GuardedDone).
+      final refused = await c.run(
+        [
+          'replace',
+          scene.id,
+          ...delegate,
+          '--section',
+          'Notes',
+          '--revision',
+          '0' * 64,
+          '--text-file',
+          '-',
+        ],
+        text: 'Stale note',
+        runner: scene.s.runner,
+        code: 1,
+      );
+      expect(refused.code, 1);
+      // Index was still refreshed with the repaired child so check passes.
+      expect(c.at(indexPath).existsSync(), isTrue);
+      expect(
+        c
+            .at(indexPath)
+            .readAsLinesSync()
+            .singleWhere((l) => l.contains(scene.id)),
+        matches(RegExp(r'\|\s*1\s*\|?\s*$')),
+      );
+      await c.run(['check'], runner: scene.s.runner);
+    }),
+  );
 }

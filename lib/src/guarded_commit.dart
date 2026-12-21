@@ -685,28 +685,27 @@ class GuardedCommit {
       ? snapshot.checkIndexOwnership()
       : const <Diagnostic>[];
 
-  Diagnostic? _refreshIndexAfterCommit({
+  List<Diagnostic> _refreshIndexAfterCommit({
     required Snapshot writeSnapshot,
     required GraphSnapshot graph,
     required List<String> committedIds,
   }) {
-    if (writeSnapshot is! IndexWriteSnapshot) return null;
+    if (writeSnapshot is! IndexWriteSnapshot) return const <Diagnostic>[];
     try {
       final refresh = writeSnapshot.refreshIndex(graph);
-      if (refresh.errors.isNotEmpty) {
-        return refresh.errors.first;
-      }
-      return null;
+      return refresh.errors;
     } on StorageException catch (error) {
       final ids = committedIds.join(', ');
-      return Diagnostic(
-        location: storeIndexRelPath,
-        rule: 'store.index_write_failed',
-        reason:
-            'Committed $ids, but refreshing "$storeIndexRelPath" failed: ${error.message}',
-        repair:
-            'Run "dandori reindex" to regenerate "$storeIndexRelPath"; do not repeat the transition.',
-      );
+      return [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.index_write_failed',
+          reason:
+              'Committed $ids, but refreshing "$storeIndexRelPath" failed: ${error.message}',
+          repair:
+              'Run "dandori reindex" to regenerate "$storeIndexRelPath"; do not repeat the transition.',
+        ),
+      ];
     }
   }
 
@@ -933,16 +932,16 @@ class GuardedCommit {
     if (validation.diagnostics.isNotEmpty) {
       if (priorRepairedIds.isNotEmpty) {
         final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
-        final indexErr = _refreshIndexAfterCommit(
+        final indexErrs = _refreshIndexAfterCommit(
           writeSnapshot: writeSnapshot,
           graph: repairGraph,
           committedIds: priorRepairedIds,
         );
-        if (indexErr != null) {
+        if (indexErrs.isNotEmpty) {
           return errorResult(
             code: 3,
             json: json,
-            diagnostics: [...validation.diagnostics, indexErr],
+            diagnostics: [...validation.diagnostics, ...indexErrs],
           );
         }
       }
@@ -992,16 +991,16 @@ class GuardedCommit {
       if (preflightErrors.isNotEmpty) {
         if (priorRepairedIds.isNotEmpty) {
           final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
-          final indexErr = _refreshIndexAfterCommit(
+          final indexErrs = _refreshIndexAfterCommit(
             writeSnapshot: writeSnapshot,
             graph: repairGraph,
             committedIds: priorRepairedIds,
           );
-          if (indexErr != null) {
+          if (indexErrs.isNotEmpty) {
             return errorResult(
               code: 3,
               json: json,
-              diagnostics: [...preflightErrors, indexErr],
+              diagnostics: [...preflightErrors, ...indexErrs],
             );
           }
         }
@@ -1060,13 +1059,13 @@ class GuardedCommit {
         ? _analyze(writeSnapshot, requireStoreExists: true)
         : null;
     if (needsIndex && afterGraph != null) {
-      final indexErr = _refreshIndexAfterCommit(
+      final indexErrs = _refreshIndexAfterCommit(
         writeSnapshot: writeSnapshot,
         graph: afterGraph,
         committedIds: committedIds,
       );
-      if (indexErr != null) {
-        return errorResult(code: 3, json: json, diagnostics: [indexErr]);
+      if (indexErrs.isNotEmpty) {
+        return errorResult(code: 3, json: json, diagnostics: indexErrs);
       }
     }
     return publish.onCommitted(
@@ -1294,13 +1293,23 @@ class GuardedCommit {
             );
           }
           if (recovered.writeError != null) {
+            final diags = <Diagnostic>[recovered.writeError!];
+            if (recovered.repairedIds.isNotEmpty) {
+              final partialGraph = _analyze(
+                snapshot,
+                requireStoreExists: requireStoreExists,
+              );
+              diags.addAll(
+                _refreshIndexAfterCommit(
+                  writeSnapshot: snapshot,
+                  graph: partialGraph,
+                  committedIds: recovered.repairedIds,
+                ),
+              );
+            }
             return (
               needsRepair: false,
-              result: errorResult(
-                code: 3,
-                json: json,
-                diagnostics: [recovered.writeError!],
-              ),
+              result: errorResult(code: 3, json: json, diagnostics: diags),
               stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
               initialView: null as GuardedView?,
@@ -1319,18 +1328,18 @@ class GuardedCommit {
           );
           if (postRepairErrors.isNotEmpty) {
             if (repairedIds.isNotEmpty) {
-              final indexErr = _refreshIndexAfterCommit(
+              final indexErrs = _refreshIndexAfterCommit(
                 writeSnapshot: snapshot,
                 graph: graph,
                 committedIds: repairedIds,
               );
-              if (indexErr != null) {
+              if (indexErrs.isNotEmpty) {
                 return (
                   needsRepair: false,
                   result: errorResult(
                     code: 3,
                     json: json,
-                    diagnostics: [...postRepairErrors, indexErr],
+                    diagnostics: [...postRepairErrors, ...indexErrs],
                   ),
                   stage: null as GuardedStage?,
                   publish: null as GuardedPublish?,
@@ -1365,24 +1374,21 @@ class GuardedCommit {
         switch (decision) {
           case GuardedDone(:final result):
             if (repairedIds.isNotEmpty) {
-              final indexErr = _refreshIndexAfterCommit(
+              final indexErrs = _refreshIndexAfterCommit(
                 writeSnapshot: snapshot,
                 graph: graph,
                 committedIds: repairedIds,
               );
-              if (indexErr != null) {
+              if (indexErrs.isNotEmpty) {
                 return (
                   needsRepair: false,
                   result: result.code == 0
-                      ? errorResult(
-                          code: 3,
-                          json: json,
-                          diagnostics: [indexErr],
-                        )
+                      ? errorResult(code: 3, json: json, diagnostics: indexErrs)
                       : (
                           code: 3,
                           out: result.out,
-                          err: '${result.err}${indexErr.reason}\n',
+                          err:
+                              '${result.err}${indexErrs.map((d) => d.reason).join('\n')}\n',
                         ),
                   stage: null as GuardedStage?,
                   publish: null as GuardedPublish?,
@@ -1401,18 +1407,18 @@ class GuardedCommit {
             );
           case GuardedStage():
             if (repairedIds.isNotEmpty) {
-              final indexErr = _refreshIndexAfterCommit(
+              final indexErrs = _refreshIndexAfterCommit(
                 writeSnapshot: snapshot,
                 graph: graph,
                 committedIds: repairedIds,
               );
-              if (indexErr != null) {
+              if (indexErrs.isNotEmpty) {
                 return (
                   needsRepair: false,
                   result: errorResult(
                     code: 3,
                     json: json,
-                    diagnostics: [indexErr],
+                    diagnostics: indexErrs,
                   ),
                   stage: null as GuardedStage?,
                   publish: null as GuardedPublish?,
@@ -1541,20 +1547,30 @@ class GuardedCommit {
             );
           }
           if (recovered.writeError != null) {
-            return errorResult(
-              code: 3,
-              json: json,
-              diagnostics: [recovered.writeError!],
-            );
+            final diags = <Diagnostic>[recovered.writeError!];
+            if (recovered.repairedIds.isNotEmpty) {
+              final partialGraph = _analyze(
+                writeSnapshot,
+                requireStoreExists: requireStoreExists,
+              );
+              diags.addAll(
+                _refreshIndexAfterCommit(
+                  writeSnapshot: writeSnapshot,
+                  graph: partialGraph,
+                  committedIds: recovered.repairedIds,
+                ),
+              );
+            }
+            return errorResult(code: 3, json: json, diagnostics: diags);
           }
           if (recovered.repairedIds.isNotEmpty) {
-            final indexErr = _refreshIndexAfterCommit(
+            final indexErrs = _refreshIndexAfterCommit(
               writeSnapshot: writeSnapshot,
               graph: recovered.graph,
               committedIds: recovered.repairedIds,
             );
-            if (indexErr != null) {
-              return errorResult(code: 3, json: json, diagnostics: [indexErr]);
+            if (indexErrs.isNotEmpty) {
+              return errorResult(code: 3, json: json, diagnostics: indexErrs);
             }
           }
           return null;

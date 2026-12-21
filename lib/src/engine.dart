@@ -176,10 +176,6 @@ String renderWorkflowHelp(
     ..writeln(
       '  reindex        Regenerate .dandori/INDEX.md [--person <PERSON>] '
       '[--agent <AGENT>] [--dry-run] [--json]',
-    )
-    ..writeln(
-      '  migrate-store  Migrate legacy store paths to readable stems '
-      '[--person <PERSON>] [--agent <AGENT>] [--dry-run] [--json]',
     );
 
   final importableKinds = [
