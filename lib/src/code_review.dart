@@ -1084,19 +1084,28 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
     }
   }
 
-  final pinnedLimit = st.hasSubmitted
-      ? (st.pinnedPolicy?['roundLimit'] as int?)
-      : (report['policy'] is Map<String, Object?>
-            ? (report['policy'] as Map<String, Object?>)['roundLimit'] as int?
-            : null);
-  if (pinnedLimit != null && batchRound > pinnedLimit) {
+  final effectiveLimit = st.hasSubmitted
+      ? _effectiveCodePolicy(
+          workflow: ctx.workflow,
+          kindSpec: ctx.kindSpec,
+          state: st,
+        ).roundLimit
+      : _effectiveCodePolicy(
+          workflow: ctx.workflow,
+          kindSpec: ctx.kindSpec,
+          state: CodeReviewReplayState()
+            ..pinnedPolicy = report['policy'] is Map<String, Object?>
+                ? report['policy'] as Fields
+                : null,
+        ).roundLimit;
+  if (effectiveLimit != null && batchRound > effectiveLimit) {
     return Diagnostic(
       location: ctx.id,
       field: '${ctx.fieldLabel}.report.batchRound',
       rule: 'code_review.round_limit',
       reason:
-          'submit-code batchRound $batchRound exceeds pinned roundLimit $pinnedLimit.',
-      repair: 'Restore history within the pinned code review batch limit.',
+          'submit-code batchRound $batchRound exceeds effective roundLimit $effectiveLimit.',
+      repair: 'Restore history within the effective code review batch limit.',
     );
   }
 

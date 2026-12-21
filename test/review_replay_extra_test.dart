@@ -381,4 +381,40 @@ void main() {
       expect(forged.store.writes, 0);
     },
   );
+
+  test('code replay rejects unpinned submit-code with batchRound above legacyRounds', () async {
+    final patches = [
+      layer(
+        '''
+  - {op: set, path: reviewCycles.code.rounds, value: 4}
+  - {op: set, path: reviewCycles.code.legacyRounds, value: 1}
+  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-handoff]"}
+  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-decision]"}''',
+      ),
+    ];
+    final c = await Scene.open(patches: patches);
+    await c.submit();
+    await c.verdict(request: true, findings: [issue()]);
+    await c.submit();
+
+    for (final removePolicy in [false, true]) {
+      final copy = (jsonDecode(jsonEncode(c.events)) as List).cast<Fields>();
+      final firstSubmit = copy.firstWhere((e) => e['action'] == 'submit-code');
+      final report = firstSubmit['report'] as Fields;
+      if (removePolicy) {
+        report.remove('policy');
+      } else {
+        (report['policy'] as Fields).remove('roundLimit');
+      }
+      final forged = Project(c.s.runner, [
+        for (final r in c.s.store.rows)
+          if (idOf(r.item) == c.id)
+            change(r.item, fields: {'history': copy})
+          else
+            r.item,
+      ]);
+      refused(await forged.run(['check'], code: 1), 'code_review.round_limit');
+      expect(forged.store.writes, 0);
+    }
+  });
 }
