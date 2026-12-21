@@ -261,4 +261,124 @@ void main() {
       );
     },
   );
+
+  test(
+    'code replay rejects request-code routed to fixing at the round limit',
+    () async {
+      final c = await Scene.open(
+        patches: [
+          layer('  - {op: set, path: reviewCycles.code.rounds, value: 1}'),
+        ],
+      );
+      await c.submit();
+      await c.verdict(request: true, findings: [issue()]);
+      expect(c.status, 'handoff');
+
+      final copy = (jsonDecode(jsonEncode(c.events)) as List).cast<Fields>();
+      copy.last['to'] = 'fixing';
+      final forged = Project(c.s.runner, [
+        for (final r in c.s.store.rows)
+          if (idOf(r.item) == c.id)
+            change(r.item, fields: {'status': 'fixing', 'history': copy})
+          else
+            r.item,
+      ]);
+      refused(
+        await forged.run(['check'], code: 1),
+        'code_review.release_route',
+      );
+      expect(forged.store.writes, 0);
+    },
+  );
+
+  test(
+    'code replay rejects request-code routed to handoff before the round limit',
+    () async {
+      final c = await Scene.open(
+        patches: [
+          layer('  - {op: set, path: reviewCycles.code.rounds, value: 2}'),
+        ],
+      );
+      await c.submit();
+      await c.verdict(request: true, findings: [issue()]);
+      expect(c.status, 'fixing');
+
+      final copy = (jsonDecode(jsonEncode(c.events)) as List).cast<Fields>();
+      copy.last['to'] = 'handoff';
+      final forged = Project(c.s.runner, [
+        for (final r in c.s.store.rows)
+          if (idOf(r.item) == c.id)
+            change(r.item, fields: {'status': 'handoff', 'history': copy})
+          else
+            r.item,
+      ]);
+      refused(
+        await forged.run(['check'], code: 1),
+        'code_review.release_route',
+      );
+      expect(forged.store.writes, 0);
+    },
+  );
+
+  test(
+    'code replay rejects revise-code routed to fixing after the final pass',
+    () async {
+      final c = await Scene.open(
+        patches: [
+          layer('  - {op: set, path: reviewCycles.code.rounds, value: 1}'),
+        ],
+      );
+      await c.submit();
+      await c.verdict();
+      await c.withdraw(passed: true);
+      expect(c.status, 'handoff');
+
+      final copy = (jsonDecode(jsonEncode(c.events)) as List).cast<Fields>();
+      copy.last['to'] = 'fixing';
+      final forged = Project(c.s.runner, [
+        for (final r in c.s.store.rows)
+          if (idOf(r.item) == c.id)
+            change(r.item, fields: {'status': 'fixing', 'history': copy})
+          else
+            r.item,
+      ]);
+      refused(
+        await forged.run(['check'], code: 1),
+        'code_review.release_route',
+      );
+      expect(forged.store.writes, 0);
+    },
+  );
+
+  test(
+    'code replay rejects submit-code with batchRound above pinned roundLimit',
+    () async {
+      final c = await Scene.open(
+        patches: [
+          layer(
+            '''
+  - {op: set, path: reviewCycles.code.rounds, value: 2}
+  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-handoff]"}
+  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-decision]"}''',
+          ),
+        ],
+      );
+      await c.submit();
+      await c.verdict(request: true, findings: [issue()]);
+      await c.submit();
+
+      final copy = (jsonDecode(jsonEncode(c.events)) as List).cast<Fields>();
+      final firstSubmit = copy.firstWhere((e) => e['action'] == 'submit-code');
+      ((firstSubmit['report'] as Fields)['policy'] as Fields)['roundLimit'] = 1;
+      final forged = Project(c.s.runner, [
+        for (final r in c.s.store.rows)
+          if (idOf(r.item) == c.id)
+            change(r.item, fields: {'history': copy})
+          else
+            r.item,
+      ]);
+      refused(await forged.run(['check'], code: 1), 'code_review.round_limit');
+      expect(forged.store.writes, 0);
+    },
+  );
 }

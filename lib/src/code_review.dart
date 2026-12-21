@@ -266,6 +266,87 @@ bool _shouldEnterCodeRelease({
       eff.release == targetStepId;
 }
 
+bool _edgeHasCodeReviewReleaseGate(Workflow workflow, EdgeSpec edge) =>
+    edge.gates.any((gid) {
+      final gate = workflow.gates[gid];
+      return gate != null &&
+          gate.checks.any((c) => c.name == 'codeReviewRelease');
+    });
+
+Diagnostic? _validateCodeReleaseRoute({
+  required ReplayCheckContext ctx,
+  required CodeReviewReplayState state,
+  required String field,
+}) {
+  final eff = _effectiveCodePolicy(
+    workflow: ctx.workflow,
+    kindSpec: ctx.kindSpec,
+    state: state,
+  );
+  final toStatus = ctx.event['to'];
+  final releaseStepId = eff.release;
+  final releaseStatus = releaseStepId != null
+      ? ctx.workflow.steps[releaseStepId]?.status
+      : null;
+
+  if (releaseStepId != null && releaseStatus != null) {
+    final hasReleaseEdge = ctx.transition.edges.any(
+      (edge) =>
+          edge.toStep == releaseStepId &&
+          _edgeHasCodeReviewReleaseGate(ctx.workflow, edge),
+    );
+    if (hasReleaseEdge) {
+      final shouldEnter = _shouldEnterCodeRelease(
+        workflow: ctx.workflow,
+        kindSpec: ctx.kindSpec,
+        state: state,
+        targetStepId: releaseStepId,
+      );
+      if (shouldEnter && toStatus != releaseStatus) {
+        return Diagnostic(
+          location: ctx.id,
+          field: field,
+          rule: 'code_review.release_route',
+          reason:
+              'Action "${ctx.action}" at event ${ctx.position} reached round limit ${eff.roundLimit} and must route to "$releaseStatus", found "$toStatus".',
+          repair: 'Restore release routing to "$releaseStatus".',
+        );
+      }
+    }
+  }
+
+  final edgesToTarget = [
+    for (final edge in ctx.transition.edges)
+      if (edge.toStatus == toStatus) edge,
+  ];
+  if (edgesToTarget.isNotEmpty &&
+      edgesToTarget.every(
+        (e) => _edgeHasCodeReviewReleaseGate(ctx.workflow, e),
+      )) {
+    final allowed = edgesToTarget.any(
+      (edge) => _shouldEnterCodeRelease(
+        workflow: ctx.workflow,
+        kindSpec: ctx.kindSpec,
+        state: state,
+        targetStepId: edge.toStep,
+      ),
+    );
+    if (!allowed) {
+      return Diagnostic(
+        location: ctx.id,
+        field: field,
+        rule: 'code_review.release_route',
+        reason:
+            'Action "${ctx.action}" at event ${ctx.position} routed to release status "$toStatus" before reaching effective round limit ${eff.roundLimit}.',
+        repair:
+            'Restore non-release routing before the round limit is reached.',
+      );
+    }
+  }
+
+  return null;
+}
+
 StepSpec? _reviewStepForTransition(
   KindSpec kindSpec,
   TransitionSpec transition,
@@ -1001,6 +1082,22 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
         );
       }
     }
+  }
+
+  final pinnedLimit = st.hasSubmitted
+      ? (st.pinnedPolicy?['roundLimit'] as int?)
+      : (report['policy'] is Map<String, Object?>
+            ? (report['policy'] as Map<String, Object?>)['roundLimit'] as int?
+            : null);
+  if (pinnedLimit != null && batchRound > pinnedLimit) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report.batchRound',
+      rule: 'code_review.round_limit',
+      reason:
+          'submit-code batchRound $batchRound exceeds pinned roundLimit $pinnedLimit.',
+      repair: 'Restore history within the pinned code review batch limit.',
+    );
   }
 
   final reviewerIds = <String>{
@@ -2533,6 +2630,14 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
   }
 
   final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  if (verdictRole == VerdictRole.request) {
+    final routeErr = _validateCodeReleaseRoute(
+      ctx: ctx,
+      state: st,
+      field: '${ctx.fieldLabel}.to',
+    );
+    if (routeErr != null) return routeErr;
+  }
   final eff = _effectiveCodePolicy(
     workflow: ctx.workflow,
     kindSpec: ctx.kindSpec,
@@ -2799,6 +2904,12 @@ Diagnostic? replayCodeReviewAuthorize(ReplayCheckContext ctx) {
 /// the non-release step so subsequent rounds count against the batch limit.
 Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   final st = _stateFor(ctx.state);
+  final routeErr = _validateCodeReleaseRoute(
+    ctx: ctx,
+    state: st,
+    field: '${ctx.fieldLabel}.to',
+  );
+  if (routeErr != null) return routeErr;
   st.latestPassPosition = null;
   st.latestPassCandidate = null;
   st.latestPassTreeDigest = null;
