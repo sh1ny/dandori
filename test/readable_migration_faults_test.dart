@@ -118,6 +118,82 @@ void main() {
     skip: Platform.isWindows,
   );
 
+  test('Windows junction inside a folder migration renames is rejected with store.symlink', () async {
+    final root = await sandbox();
+    final c = Checkout(root);
+    c.put(oldRoot, document(plan()));
+    final outside = Directory.fromUri(root.uri.resolve('outside'))
+      ..createSync(recursive: true);
+    File.fromUri(outside.uri.resolve('$first.md'))
+        .writeAsStringSync(document(work(first)));
+    final junctionPath =
+        '${Directory.fromUri(root.uri.resolve('$plans/$planId')).path}\\tasks';
+    final mklink = Process.runSync('cmd', [
+      '/c',
+      'mklink',
+      '/J',
+      junctionPath,
+      outside.path,
+    ]);
+    expect(mklink.exitCode, 0, reason: '${mklink.stdout} ${mklink.stderr}');
+
+    diagnostic(await c.migrate(code: 1), 'store.symlink');
+    expect(c.at(oldRoot).existsSync(), isTrue);
+  }, skip: !Platform.isWindows);
+
+  test('refusal after a confirmed rename returns exit 3 and leaves resumable staging', () async {
+    final c = Checkout(await sandbox());
+    final origRoot = c.put(oldRoot, document(plan())).readAsBytesSync();
+    final origTask = c.put(oldTask, document(work(first))).readAsBytesSync();
+    final config = await loadWorkflow();
+
+    var ackCalls = 0;
+    final racing = MarkdownStore(
+      c.root.path,
+      codec: config.codec,
+      faultHook: (op, path) {
+        if (op == 'migrate.ack') {
+          ackCalls++;
+          // After step 1 (dir moved to .moving-<parcel>) is confirmed,
+          // occupy step 2's target so step 2 refuses with store.target_occupied
+          // and exit 3.
+          if (ackCalls == 1) {
+            c.put('$plans/.moving-$parcel/$parcel.md', 'occupied');
+          }
+        }
+      },
+    );
+
+    final result = await command(config, racing, c.session, [
+      'migrate-store',
+      ...delegate,
+    ], json: true);
+    expect(result.code, 3, reason: result.out);
+    diagnostic(result, 'store.target_occupied');
+    // Remove the intruder and resume cleanly.
+    c.at('$plans/.moving-$parcel/$parcel.md').deleteSync();
+    await c.migrate();
+    await c.run(['check']);
+    expect(c.at(newRoot).readAsBytesSync(), origRoot);
+    expect(c.at(newTask).readAsBytesSync(), origTask);
+  });
+
+  test(
+    'live reindex sweeps leftover temp files while preview refuses them',
+    () => inStore((c) async {
+      c.put(newRoot, document(plan()));
+      final leftover = c.put(
+        '$plans/$parcel/.dandori-tmp-0123456789abcdef.tmp',
+        'stale',
+      );
+      diagnostic(await c.index(preview: true, code: 1), 'store.layout');
+      expect(leftover.existsSync(), isTrue);
+      await c.index();
+      expect(leftover.existsSync(), isFalse);
+      await c.run(['check']);
+    }),
+  );
+
   test(
     'exact rule IDs for occupied target, invalid staging, edit during staging, pending release, orphan legacy folder and leftover temp',
     () => inStore((c) async {

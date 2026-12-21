@@ -1974,6 +1974,7 @@ class _MarkdownSnapshot
     }
 
     String? lastConfirmed;
+    int codeForState() => lastConfirmed == null ? 1 : 3;
     for (final op in plan.operations) {
       final opLabel = '${op.from} -> ${op.to}';
       final fromAbs = _resolveProjectRelative(op.from);
@@ -1987,7 +1988,7 @@ class _MarkdownSnapshot
           ok: false,
           failedOp: opLabel,
           lastConfirmed: lastConfirmed,
-          errorCode: 1,
+          errorCode: codeForState(),
           error: Diagnostic(
             location: op.from,
             rule: 'store.symlink',
@@ -2001,7 +2002,7 @@ class _MarkdownSnapshot
           ok: false,
           failedOp: opLabel,
           lastConfirmed: lastConfirmed,
-          errorCode: 1,
+          errorCode: codeForState(),
           error: Diagnostic(
             location: op.from,
             rule: 'store.migration_changed',
@@ -2019,7 +2020,7 @@ class _MarkdownSnapshot
           ok: false,
           failedOp: opLabel,
           lastConfirmed: lastConfirmed,
-          errorCode: 1,
+          errorCode: codeForState(),
           error: Diagnostic(
             location: op.from,
             rule: 'store.symlink',
@@ -2033,7 +2034,7 @@ class _MarkdownSnapshot
           ok: false,
           failedOp: opLabel,
           lastConfirmed: lastConfirmed,
-          errorCode: 1,
+          errorCode: codeForState(),
           error: Diagnostic(
             location: op.from,
             rule: 'store.symlink',
@@ -2048,7 +2049,7 @@ class _MarkdownSnapshot
           ok: false,
           failedOp: opLabel,
           lastConfirmed: lastConfirmed,
-          errorCode: 1,
+          errorCode: codeForState(),
           error: Diagnostic(
             location: op.to,
             rule: 'store.target_occupied',
@@ -2111,11 +2112,11 @@ class _MarkdownSnapshot
       sweepStaleTemps: false,
     );
     if (fresh.storeDiagnostics.isNotEmpty) {
-      return (errors: fresh.storeDiagnostics, errorCode: 1, indexAction: null);
+      return (errors: fresh.storeDiagnostics, errorCode: 3, indexAction: null);
     }
     final freshGraph = analyzeGraph(fresh.rows, codec, registry: registry);
     if (!freshGraph.isValid) {
-      return (errors: freshGraph.diagnostics, errorCode: 1, indexAction: null);
+      return (errors: freshGraph.diagnostics, errorCode: 3, indexAction: null);
     }
 
     final expectedFinalPaths = <String, String>{

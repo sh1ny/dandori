@@ -733,7 +733,31 @@ class GuardedCommit {
     required bool dryRun,
     required bool json,
     required Result Function(Map<String, Object?> data, String plain) onSuccess,
-  }) => _lockMaintenance(publicationStore, (writeSnapshot) async {
+  }) => (dryRun
+      ? _lockMaintenance(
+          publicationStore,
+          (writeSnapshot) async => _executeReindexInLock(
+            writeSnapshot: writeSnapshot,
+            dryRun: true,
+            json: json,
+            onSuccess: onSuccess,
+          ),
+        )
+      : publicationStore.locked(
+          (writeSnapshot) async => _executeReindexInLock(
+            writeSnapshot: writeSnapshot,
+            dryRun: false,
+            json: json,
+            onSuccess: onSuccess,
+          ),
+        ));
+
+  Future<Result> _executeReindexInLock({
+    required Snapshot writeSnapshot,
+    required bool dryRun,
+    required bool json,
+    required Result Function(Map<String, Object?> data, String plain) onSuccess,
+  }) async {
     if (writeSnapshot is! IndexWriteSnapshot) {
       return errorResult(
         code: 1,
@@ -819,7 +843,7 @@ class GuardedCommit {
         ? 'Preview: $storeIndexRelPath (${refresh.action})\n'
         : 'Index $storeIndexRelPath: ${refresh.action}\n';
     return onSuccess(payload, plain);
-  });
+  }
 
   Future<Result> executeMigrateStore({
     required Store publicationStore,
