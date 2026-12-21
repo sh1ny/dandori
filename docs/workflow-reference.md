@@ -71,6 +71,15 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 
 ## Review policy
 
+**Migrating a custom workflow to named cycles.** If your workflow defines review steps, add a top-level `reviewCycles` map when you upgrade to the named-cycle release. For example:
+
+```yaml
+reviewCycles:
+  editorial: {rounds: 5, legacyRounds: 3}
+```
+
+Add `cycle: editorial` to each review step that shares this budget, including steps in older formats. Choose your own cycle names. Each step needs a binding even if it has a `roundLimit` override. The override takes precedence over `rounds` for new submissions. Set `legacyRounds` to the budget for old records without a pin. Existing pins stay in effect. Use positive integers. Workflows without review steps need no change.
+
 | Setting | Meaning |
 | --- | --- |
 | `levels[]` | IDs with strictly increasing positive integer `rank`. |

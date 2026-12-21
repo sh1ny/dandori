@@ -156,8 +156,8 @@ String renderWorkflowHelp(
   buffer
     ..writeln('  check          Validate all records in the store [--json]')
     ..writeln(
-      '  list           List records [--kind <KIND>] [--status <STATUS>] '
-      '[--plan <ID>] [--match <QUERY>] [--json]',
+      '  list           List records as an aligned table (ID, KIND, STATUS, TITLE) or JSON '
+      '[--kind <KIND>] [--status <STATUS>] [--plan <ID>] [--match <QUERY>] [--json]',
     )
     ..writeln('  show <ID>      Show a record or design block [--json]')
     ..writeln(
@@ -172,6 +172,14 @@ String renderWorkflowHelp(
     ..writeln(
       '  replace <ID>   Replace a section --section <SECTION> '
       '--text-file <FILE> --person <PERSON>$replaceAgentFlag --revision <REV>',
+    )
+    ..writeln(
+      '  reindex        Regenerate .dandori/INDEX.md [--person <PERSON>] '
+      '[--agent <AGENT>] [--dry-run] [--json]',
+    )
+    ..writeln(
+      '  migrate-store  Migrate legacy store paths to readable stems '
+      '[--person <PERSON>] [--agent <AGENT>] [--dry-run] [--json]',
     );
 
   final importableKinds = [
@@ -424,6 +432,12 @@ class DandoriEngine {
       if (cmd == 'approval-request') {
         return await _runApprovalRequest(parsed, dispatchStore);
       }
+      if (cmd == 'reindex') {
+        return await _runReindex(parsed, writeSession);
+      }
+      if (cmd == 'migrate-store') {
+        return await _runMigrateStore(parsed, writeSession);
+      }
       final readStepName = workflow.readCommands[cmd];
       if (readStepName != null) {
         return await _runReadStep(cmd, readStepName, parsed, dispatchStore);
@@ -498,18 +512,25 @@ class DandoriEngine {
       );
     }
 
-    final graph = await store.locked((snapshot) async {
-      return _analyzeSnapshot(snapshot);
+    final checked = await store.locked((snapshot) async {
+      final graph = _analyzeSnapshot(snapshot);
+      final indexStatus = snapshot is IndexReadSnapshot
+          ? snapshot.inspectIndexFreshness(graph)
+          : (errors: const <Diagnostic>[], warnings: const <Diagnostic>[]);
+      return (graph: graph, index: indexStatus);
     });
+    final graph = checked.graph;
+    final allErrors = <Diagnostic>[
+      ...graph.diagnostics,
+      ...checked.index.errors,
+    ];
 
-    if (!graph.isValid) {
-      return _errorResult(
-        code: 1,
-        json: args.json,
-        diagnostics: graph.diagnostics,
-      );
+    if (allErrors.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: allErrors);
     }
 
+    final indexWarnings = checked.index.warnings;
+    final extraWarnings = [for (final w in indexWarnings) w.toJson()];
     final pending = inspectPendingReleases(graph);
     if (args.json) {
       return _okJson({
@@ -522,7 +543,7 @@ class DandoriEngine {
                 'missing': [for (final m in p.missing) m.id],
               },
           ],
-      });
+      }, extraWarnings: extraWarnings);
     }
     final summary = [
       for (final entry in graph.kindCounts.entries)
@@ -531,10 +552,122 @@ class DandoriEngine {
     final pendingSuffix = pending.isEmpty
         ? ''
         : ' (release pending: ${pending.map((p) => '${p.rootId} missing ${p.missing.map((m) => m.id).join(', ')}').join('; ')})';
+    final errBuf = StringBuffer(_plainWarnings());
+    for (final warning in indexWarnings) {
+      errBuf.writeln(
+        'Warning: ${warning.location} [${warning.rule}]: ${warning.reason} ${warning.repair}',
+      );
+    }
     return (
       code: 0,
       out: 'OK ($summary)$pendingSuffix\n',
-      err: _plainWarnings(),
+      err: errBuf.toString(),
+    );
+  }
+
+  Future<Result> _runReindex(
+    _ParsedArgs args,
+    GuardedCommitSession writeSession,
+  ) async {
+    const allowedOptions = {'person', 'agent'};
+    if (args.positionals.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json' && f != 'dry-run') ||
+        args.options.keys.any((k) => !allowedOptions.contains(k))) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'reindex',
+            rule: 'cli.usage',
+            reason: 'reindex accepts only [--person <PERSON>] [--agent <AGENT>] [--dry-run] [--json].',
+            repair: 'Remove unsupported arguments from reindex.',
+          ),
+        ],
+      );
+    }
+    final person = args.options['person']?.trim();
+    final agent = args.options['agent']?.trim();
+    if (agent != null &&
+        agent.isNotEmpty &&
+        (person == null || person.isEmpty)) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'reindex',
+            field: 'person',
+            rule: 'cli.usage',
+            reason: '--agent requires --person.',
+            repair: 'Pass --person <PERSON> alongside --agent.',
+          ),
+        ],
+      );
+    }
+    return writeSession.reindex(
+      dryRun: args.dryRun,
+      json: args.json,
+      onSuccess: (payload, plain) {
+        if (args.json) {
+          return _okJson(payload);
+        }
+        return (code: 0, out: plain, err: _plainWarnings());
+      },
+    );
+  }
+
+  Future<Result> _runMigrateStore(
+    _ParsedArgs args,
+    GuardedCommitSession writeSession,
+  ) async {
+    const allowedOptions = {'person', 'agent'};
+    if (args.positionals.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json' && f != 'dry-run') ||
+        args.options.keys.any((k) => !allowedOptions.contains(k))) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'migrate-store',
+            rule: 'cli.usage',
+            reason: 'migrate-store accepts only [--person <PERSON>] [--agent <AGENT>] [--dry-run] [--json].',
+            repair: 'Remove unsupported arguments from migrate-store.',
+          ),
+        ],
+      );
+    }
+    final person = args.options['person']?.trim();
+    final agent = args.options['agent']?.trim();
+    if (agent != null &&
+        agent.isNotEmpty &&
+        (person == null || person.isEmpty)) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'migrate-store',
+            field: 'person',
+            rule: 'cli.usage',
+            reason: '--agent requires --person.',
+            repair: 'Pass --person <PERSON> alongside --agent.',
+          ),
+        ],
+      );
+    }
+    return writeSession.migrateStore(
+      dryRun: args.dryRun,
+      json: args.json,
+      onSuccess: (payload, plain) {
+        if (args.json) {
+          return _okJson(payload);
+        }
+        return (code: 0, out: plain, err: _plainWarnings());
+      },
     );
   }
 
@@ -3037,7 +3170,10 @@ class DandoriEngine {
 
         if (hasAsyncPrepare) {
           final allowedStructuredFields = <String>{
-            for (final fieldName in transition.requiredFields)
+            for (final fieldName in [
+              ...transition.requiredFields,
+              ...transition.optionalFields,
+            ])
               if (workflow.evidenceFields[fieldName]?.kind ==
                   EvidenceKind.structuredJson)
                 fieldName,
@@ -3939,7 +4075,10 @@ class DandoriEngine {
     }
 
     final allowedStructuredFields = <String>{
-      for (final fieldName in transition.requiredFields)
+      for (final fieldName in [
+        ...transition.requiredFields,
+        ...transition.optionalFields,
+      ])
         if (workflow.evidenceFields[fieldName]?.kind ==
             EvidenceKind.structuredJson)
           fieldName,
@@ -4098,6 +4237,11 @@ class DandoriEngine {
           if (extraEventFields.containsKey(fieldName)) {
             event[fieldName] = extraEventFields[fieldName];
           }
+      }
+    }
+    for (final fieldName in transition.optionalFields) {
+      if (extraEventFields.containsKey(fieldName)) {
+        event[fieldName] = extraEventFields[fieldName];
       }
     }
     if (extraEventFields.containsKey(releaseReceiptKey)) {
@@ -4573,6 +4717,7 @@ class DandoriEngine {
     required int code,
     required bool json,
     required List<Diagnostic> diagnostics,
+    Object? data,
   }) {
     if (json) {
       return (
@@ -4580,7 +4725,7 @@ class DandoriEngine {
         out:
             '${jsonEncode({
               'ok': false,
-              'data': null,
+              'data': data,
               'errors': [for (final d in diagnostics) d.toJson()],
               if (warnings.isNotEmpty) 'warnings': warnings,
             })}\n',

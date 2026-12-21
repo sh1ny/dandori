@@ -1,5 +1,5 @@
 import 'support/legacy_formats.dart';
-import 'support/review_round.dart';
+import 'support/triage.dart';
 
 void main() {
   test(
@@ -61,7 +61,13 @@ void main() {
   test(
     'twenty verdicts store one snapshot each without nesting history',
     () async {
-      final s = Session([reviewPlan()]);
+      final workflow = await loadWorkflow(
+        patches: [
+          layer('  - {op: set, path: reviewCycles.plan.rounds, value: 21}'),
+        ],
+      );
+      final s = Project(workflow, [reviewPlan(status: 'draft')]);
+      await resubmit(s);
       for (var i = 1; i <= 20; i++) {
         await verdict(s);
         final stored = history(s.item(planId)).last['report'] as Fields;

@@ -47,6 +47,7 @@ evidenceFields:
   - {id: section, kind: editSectionTarget}
   - {id: sections, kind: orderedSectionList}
   - {id: policy, kind: structuredJson}
+  - {id: cyclePolicy, kind: structuredJson}
   - {id: acceptance, kind: structuredJson}
   - {id: report, kind: structuredJson, cliOption: text-file, placeholder: FILE}
 skills:
@@ -127,6 +128,9 @@ raiseRules:
   - {id: plugin-transport-path, kind: exactPath, paths: [lib/src/plugin_transport.dart], trigger: boundary, level: high}
   - {id: plugin-call-text, kind: addedText, literal: "callPlugin(", trigger: boundary, level: high}
   - {id: plugin-binding-text, kind: pluginBinding, trigger: boundary, level: high}
+reviewCycles:
+  plan: {rounds: 3, legacyRounds: 3}
+  code: {rounds: 3, legacyRounds: 3}
 kinds:
   - id: plan
     prefix: p
@@ -476,30 +480,30 @@ kinds:
           - {id: notes, name: Notes, shape: prose, defaultText: "None."}
 steps:
   - {id: plan-v1-draft, formatRef: plan-v1, status: draft, skill: dandori-plan}
-  - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review}
+  - {id: plan-v1-review, formatRef: plan-v1, status: review, skill: dandori-plan-review, cycle: plan}
   - {id: plan-v1-passed, formatRef: plan-v1, status: passed}
   - {id: plan-v1-accepted, formatRef: plan-v1, status: accepted, skill: dandori-breakdown}
   - {id: plan-v1-done, formatRef: plan-v1, status: done, terminal: true, role: done}
   - {id: plan-v1-dropped, formatRef: plan-v1, status: dropped, terminal: true, role: dropped}
   - {id: plan-draft, formatRef: plan-v2, status: draft, skill: dandori-plan}
-  - {id: plan-review, formatRef: plan-v2, status: review, skill: dandori-plan-review}
+  - {id: plan-review, formatRef: plan-v2, status: review, skill: dandori-plan-review, cycle: plan}
   - {id: plan-passed, formatRef: plan-v2, status: passed}
   - {id: plan-accepted, formatRef: plan-v2, status: accepted, skill: dandori-breakdown}
   - {id: plan-done, formatRef: plan-v2, status: done, terminal: true, role: done}
   - {id: plan-dropped, formatRef: plan-v2, status: dropped, terminal: true, role: dropped}
   - {id: plan-v3-draft, formatRef: plan-v3, status: draft, skill: dandori-plan}
-  - {id: plan-v3-review, formatRef: plan-v3, status: review, skill: dandori-plan-review}
+  - {id: plan-v3-review, formatRef: plan-v3, status: review, skill: dandori-plan-review, cycle: plan}
   - {id: plan-v3-passed, formatRef: plan-v3, status: passed}
   - {id: plan-v3-accepted, formatRef: plan-v3, status: accepted, skill: dandori-breakdown}
   - {id: plan-v3-done, formatRef: plan-v3, status: done, terminal: true, role: done}
   - {id: plan-v3-dropped, formatRef: plan-v3, status: dropped, terminal: true, role: dropped}
   - {id: change-v1-draft, formatRef: change-v1, status: draft, skill: dandori-plan}
-  - {id: change-v1-review, formatRef: change-v1, status: review, skill: dandori-plan-review}
+  - {id: change-v1-review, formatRef: change-v1, status: review, skill: dandori-plan-review, cycle: plan}
   - {id: change-v1-passed, formatRef: change-v1, status: passed}
   - {id: change-v1-open, formatRef: change-v1, status: open, skill: dandori-code-submit}
   - {id: change-v1-blocked, formatRef: change-v1, status: blocked, role: blocked}
   - {id: change-v1-awaiting-code-acceptance, formatRef: change-v1, status: awaiting-code-acceptance}
-  - {id: change-v1-code-review, formatRef: change-v1, status: code-review, skill: dandori-code-review, selection: default, roundLimit: 3, release: change-v1-handoff}
+  - {id: change-v1-code-review, formatRef: change-v1, status: code-review, skill: dandori-code-review, selection: default, cycle: code, release: change-v1-handoff}
   - {id: change-v1-fixing, formatRef: change-v1, status: fixing, skill: dandori-code-submit}
   - {id: change-v1-reviewed, formatRef: change-v1, status: reviewed, skill: dandori-closure}
   - {id: change-v1-handoff, formatRef: change-v1, status: handoff}
@@ -516,7 +520,7 @@ steps:
   - {id: story-dropped, formatRef: story-v1, status: dropped, terminal: true, role: dropped}
   - {id: story-v2-open, formatRef: story-v2, status: open, skill: dandori-code-submit}
   - {id: story-v2-blocked, formatRef: story-v2, status: blocked, role: blocked}
-  - {id: story-review, formatRef: story-v2, status: review, skill: dandori-code-review, selection: default, roundLimit: 3, release: story-v2-handoff}
+  - {id: story-review, formatRef: story-v2, status: review, skill: dandori-code-review, selection: default, cycle: code, release: story-v2-handoff}
   - {id: story-v2-fixing, formatRef: story-v2, status: fixing, skill: dandori-code-submit}
   - {id: story-v2-reviewed, formatRef: story-v2, status: reviewed, skill: dandori-closure}
   - {id: story-v2-handoff, formatRef: story-v2, status: handoff}
@@ -525,7 +529,7 @@ steps:
   - {id: story-v2-dropped, formatRef: story-v2, status: dropped, terminal: true, role: dropped}
   - {id: story-v3-open, formatRef: story-v3, status: open, skill: dandori-code-submit}
   - {id: story-v3-blocked, formatRef: story-v3, status: blocked, role: blocked}
-  - {id: story-v3-review, formatRef: story-v3, status: review, skill: dandori-code-review, selection: default, roundLimit: 3, release: story-v3-handoff}
+  - {id: story-v3-review, formatRef: story-v3, status: review, skill: dandori-code-review, selection: default, cycle: code, release: story-v3-handoff}
   - {id: story-v3-fixing, formatRef: story-v3, status: fixing, skill: dandori-code-submit}
   - {id: story-v3-reviewed, formatRef: story-v3, status: reviewed, skill: dandori-closure}
   - {id: story-v3-handoff, formatRef: story-v3, status: handoff}
@@ -562,8 +566,10 @@ transitions:
     command: submit
     actor: author
     recordsAuthorship: true
+    optionalFields: [cyclePolicy]
     guards:
       - {id: structural-valid, name: structuralValid}
+      - {id: review-cycle-submit, name: reviewCycleSubmit}
     edges:
       - {id: to-review, from: plan-v1-draft, to: plan-v1-review}
   - id: plan-v1-withdraw
@@ -579,6 +585,7 @@ transitions:
     requiredFields: [reason]
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
     edges:
       - {id: return-to-draft, from: plan-v1-review, to: plan-v1-draft, loop: plan-returns}
   - id: plan-v1-pass
@@ -589,6 +596,7 @@ transitions:
     guards:
       - {id: no-blocking-questions, name: noBlockingQuestions}
       - {id: distinct-reviewer, name: distinctReviewer}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
     edges:
       - {id: to-passed, from: plan-v1-review, to: plan-v1-passed}
   - id: plan-v1-revise
@@ -638,8 +646,10 @@ transitions:
     command: submit
     actor: author
     recordsAuthorship: true
+    optionalFields: [cyclePolicy]
     guards:
       - {id: structural-valid, name: structuralValid}
+      - {id: review-cycle-submit, name: reviewCycleSubmit}
     edges:
       - {id: to-review, from: plan-draft, to: plan-review}
   - id: plan-v2-withdraw
@@ -659,6 +669,7 @@ transitions:
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
       - {id: review-verdict, name: reviewVerdict}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
     edges:
       - {id: return-to-draft, from: plan-review, to: plan-draft, loop: plan-returns}
   - id: plan-v2-pass
@@ -672,6 +683,7 @@ transitions:
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
       - {id: review-verdict, name: reviewVerdict}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
       - {id: no-blocking-questions, name: noBlockingQuestions}
     edges:
       - {id: to-passed, from: plan-review, to: plan-passed}
@@ -723,8 +735,10 @@ transitions:
     command: submit
     actor: author
     recordsAuthorship: true
+    optionalFields: [cyclePolicy]
     guards:
       - {id: structural-valid, name: structuralValid}
+      - {id: review-cycle-submit, name: reviewCycleSubmit}
     edges:
       - {id: to-review, from: plan-v3-draft, to: plan-v3-review}
   - id: plan-v3-withdraw
@@ -744,6 +758,7 @@ transitions:
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
       - {id: review-verdict, name: reviewVerdict}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
     edges:
       - {id: return-to-draft, from: plan-v3-review, to: plan-v3-draft, loop: plan-returns}
   - id: plan-v3-pass
@@ -757,6 +772,7 @@ transitions:
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
       - {id: review-verdict, name: reviewVerdict}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
       - {id: no-blocking-questions, name: noBlockingQuestions}
     edges:
       - {id: to-passed, from: plan-v3-review, to: plan-v3-passed}
@@ -809,9 +825,11 @@ transitions:
     actor: author
     recordsAuthorship: true
     requiredFields: [policy]
+    optionalFields: [cyclePolicy]
     guards:
       - {id: structural-valid, name: structuralValid}
       - {id: proposal-policy, name: proposalPolicy}
+      - {id: review-cycle-submit, name: reviewCycleSubmit}
     edges:
       - {id: to-review, from: change-v1-draft, to: change-v1-review}
   - id: change-v1-withdraw
@@ -831,6 +849,7 @@ transitions:
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
       - {id: review-verdict, name: reviewVerdict}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
     edges:
       - {id: return-to-draft, from: change-v1-review, to: change-v1-draft, loop: plan-returns}
   - id: change-v1-pass
@@ -844,6 +863,7 @@ transitions:
     guards:
       - {id: distinct-reviewer, name: distinctReviewer}
       - {id: review-verdict, name: reviewVerdict}
+      - {id: review-cycle-verdict, name: reviewCycleVerdict}
       - {id: no-blocking-questions, name: noBlockingQuestions}
     edges:
       - {id: release-direct, from: change-v1-review, to: change-v1-open, gates: [below-acceptance-minimum]}

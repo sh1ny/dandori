@@ -14,7 +14,261 @@ import 'types.dart';
 import 'workflow.dart';
 
 const String reviewStateKey = 'review';
+const String reviewCycleStateKey = 'reviewCycle';
 const String proposalPolicyStateKey = 'proposalPolicy';
+
+/// Per-cycle replay state tracking pinned round limit and completed verdicts.
+class CycleReplayEntry {
+  int? pinnedRoundLimit;
+  int completedVerdicts = 0;
+  bool hasSubmitted = false;
+}
+
+class ReviewCycleReplayState {
+  final Map<String, CycleReplayEntry> byCycle = <String, CycleReplayEntry>{};
+
+  CycleReplayEntry entryFor(String cycleId) =>
+      byCycle.putIfAbsent(cycleId, CycleReplayEntry.new);
+}
+
+ReviewCycleReplayState _reviewCycleStateFor(Map<String, Object?> state) =>
+    state.putIfAbsent(reviewCycleStateKey, ReviewCycleReplayState.new)
+        as ReviewCycleReplayState;
+
+ReviewCycleReplayState? reviewCycleStateOf(GraphSnapshot graph, String id) {
+  final replay = graph.replays[id];
+  if (replay == null) return null;
+  final raw = replay.state[reviewCycleStateKey];
+  return raw is ReviewCycleReplayState ? raw : null;
+}
+
+StepSpec? _cycleTargetStep(KindSpec kindSpec, TransitionSpec transition) {
+  for (final e in transition.edges) {
+    if (e.toStatus == null) continue;
+    final step = kindSpec.stepsByStatus[e.toStatus!];
+    if (step != null && step.cycle != null) return step;
+  }
+  if (transition.to != null) {
+    final step = kindSpec.stepsByStatus[transition.to!];
+    if (step != null && step.cycle != null) return step;
+  }
+  return null;
+}
+
+StepSpec? _cycleSourceStep(KindSpec kindSpec, TransitionSpec transition) {
+  for (final e in transition.edges) {
+    final step = kindSpec.stepsByStatus[e.fromStatus];
+    if (step != null && step.cycle != null) return step;
+  }
+  for (final from in transition.from) {
+    final step = kindSpec.stepsByStatus[from];
+    if (step != null && step.cycle != null) return step;
+  }
+  return null;
+}
+
+String? _optionalStructuredJsonFieldName(
+  Workflow workflow,
+  TransitionSpec transition,
+) {
+  for (final fieldName in transition.optionalFields) {
+    if (workflow.evidenceFields[fieldName]?.kind ==
+        EvidenceKind.structuredJson) {
+      return fieldName;
+    }
+  }
+  return null;
+}
+
+bool _startedInReviewStatus(Item item, String reviewStatus) {
+  final history = item.fields['history'];
+  if (history is! List || history.isEmpty) return false;
+  final first = history.first;
+  return first is Map<String, Object?> && first['to'] == reviewStatus;
+}
+
+/// Live transition check `reviewCycleSubmit`: pins the effective cycle round
+/// limit on first submission and refuses submissions once completed verdicts
+/// reach the effective limit.
+TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
+  TransitionPrepareResult fail(String rule, String reason, String repair) => (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    diagnostics: [
+      Diagnostic(location: ctx.id, rule: rule, reason: reason, repair: repair),
+    ],
+  );
+
+  final workflow = ctx.graph.workflow;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  final stored = ctx.graph.byId[ctx.id]!;
+  final step = _cycleTargetStep(kindSpec, ctx.transition);
+  if (step == null || step.cycle == null || step.roundLimit == null) {
+    return fail(
+      'review.cycle_missing',
+      'Transition "${ctx.transition.action}" has no target review step with a cycle binding.',
+      'Bind the target review step to a declared review cycle.',
+    );
+  }
+  final cycleId = step.cycle!;
+  final cycleSpec = workflow.reviewCycles[cycleId];
+  if (cycleSpec == null || cycleSpec.legacyRounds == null) {
+    return fail(
+      'review.cycle_missing',
+      'Review cycle "$cycleId" is missing or has no legacyRounds.',
+      'Declare reviewCycles.$cycleId with positive integer legacyRounds.',
+    );
+  }
+
+  final prior = reviewCycleStateOf(ctx.graph, ctx.id)?.byCycle[cycleId];
+  final isBootstrapReview = _startedInReviewStatus(stored.item, step.status);
+  final hasPriorCycleActivity =
+      isBootstrapReview ||
+      (prior != null && (prior.hasSubmitted || prior.completedVerdicts > 0));
+  final completed = prior?.completedVerdicts ?? 0;
+  final effectiveLimit =
+      prior?.pinnedRoundLimit ??
+      (hasPriorCycleActivity ? cycleSpec.legacyRounds! : step.roundLimit!);
+
+  if (completed >= effectiveLimit) {
+    return fail(
+      'review.round_limit',
+      'Item "${ctx.id}" has already used $completed of $effectiveLimit verdict(s) for cycle "$cycleId".',
+      'No further submissions are permitted for this review cycle.',
+    );
+  }
+
+  if (!hasPriorCycleActivity) {
+    final policyField = _optionalStructuredJsonFieldName(
+      workflow,
+      ctx.transition,
+    );
+    if (policyField == null) {
+      return fail(
+        'review.cycle_policy_field_missing',
+        'Transition "${ctx.transition.action}" must declare an optional structuredJson field to pin cycle policy.',
+        'Declare one optional structuredJson field on "${ctx.transition.action}".',
+      );
+    }
+    return (
+      eventFields: <String, Object?>{
+        policyField: <String, Object?>{'roundLimit': step.roundLimit!},
+      },
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: const <Diagnostic>[],
+    );
+  }
+
+  return (
+    eventFields: const <String, Object?>{},
+    sectionEdits: const <String, String>{},
+    extraResultData: const <String, Object?>{},
+    diagnostics: const <Diagnostic>[],
+  );
+}
+
+/// Offline replay invariant for `reviewCycleSubmit`.
+Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
+  final step = _cycleTargetStep(ctx.kindSpec, ctx.transition);
+  if (step == null || step.cycle == null) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.cycle_missing',
+      reason:
+          'Transition "${ctx.transition.action}" at event ${ctx.position} has no target review step with a cycle binding.',
+      repair: 'Bind the target review step to a declared review cycle.',
+    );
+  }
+  final cycleId = step.cycle!;
+  final st = _reviewCycleStateFor(ctx.state).entryFor(cycleId);
+  final isBootstrapReview = _startedInReviewStatus(ctx.item, step.status);
+  final hasPriorActivity =
+      isBootstrapReview || st.hasSubmitted || st.completedVerdicts > 0;
+
+  final policyField = _optionalStructuredJsonFieldName(
+    ctx.workflow,
+    ctx.transition,
+  );
+  if (policyField != null && ctx.event.containsKey(policyField)) {
+    if (hasPriorActivity) {
+      return Diagnostic(
+        location: ctx.id,
+        field: ctx.fieldLabel,
+        rule: 'evidence.fields',
+        reason:
+            'Event ${ctx.position} ("${ctx.action}") cannot record "$policyField" after the first submission.',
+        repair:
+            'Only the first submission of a cycle may record "$policyField".',
+      );
+    }
+    final raw = ctx.event[policyField];
+    if (raw is! Map<String, Object?> ||
+        raw.length != 1 ||
+        !raw.containsKey('roundLimit') ||
+        raw['roundLimit'] is! int ||
+        (raw['roundLimit'] as int) <= 0) {
+      return Diagnostic(
+        location: ctx.id,
+        field: ctx.fieldLabel,
+        rule: 'review.cycle_policy',
+        reason:
+            'Event ${ctx.position} ("${ctx.action}") has invalid "$policyField"; expected {"roundLimit": <positive int>}.',
+        repair:
+            'Restore a valid "$policyField" pin with a positive integer roundLimit.',
+      );
+    }
+    st.pinnedRoundLimit = raw['roundLimit'] as int;
+  }
+
+  if (st.pinnedRoundLimit != null &&
+      st.completedVerdicts >= st.pinnedRoundLimit!) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.round_limit',
+      reason:
+          'Event ${ctx.position} ("${ctx.action}") exceeds pinned roundLimit ${st.pinnedRoundLimit} for cycle "$cycleId".',
+      repair: 'Restore history within the pinned review cycle budget.',
+    );
+  }
+
+  st.hasSubmitted = true;
+  return null;
+}
+
+/// Offline replay invariant for `reviewCycleVerdict`: counts completed verdicts
+/// and rejects pinned histories that exceed their recorded roundLimit.
+Diagnostic? replayReviewCycleVerdict(ReplayCheckContext ctx) {
+  final step = _cycleSourceStep(ctx.kindSpec, ctx.transition);
+  if (step == null || step.cycle == null) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.cycle_missing',
+      reason:
+          'Transition "${ctx.transition.action}" at event ${ctx.position} has no source review step with a cycle binding.',
+      repair: 'Bind the source review step to a declared review cycle.',
+    );
+  }
+  final cycleId = step.cycle!;
+  final st = _reviewCycleStateFor(ctx.state).entryFor(cycleId);
+  st.completedVerdicts++;
+  if (st.pinnedRoundLimit != null &&
+      st.completedVerdicts > st.pinnedRoundLimit!) {
+    return Diagnostic(
+      location: ctx.id,
+      field: ctx.fieldLabel,
+      rule: 'review.round_limit',
+      reason:
+          'Event ${ctx.position} ("${ctx.action}") exceeds pinned roundLimit ${st.pinnedRoundLimit} for cycle "$cycleId".',
+      repair: 'Restore history within the pinned review cycle budget.',
+    );
+  }
+  return null;
+}
 
 /// Replay state for pinned proposal acceptance policy and retained risk floor.
 class ProposalPolicyReplayState {

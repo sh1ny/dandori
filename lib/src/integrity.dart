@@ -546,7 +546,11 @@ ReplayResult replayRecordHistory(
       if (isApprovalChannelEvent) 'approval',
       if (isReleaseEvent) 'release',
     };
-    if (!_hasExactKeys(event, expectedKeys)) {
+    final hasAllExpected = expectedKeys.every(event.containsKey);
+    final hasOnlyAllowed = event.keys.every(
+      (k) => expectedKeys.contains(k) || transition.optionalFields.contains(k),
+    );
+    if (!hasAllExpected || !hasOnlyAllowed) {
       fail(
         'evidence.fields',
         'Event $pos ("$action") fields do not match required fields ${expectedKeys.toList()}.',
@@ -674,6 +678,25 @@ ReplayResult replayRecordHistory(
         } else if (spec.kind == EvidenceKind.nonblankText &&
             transition.lockEffect == LockEffect.computeAndSet) {
           eventReviewText ??= event[fieldName] as String;
+        }
+      }
+    }
+    if (!evidenceFailed) {
+      for (final fieldName in transition.optionalFields) {
+        if (!event.containsKey(fieldName)) continue;
+        final err = _validateEvidenceField(
+          fieldName: fieldName,
+          value: event[fieldName],
+          workflow: workflow,
+          kindSpec: kindSpec,
+          id: id,
+          fieldLabel: fieldLabel,
+          position: pos,
+        );
+        if (err != null) {
+          diagnostics.add(err);
+          evidenceFailed = true;
+          break;
         }
       }
     }

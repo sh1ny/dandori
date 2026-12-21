@@ -43,6 +43,17 @@ const Set<String> _knownIdListFields = {
   'values',
 };
 
+/// Optional scalar leaves that `set` may materialize on an existing selected
+/// object when the leaf is currently omitted, mapped by parent container key
+/// to each leaf's expected runtime scalar type.
+///
+/// Edge graph bindings (such as `edges[].loop`) are intentionally excluded:
+/// callers replace edges via `remove` + `append`.
+const Map<String, Map<String, Type>> _optionalScalarLeavesByContainer = {
+  'steps': {'cycle': String, 'roundLimit': int},
+  'reviewCycles': {'rounds': int, 'legacyRounds': int},
+};
+
 final RegExp _keySegmentPattern = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');
 final RegExp _selectorSegmentPattern = RegExp(
   r'^([A-Za-z][A-Za-z0-9]*)\[id=([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\]$',
@@ -229,25 +240,49 @@ void _applyOperation(
       }
       final existing = current.entries[leaf.key];
       if (existing == null) {
-        fail(
-          'Target scalar "$rawPath" does not exist; "set" only replaces existing scalars.',
-        );
+        String? containerKey;
+        if (segments.length >= 2 &&
+            segments[segments.length - 2].idSelector != null) {
+          containerKey = segments[segments.length - 2].key;
+        } else if (segments.length >= 3 &&
+            segments[segments.length - 2].idSelector == null) {
+          containerKey = segments[segments.length - 3].key;
+        }
+        final expectedType = containerKey == null
+            ? null
+            : _optionalScalarLeavesByContainer[containerKey]?[leaf.key];
+        if (expectedType == null) {
+          fail(
+            'Target scalar "$rawPath" does not exist; "set" only replaces existing scalars.',
+          );
+        }
+        if (valueNode is! YamlScalarNode) {
+          fail('Operation "set" on "$rawPath" requires a scalar value.');
+        }
+        if (valueNode.value.runtimeType != expectedType) {
+          fail(
+            'Type mismatch for "set" on "$rawPath": expected $expectedType, got ${valueNode.value.runtimeType}.',
+          );
+        }
+        current.entries[leaf.key] = cloneYamlNode(valueNode);
+        current.keyLines[leaf.key] = opMap.line;
+      } else {
+        if (existing is! YamlScalarNode) {
+          fail(
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+          );
+        }
+        if (valueNode is! YamlScalarNode) {
+          fail('Operation "set" on "$rawPath" requires a scalar value.');
+        }
+        if (existing.value.runtimeType != valueNode.value.runtimeType) {
+          fail(
+            'Type mismatch for "set" on "$rawPath": expected ${existing.value.runtimeType}, got ${valueNode.value.runtimeType}.',
+          );
+        }
+        current.entries[leaf.key] = cloneYamlNode(valueNode);
+        current.keyLines[leaf.key] = opMap.line;
       }
-      if (existing is! YamlScalarNode) {
-        fail(
-          'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
-        );
-      }
-      if (valueNode is! YamlScalarNode) {
-        fail('Operation "set" on "$rawPath" requires a scalar value.');
-      }
-      if (existing.value.runtimeType != valueNode.value.runtimeType) {
-        fail(
-          'Type mismatch for "set" on "$rawPath": expected ${existing.value.runtimeType}, got ${valueNode.value.runtimeType}.',
-        );
-      }
-      current.entries[leaf.key] = cloneYamlNode(valueNode);
-      current.keyLines[leaf.key] = opMap.line;
 
     case 'append':
       if (leaf.idSelector != null) {
