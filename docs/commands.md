@@ -140,7 +140,7 @@ Supply `--reason TEXT` with evidence. The owner closes a plan. The assignee clos
 | `checkout`, `tested` | `direct` and the tested commit, or `pr-merge` and the actual tested merge commit |
 | `pr`, `head` | Only for `pr-merge`: positive PR number and PR head SHA |
 
-The local HEAD and direct test commit must be the candidate or descendants with the same reviewed tree. The comparison excludes `.dandori/plans/` and `.dandori/.lock`. For a PR merge, the PR head must meet that condition, and the merge must have that head as its second parent and match the reviewed tree. Keep the Git objects available locally.
+The local HEAD and direct test commit must be the candidate or descendants with the same reviewed tree. The comparison excludes `.dandori/plans/`, `.dandori/.lock`, and `.dandori/INDEX.md`. For a PR merge, the PR head must meet that condition, and the merge must have that head as its second parent and match the reviewed tree. Keep the Git objects available locally. If a repository tracked a handwritten `.dandori/INDEX.md` before upgrading, finish outstanding reviews with the previous CLI or start a fresh review after moving that file, because pinned tree digests that included the old file will not match under the new exclusion.
 
 ### drop
 
@@ -189,3 +189,29 @@ For a workflow that routes exhausted rounds to `decision`, the owner supplies `-
 `setup --uninstall [--dry-run] [--json]` removes all receipt-owned skill files across both roots, the recognized `AGENTS.md` block, the owned local Claude hook, and `.dandori-setup.json` without loading the project workflow. It leaves unrelated files and your saved account person preference untouched.
 
 `setup --default-person NAME [--dry-run] [--json]` saves your account-wide default person name in `dandori/person.json` under your OS config directory (`APPDATA` on Windows, `XDG_CONFIG_HOME` or `HOME/.config` on macOS and Linux). `setup --clear-person [--dry-run] [--json]` removes it. Both are standalone and cannot be combined with `--agent`, `--uninstall`, `--root`, `--patch`, or `--plugin`. See [Install Dandori](install.md) and [setup recipes](recipes.md#install-configure-and-remove-project-setup).
+
+## Store maintenance
+
+### reindex
+
+`reindex [--person PERSON] [--agent AGENT] [--dry-run] [--json]` regenerates `.dandori/INDEX.md` from the validated store graph without modifying any record. Every guarded write refreshes `.dandori/INDEX.md` automatically.
+
+If a regular file already exists at `.dandori/INDEX.md` without the generated marker or a recognized generated merge conflict, Dandori refuses with `store.index_occupied` before changing any file. Rename or remove that file, commit the change if tracked, and retry.
+
+After a local Git merge, resolve record conflicts first, run `dandori reindex`, stage `.dandori/INDEX.md`, and run `dandori check`. Do not hand-merge generated index conflicts; `dandori reindex` replaces recognized generated conflicts from the resolved records. On a nonempty all-legacy store with no index, `dandori check` warns with `store.index_stale` and exits 0; on a readable or mixed store, or when an existing index is stale or conflicted, `dandori check` exits 1.
+
+### migrate-store
+
+`migrate-store [--person PERSON] [--agent AGENT] [--dry-run] [--json]` moves legacy `.dandori/plans/<full-id>/plan.md` roots and their children to readable `<slug>-<short-id>` stems without changing any record bytes, revisions, seals, or test locks.
+
+Before upgrading a checkout:
+
+1. Keep a clean Git checkout or backup, and stop other writers on the same checkout.
+2. Run `dandori migrate-store --dry-run` to inspect every directory rename, record mapping, and index action without mutating disk.
+3. Run `dandori migrate-store`, verify `dandori check`, confirm a second `dandori migrate-store --dry-run` lists zero operations, and commit the renames separately from lifecycle edits.
+
+Upgrade every Dandori binary that reads or writes the repository. Older binaries do not recognize readable stems and report `store.filename_mismatch` or `store.misplaced` with advice to rename files back. Ignore that advice and upgrade the binary instead of undoing migration by hand.
+
+If migration stops mid-way, a single `.moving-<stem>` staging directory remains under `.dandori/plans/`. Read commands (`show`, `list`) keep finding records by ID, while `check`, `reindex`, and ordinary writes refuse with `store.migration_pending`. Rerun `dandori migrate-store` to resume from the last confirmed step.
+
+If a Git merge places a legacy-named child inside an already migrated readable root, `check` and writes refuse with `store.mixed_layout`. Run `dandori migrate-store` to rename that validated child in place without re-staging the root. If Git instead leaves a new child inside an orphan legacy root directory (with no `plan.md`), `check` and `migrate-store` refuse with `store.root_missing`; inspect the child against Git history, move or recreate it cleanly, remove the empty legacy folder, and run `dandori reindex` and `dandori check`.

@@ -176,6 +176,10 @@ String renderWorkflowHelp(
     ..writeln(
       '  reindex        Regenerate .dandori/INDEX.md [--person <PERSON>] '
       '[--agent <AGENT>] [--dry-run] [--json]',
+    )
+    ..writeln(
+      '  migrate-store  Migrate legacy store paths to readable stems '
+      '[--person <PERSON>] [--agent <AGENT>] [--dry-run] [--json]',
     );
 
   final importableKinds = [
@@ -431,6 +435,9 @@ class DandoriEngine {
       if (cmd == 'reindex') {
         return await _runReindex(parsed, writeSession);
       }
+      if (cmd == 'migrate-store') {
+        return await _runMigrateStore(parsed, writeSession);
+      }
       final readStepName = workflow.readCommands[cmd];
       if (readStepName != null) {
         return await _runReadStep(cmd, readStepName, parsed, dispatchStore);
@@ -600,6 +607,59 @@ class DandoriEngine {
       );
     }
     return writeSession.reindex(
+      dryRun: args.dryRun,
+      json: args.json,
+      onSuccess: (payload, plain) {
+        if (args.json) {
+          return _okJson(payload);
+        }
+        return (code: 0, out: plain, err: _plainWarnings());
+      },
+    );
+  }
+
+  Future<Result> _runMigrateStore(
+    _ParsedArgs args,
+    GuardedCommitSession writeSession,
+  ) async {
+    const allowedOptions = {'person', 'agent'};
+    if (args.positionals.isNotEmpty ||
+        args.multiOptions.isNotEmpty ||
+        args.flags.any((f) => f != 'json' && f != 'dry-run') ||
+        args.options.keys.any((k) => !allowedOptions.contains(k))) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'migrate-store',
+            rule: 'cli.usage',
+            reason: 'migrate-store accepts only [--person <PERSON>] [--agent <AGENT>] [--dry-run] [--json].',
+            repair: 'Remove unsupported arguments from migrate-store.',
+          ),
+        ],
+      );
+    }
+    final person = args.options['person']?.trim();
+    final agent = args.options['agent']?.trim();
+    if (agent != null &&
+        agent.isNotEmpty &&
+        (person == null || person.isEmpty)) {
+      return _errorResult(
+        code: 2,
+        json: args.json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'migrate-store',
+            field: 'person',
+            rule: 'cli.usage',
+            reason: '--agent requires --person.',
+            repair: 'Pass --person <PERSON> alongside --agent.',
+          ),
+        ],
+      );
+    }
+    return writeSession.migrateStore(
       dryRun: args.dryRun,
       json: args.json,
       onSuccess: (payload, plain) {

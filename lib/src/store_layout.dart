@@ -333,3 +333,454 @@ class PathBudget {
     }
   }
 }
+
+typedef MigrationChildInput = ({
+  String id,
+  String title,
+  String dirName,
+  String fileName,
+  RootLayout layout,
+});
+
+typedef MigrationRootInput = ({
+  String id,
+  String title,
+  String folderName,
+  RootLayout layout,
+  bool isStaging,
+  String? stagingStem,
+  bool rootFileRenamed,
+  List<MigrationChildInput> children,
+});
+
+typedef MigrationOperation = ({
+  String kind,
+  String from,
+  String to,
+  String? id,
+});
+
+typedef MigrationRecordMapping = ({String id, String from, String to});
+
+typedef MigrationPlan = ({
+  List<MigrationOperation> operations,
+  List<MigrationRecordMapping> records,
+  List<Diagnostic> diagnostics,
+});
+
+/// Validates that the files inside a `.moving-<chosenStem>` staging directory
+/// form an exact prefix of the deterministic rename sequence for [rootId].
+///
+/// Returns `true` when the staging state is a legal resumable prefix.
+bool isValidStagingPrefix({
+  required String chosenStem,
+  required String rootId,
+  required bool rootFileRenamed,
+  required List<MigrationChildInput> children,
+}) {
+  final orderedChildren = children.toList()
+    ..sort((a, b) {
+      final dirCmp = a.dirName.compareTo(b.dirName);
+      if (dirCmp != 0) return dirCmp;
+      return a.id.compareTo(b.id);
+    });
+
+  // Children can never be renamed before plan.md -> <chosenStem>.md.
+  if (!rootFileRenamed) {
+    return orderedChildren.every((c) => c.layout == RootLayout.legacy);
+  }
+
+  // Compute the deterministic stem for every child in (dirName, id) order and
+  // require all readable children to form a contiguous prefix matching those
+  // exact stems, followed only by legacy children.
+  final reservedByDir = <String, Set<String>>{};
+  var sawLegacy = false;
+  for (final child in orderedChildren) {
+    final reserved = reservedByDir.putIfAbsent(child.dirName, () => <String>{});
+    final expectedStem = allocateReadableStem(
+      fullId: child.id,
+      title: child.title,
+      reservedLower: reserved,
+    );
+    if (expectedStem == null) return false;
+    if (child.layout == RootLayout.readable) {
+      if (sawLegacy) return false;
+      if (child.fileName != '$expectedStem.md') return false;
+    } else {
+      sawLegacy = true;
+    }
+  }
+  return true;
+}
+
+/// Pure deterministic planner for `migrate-store`.
+///
+/// Plans staged full-root migrations for legacy roots, resumes a single valid
+/// `.moving-<stem>` staging directory, and normalizes stranded legacy children
+/// inside already-readable roots without staging the root directory.
+MigrationPlan planStoreMigration({
+  required String checkoutPrefix,
+  required PathBudget budget,
+  required List<MigrationRootInput> roots,
+  required Set<String> occupiedRootEntriesLower,
+  required Map<String, Set<String>> occupiedChildStemsLowerByDir,
+  String storeDir = '.dandori',
+  String plansDir = 'plans',
+}) {
+  final operations = <MigrationOperation>[];
+  final records = <MigrationRecordMapping>[];
+  final diagnostics = <Diagnostic>[];
+
+  // Always preflight the index file path budget.
+  diagnostics.addAll(budget.checkFile(checkoutPrefix, [storeDir, 'INDEX.md']));
+
+  // Reserve existing readable root folders, non-migrating occupants, and any
+  // active staging stem first.
+  final reservedRootLower = <String>{...occupiedRootEntriesLower};
+  for (final root in roots) {
+    if (root.isStaging && root.stagingStem != null) {
+      reservedRootLower.add(root.stagingStem!.toLowerCase());
+    } else if (root.layout == RootLayout.readable) {
+      reservedRootLower.add(root.folderName.toLowerCase());
+    }
+  }
+
+  // Process roots deterministically by full ID.
+  final orderedRoots = roots.toList()..sort((a, b) => a.id.compareTo(b.id));
+
+  for (final root in orderedRoots) {
+    final orderedChildren = root.children.toList()
+      ..sort((a, b) {
+        final dirCmp = a.dirName.compareTo(b.dirName);
+        if (dirCmp != 0) return dirCmp;
+        return a.id.compareTo(b.id);
+      });
+
+    if (root.isStaging) {
+      final chosenStem = root.stagingStem!;
+      final stagingFolder = '$stagingDirPrefix$chosenStem';
+      final stagingPrefix = '$storeDir/$plansDir/$stagingFolder';
+      final finalPrefix = '$storeDir/$plansDir/$chosenStem';
+
+      if (occupiedRootEntriesLower.contains(chosenStem.toLowerCase())) {
+        diagnostics.add(
+          Diagnostic(
+            location: finalPrefix,
+            rule: 'store.target_occupied',
+            reason: 'Migration target directory "$finalPrefix" already exists.',
+            repair: 'Remove or move the conflicting entry and retry.',
+          ),
+        );
+        continue;
+      }
+
+      diagnostics.addAll(
+        budget.checkFile(checkoutPrefix, [
+          storeDir,
+          plansDir,
+          stagingFolder,
+          '$chosenStem.md',
+        ]),
+      );
+      diagnostics.addAll(
+        budget.checkFile(checkoutPrefix, [
+          storeDir,
+          plansDir,
+          chosenStem,
+          '$chosenStem.md',
+        ]),
+      );
+
+      if (!root.rootFileRenamed) {
+        operations.add((
+          kind: 'rename_file',
+          from: '$stagingPrefix/$legacyRootFileName',
+          to: '$stagingPrefix/$chosenStem.md',
+          id: root.id,
+        ));
+      }
+      records.add((
+        id: root.id,
+        from:
+            '$stagingPrefix/${root.rootFileRenamed ? '$chosenStem.md' : legacyRootFileName}',
+        to: '$finalPrefix/$chosenStem.md',
+      ));
+
+      final reservedByDir = <String, Set<String>>{};
+      for (final child in orderedChildren) {
+        final reserved = reservedByDir.putIfAbsent(
+          child.dirName,
+          () => <String>{},
+        );
+        final childStem = allocateReadableStem(
+          fullId: child.id,
+          title: child.title,
+          reservedLower: reserved,
+        );
+        if (childStem == null) {
+          diagnostics.add(
+            Diagnostic(
+              location: child.id,
+              rule: 'store.target_occupied',
+              reason:
+                  'No available readable filename stem for "${child.id}" under "$chosenStem/${child.dirName}".',
+              repair: 'Resolve conflicting names and retry.',
+            ),
+          );
+          continue;
+        }
+        diagnostics.addAll(
+          budget.checkFile(checkoutPrefix, [
+            storeDir,
+            plansDir,
+            stagingFolder,
+            child.dirName,
+            '$childStem.md',
+          ]),
+        );
+        diagnostics.addAll(
+          budget.checkFile(checkoutPrefix, [
+            storeDir,
+            plansDir,
+            chosenStem,
+            child.dirName,
+            '$childStem.md',
+          ]),
+        );
+        if (child.layout == RootLayout.legacy) {
+          operations.add((
+            kind: 'rename_file',
+            from: '$stagingPrefix/${child.dirName}/${child.fileName}',
+            to: '$stagingPrefix/${child.dirName}/$childStem.md',
+            id: child.id,
+          ));
+        }
+        records.add((
+          id: child.id,
+          from: '$stagingPrefix/${child.dirName}/${child.fileName}',
+          to: '$finalPrefix/${child.dirName}/$childStem.md',
+        ));
+      }
+
+      operations.add((
+        kind: 'rename_dir',
+        from: stagingPrefix,
+        to: finalPrefix,
+        id: root.id,
+      ));
+      continue;
+    }
+
+    if (root.layout == RootLayout.legacy) {
+      // Remove this legacy folder's own name only from new-stem collision? No,
+      // legacy folders are full 34-char IDs which never collide with readable
+      // stems, and keeping them in reservedRootLower is safe.
+      final chosenStem = allocateReadableStem(
+        fullId: root.id,
+        title: root.title,
+        reservedLower: reservedRootLower,
+      );
+      if (chosenStem == null) {
+        diagnostics.add(
+          Diagnostic(
+            location: root.id,
+            rule: 'store.target_occupied',
+            reason:
+                'No available readable directory stem for "${root.id}" under "$storeDir/$plansDir".',
+            repair:
+                'Remove conflicting entries in "$storeDir/$plansDir" and retry.',
+          ),
+        );
+        continue;
+      }
+
+      final stagingFolder = '$stagingDirPrefix$chosenStem';
+      final oldPrefix = '$storeDir/$plansDir/${root.folderName}';
+      final stagingPrefix = '$storeDir/$plansDir/$stagingFolder';
+      final finalPrefix = '$storeDir/$plansDir/$chosenStem';
+
+      if (occupiedRootEntriesLower.contains(stagingFolder.toLowerCase())) {
+        diagnostics.add(
+          Diagnostic(
+            location: stagingPrefix,
+            rule: 'store.target_occupied',
+            reason: 'Staging directory "$stagingPrefix" already exists.',
+            repair: 'Remove or resolve "$stagingPrefix" before retrying.',
+          ),
+        );
+        continue;
+      }
+
+      diagnostics.addAll(
+        budget.checkDirectory(checkoutPrefix, [
+          storeDir,
+          plansDir,
+          stagingFolder,
+        ]),
+      );
+      diagnostics.addAll(
+        budget.checkFile(checkoutPrefix, [
+          storeDir,
+          plansDir,
+          stagingFolder,
+          '$chosenStem.md',
+        ]),
+      );
+      diagnostics.addAll(
+        budget.checkFile(checkoutPrefix, [
+          storeDir,
+          plansDir,
+          chosenStem,
+          '$chosenStem.md',
+        ]),
+      );
+
+      operations.add((
+        kind: 'rename_dir',
+        from: oldPrefix,
+        to: stagingPrefix,
+        id: root.id,
+      ));
+      operations.add((
+        kind: 'rename_file',
+        from: '$stagingPrefix/$legacyRootFileName',
+        to: '$stagingPrefix/$chosenStem.md',
+        id: root.id,
+      ));
+      records.add((
+        id: root.id,
+        from: '$oldPrefix/$legacyRootFileName',
+        to: '$finalPrefix/$chosenStem.md',
+      ));
+
+      final reservedByDir = <String, Set<String>>{};
+      for (final child in orderedChildren) {
+        final reserved = reservedByDir.putIfAbsent(
+          child.dirName,
+          () => <String>{},
+        );
+        final childStem = allocateReadableStem(
+          fullId: child.id,
+          title: child.title,
+          reservedLower: reserved,
+        );
+        if (childStem == null) {
+          diagnostics.add(
+            Diagnostic(
+              location: child.id,
+              rule: 'store.target_occupied',
+              reason:
+                  'No available readable filename stem for "${child.id}" under "$chosenStem/${child.dirName}".',
+              repair: 'Resolve conflicting names and retry.',
+            ),
+          );
+          continue;
+        }
+        diagnostics.addAll(
+          budget.checkFile(checkoutPrefix, [
+            storeDir,
+            plansDir,
+            stagingFolder,
+            child.dirName,
+            '$childStem.md',
+          ]),
+        );
+        diagnostics.addAll(
+          budget.checkFile(checkoutPrefix, [
+            storeDir,
+            plansDir,
+            chosenStem,
+            child.dirName,
+            '$childStem.md',
+          ]),
+        );
+        operations.add((
+          kind: 'rename_file',
+          from: '$stagingPrefix/${child.dirName}/${child.fileName}',
+          to: '$stagingPrefix/${child.dirName}/$childStem.md',
+          id: child.id,
+        ));
+        records.add((
+          id: child.id,
+          from: '$oldPrefix/${child.dirName}/${child.fileName}',
+          to: '$finalPrefix/${child.dirName}/$childStem.md',
+        ));
+      }
+
+      operations.add((
+        kind: 'rename_dir',
+        from: stagingPrefix,
+        to: finalPrefix,
+        id: root.id,
+      ));
+      continue;
+    }
+
+    // Readable root: only normalize stranded legacy children (review advice 3.1).
+    final legacyChildren = [
+      for (final child in orderedChildren)
+        if (child.layout == RootLayout.legacy) child,
+    ];
+    if (legacyChildren.isEmpty) continue;
+
+    final rootPrefix = '$storeDir/$plansDir/${root.folderName}';
+    final reservedByDir = <String, Set<String>>{};
+    for (final child in legacyChildren) {
+      final dirKey = '${root.folderName}/${child.dirName}';
+      final reserved = reservedByDir.putIfAbsent(
+        child.dirName,
+        () => <String>{
+          ...?occupiedChildStemsLowerByDir[dirKey],
+          for (final peer in orderedChildren)
+            if (peer.dirName == child.dirName &&
+                peer.layout == RootLayout.readable)
+              peer.fileName
+                  .substring(0, peer.fileName.length - 3)
+                  .toLowerCase(),
+        },
+      );
+      final childStem = allocateReadableStem(
+        fullId: child.id,
+        title: child.title,
+        reservedLower: reserved,
+      );
+      if (childStem == null) {
+        diagnostics.add(
+          Diagnostic(
+            location: child.id,
+            rule: 'store.target_occupied',
+            reason:
+                'No available readable filename stem for "${child.id}" under "$dirKey".',
+            repair: 'Resolve conflicting names in "$dirKey" and retry.',
+          ),
+        );
+        continue;
+      }
+      diagnostics.addAll(
+        budget.checkFile(checkoutPrefix, [
+          storeDir,
+          plansDir,
+          root.folderName,
+          child.dirName,
+          '$childStem.md',
+        ]),
+      );
+      final fromPath = '$rootPrefix/${child.dirName}/${child.fileName}';
+      final toPath = '$rootPrefix/${child.dirName}/$childStem.md';
+      operations.add((
+        kind: 'rename_file',
+        from: fromPath,
+        to: toPath,
+        id: child.id,
+      ));
+      records.add((id: child.id, from: fromPath, to: toPath));
+    }
+  }
+
+  records.sort((a, b) => a.id.compareTo(b.id));
+  return (
+    operations: List<MigrationOperation>.unmodifiable(operations),
+    records: List<MigrationRecordMapping>.unmodifiable(records),
+    diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
+  );
+}

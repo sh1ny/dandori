@@ -283,23 +283,42 @@ List<Map<String, Object?>> filterTreeItems(
   return rows;
 }
 
+bool _isBidiControl(int rune) =>
+    (rune >= 0x202A && rune <= 0x202E) ||
+    (rune >= 0x2066 && rune <= 0x2069) ||
+    rune == 0x200E ||
+    rune == 0x200F ||
+    rune == 0x061C;
+
 String _escapeListControls(String raw) {
   final buffer = StringBuffer();
-  for (final codeUnit in raw.codeUnits) {
-    if (codeUnit == 0x0A) {
+  for (final rune in raw.runes) {
+    if (rune == 0x5C) {
+      buffer.write(r'\\');
+    } else if (rune == 0x0A) {
       buffer.write(r'\n');
-    } else if (codeUnit == 0x0D) {
+    } else if (rune == 0x0D) {
       buffer.write(r'\r');
-    } else if (codeUnit == 0x09) {
+    } else if (rune == 0x09) {
       buffer.write(r'\t');
-    } else if (codeUnit < 0x20 || (codeUnit >= 0x7F && codeUnit <= 0x9F)) {
+    } else if (rune < 0x20 || (rune >= 0x7F && rune <= 0x9F)) {
       buffer.write(r'\x');
-      buffer.write(codeUnit.toRadixString(16).padLeft(2, '0'));
+      buffer.write(rune.toRadixString(16).padLeft(2, '0'));
+    } else if (_isBidiControl(rune)) {
+      buffer.write(r'\u');
+      buffer.write(rune.toRadixString(16).padLeft(4, '0'));
     } else {
-      buffer.writeCharCode(codeUnit);
+      buffer.writeCharCode(rune);
     }
   }
   return buffer.toString();
+}
+
+int _displayWidth(String value) => value.runes.length;
+
+String _padColumn(String value, int width) {
+  final missing = width - _displayWidth(value);
+  return missing <= 0 ? value : '$value${' ' * missing}';
 }
 
 String renderListPlain(List<Map<String, Object?>> items) {
@@ -312,9 +331,9 @@ String renderListPlain(List<Map<String, Object?>> items) {
       <
         ({String id, String kind, String status, String title, String suffix})
       >[];
-  var idWidth = idHeader.length;
-  var kindWidth = kindHeader.length;
-  var statusWidth = statusHeader.length;
+  var idWidth = _displayWidth(idHeader);
+  var kindWidth = _displayWidth(kindHeader);
+  var statusWidth = _displayWidth(statusHeader);
 
   for (final row in items) {
     final id = _escapeListControls('${row['id'] ?? ''}');
@@ -325,9 +344,12 @@ String renderListPlain(List<Map<String, Object?>> items) {
     final suffix = (errors != null && errors.isNotEmpty)
         ? '  [INVALID: ${_escapeListControls('${(errors.first as Map)['rule'] ?? ''}')}]'
         : '';
-    if (id.length > idWidth) idWidth = id.length;
-    if (kind.length > kindWidth) kindWidth = kind.length;
-    if (status.length > statusWidth) statusWidth = status.length;
+    final wId = _displayWidth(id);
+    final wKind = _displayWidth(kind);
+    final wStatus = _displayWidth(status);
+    if (wId > idWidth) idWidth = wId;
+    if (wKind > kindWidth) kindWidth = wKind;
+    if (wStatus > statusWidth) statusWidth = wStatus;
     sanitized.add((
       id: id,
       kind: kind,
@@ -339,16 +361,16 @@ String renderListPlain(List<Map<String, Object?>> items) {
 
   final buffer = StringBuffer()
     ..writeln(
-      '${idHeader.padRight(idWidth)}  '
-      '${kindHeader.padRight(kindWidth)}  '
-      '${statusHeader.padRight(statusWidth)}  '
+      '${_padColumn(idHeader, idWidth)}  '
+      '${_padColumn(kindHeader, kindWidth)}  '
+      '${_padColumn(statusHeader, statusWidth)}  '
       '$titleHeader',
     );
   for (final row in sanitized) {
     buffer.writeln(
-      '${row.id.padRight(idWidth)}  '
-      '${row.kind.padRight(kindWidth)}  '
-      '${row.status.padRight(statusWidth)}  '
+      '${_padColumn(row.id, idWidth)}  '
+      '${_padColumn(row.kind, kindWidth)}  '
+      '${_padColumn(row.status, statusWidth)}  '
       '${row.title}${row.suffix}',
     );
   }

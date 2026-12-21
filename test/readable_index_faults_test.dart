@@ -249,6 +249,7 @@ void main() {
         code: 1,
       );
       expect(refused.code, 1);
+      diagnostic(refused, 'store.stale_revision');
       // Index was still refreshed with the repaired child so check passes.
       expect(c.at(indexPath).existsSync(), isTrue);
       expect(
@@ -259,6 +260,59 @@ void main() {
         matches(RegExp(r'\|\s*1\s*\|?\s*$')),
       );
       await c.run(['check'], runner: scene.s.runner);
+    }),
+  );
+
+  test(
+    'refused-after-repair with index write fault merges index error into JSON envelope',
+    () => inStore((c) async {
+      final scene = await released(input: brief(bullets: ['simple | Only.']));
+      c.put(
+        '$plans/${scene.id}/plan.md',
+        encodeMarkdown(scene.s.item(scene.id)),
+      );
+      final faultyStore = MarkdownStore(
+        c.root.path,
+        codec: scene.s.runner.codec,
+        faultHook: (op, path) {
+          if (op == 'index.write') {
+            throw const StorageException(
+              'Injected index write fault after repair',
+              location: indexPath,
+            );
+          }
+        },
+      );
+      final result = await command(
+        scene.s.runner,
+        faultyStore,
+        c.session,
+        [
+          'replace',
+          scene.id,
+          ...delegate,
+          '--section',
+          'Notes',
+          '--revision',
+          '0' * 64,
+          '--text-file',
+          '-',
+        ],
+        text: 'Stale note',
+        json: true,
+      );
+      expect(result.code, 3, reason: result.out);
+      final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+      expect(
+        errors.any((e) => e['rule'] == 'store.stale_revision'),
+        isTrue,
+        reason: result.out,
+      );
+      expect(
+        errors.any((e) => e['rule'] == 'store.index_write_failed'),
+        isTrue,
+        reason: result.out,
+      );
     }),
   );
 }

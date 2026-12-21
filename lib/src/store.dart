@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
+
+import 'checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
@@ -94,8 +97,59 @@ abstract interface class IndexWriteSnapshot implements IndexReadSnapshot {
   });
 }
 
+/// Optional store interface for maintenance operations that must acquire the
+/// exclusive lock without sweeping leftover temporary files.
+abstract interface class MaintenanceStore implements Store {
+  Future<T> lockedForMaintenance<T>(Future<T> Function(Snapshot) use);
+}
+
+typedef InventoryDigestEntry = ({
+  String path,
+  String sha256,
+  String revision,
+  String? parent,
+});
+
+/// Optional locked migration capability implemented only by writable filesystem
+/// snapshots.
+abstract interface class MigrationCapabilitySnapshot
+    implements IndexWriteSnapshot {
+  /// Store diagnostics that block `migrate-store` (excludes a single valid
+  /// `store.migration_pending` and recoverable `store.mixed_layout` children).
+  List<Diagnostic> get migrationBlockingDiagnostics;
+
+  /// Plans all remaining moves and index action without mutating the store.
+  MigrationPlan planMigration();
+
+  /// Captures the raw byte SHA-256 digest and metadata of every loaded record.
+  Map<String, InventoryDigestEntry> captureInventoryDigests();
+
+  /// Revalidates source digests and applies every rename in [plan] in order.
+  ({
+    bool ok,
+    String? failedOp,
+    String? lastConfirmed,
+    Diagnostic? error,
+    int errorCode,
+  })
+  applyMigrationPlan(
+    MigrationPlan plan,
+    Map<String, InventoryDigestEntry> startInventory,
+  );
+
+  /// Reopens a fresh snapshot under the current lock, verifies every record's
+  /// ID, raw bytes, revision, parentage and final path, and publishes the
+  /// index only after verification succeeds.
+  ({List<Diagnostic> errors, int errorCode, String? indexAction})
+  reopenAndVerifyMigration(
+    Map<String, InventoryDigestEntry> startInventory,
+    MigrationPlan plan,
+    CheckRegistry registry,
+  );
+}
+
 /// Local filesystem store backed by a [DocumentCodec] and [Workflow].
-class MarkdownStore implements Store {
+class MarkdownStore implements MaintenanceStore {
   MarkdownStore(this.root, {required this.codec, this.faultHook});
 
   final String root;
@@ -107,7 +161,17 @@ class MarkdownStore implements Store {
   Workflow get workflow => codec.workflow;
 
   @override
-  Future<T> locked<T>(Future<T> Function(Snapshot) use) async {
+  Future<T> locked<T>(Future<T> Function(Snapshot) use) =>
+      _locked(use, sweepStaleTemps: true);
+
+  @override
+  Future<T> lockedForMaintenance<T>(Future<T> Function(Snapshot) use) =>
+      _locked(use, sweepStaleTemps: false);
+
+  Future<T> _locked<T>(
+    Future<T> Function(Snapshot) use, {
+    required bool sweepStaleTemps,
+  }) async {
     final rootDir = Directory(root);
     final rootPath = rootDir.absolute.path;
     final dandoriDir = Directory(_join(rootPath, '.dandori'));
@@ -156,6 +220,7 @@ class MarkdownStore implements Store {
         codec: codec,
         faultHook: faultHook,
         needsFirstInitGitignore: !lockExistedBefore,
+        sweepStaleTemps: sweepStaleTemps,
       );
       return await use(snapshot);
     } finally {
@@ -348,7 +413,7 @@ class _MarkdownSnapshot
         DiagnosticSnapshot,
         WritePreparableSnapshot,
         PreflightSnapshot,
-        IndexWriteSnapshot {
+        MigrationCapabilitySnapshot {
   _MarkdownSnapshot({
     required this.storeRoot,
     required Directory? plansDir,
@@ -360,6 +425,8 @@ class _MarkdownSnapshot
     required this.storeDiagnostics,
     required bool storeExists,
     this.faultHook,
+    this.migrationRoots = const <MigrationRootInput>[],
+    this.migrationAllowedDiagnostics = const <Diagnostic>{},
     bool needsFirstInitGitignore = false,
     this.ensureLockedStore,
   }) : _plansDir = plansDir,
@@ -373,6 +440,8 @@ class _MarkdownSnapshot
   bool _storeExists;
   bool _needsFirstInitGitignore;
   final StoreFaultHook? faultHook;
+  final List<MigrationRootInput> migrationRoots;
+  final Set<Diagnostic> migrationAllowedDiagnostics;
   final ({Directory rootDir, Directory dandoriDir, bool lockExistedBefore})
   Function()?
   ensureLockedStore;
@@ -388,6 +457,12 @@ class _MarkdownSnapshot
 
   @override
   final List<Diagnostic> storeDiagnostics;
+
+  @override
+  List<Diagnostic> get migrationBlockingDiagnostics => [
+    for (final d in storeDiagnostics)
+      if (!migrationAllowedDiagnostics.contains(d)) d,
+  ];
 
   Workflow get workflow => codec.workflow;
 
@@ -420,6 +495,7 @@ class _MarkdownSnapshot
     required DocumentCodec codec,
     StoreFaultHook? faultHook,
     bool needsFirstInitGitignore = false,
+    bool sweepStaleTemps = true,
   }) {
     final workflow = codec.workflow;
     final rootKinds = workflow.rootKinds;
@@ -505,7 +581,13 @@ class _MarkdownSnapshot
 
     final planFolders = plansDir.listSync(recursive: false, followLinks: false)
       ..sort((a, b) => a.path.compareTo(b.path));
+    final allFolderNamesLower = <String>{
+      for (final e in planFolders) _basename(e.path).toLowerCase(),
+    };
     final seenRootLower = <String, String>{};
+    final migrationRoots = <MigrationRootInput>[];
+    final migrationAllowedDiagnostics = <Diagnostic>{};
+    var stagingDirCount = 0;
     final loadedChildren =
         <
           ({
@@ -577,30 +659,61 @@ class _MarkdownSnapshot
         seenRootLower[folderLower] = planFolderName;
       }
 
-      final classifiedFolder = classifyRootFolder(planFolderName, workflow);
-      if (classifiedFolder == null) {
-        final expectedFormats = rootKinds
-            .map(
-              (k) =>
-                  '"${k.prefix}-<32 lowercase hex>" or "<slug>-${k.prefix}-<8..32 lowercase hex>"',
-            )
-            .join(' or ');
-        diagnostics.add(
-          Diagnostic(
-            location: planFolderName,
-            rule: 'store.casing',
-            reason:
-                'Root folder "$planFolderName" does not match $expectedFormats.',
-            repair:
-                'Rename the folder to a valid legacy or readable root stem.',
-          ),
-        );
+      final isStaging = planFolderName.startsWith(stagingDirPrefix);
+      String? stagingStem;
+      ParsedReadableStem? stagingParsed;
+      KindSpec? stagingKind;
+      var stagingValid = true;
+      var stagingRootRenamed = false;
+
+      ClassifiedRootFolder? classifiedFolder;
+      if (isStaging) {
+        stagingDirCount++;
+        stagingStem = planFolderName.substring(stagingDirPrefix.length);
+        stagingParsed = parseReadableStem(stagingStem);
+        stagingKind = stagingParsed == null
+            ? null
+            : workflow.rootKindForPrefix(stagingParsed.prefix);
+        if (stagingDirCount > 1 ||
+            stagingParsed == null ||
+            stagingKind == null ||
+            allFolderNamesLower.contains(stagingStem.toLowerCase())) {
+          stagingValid = false;
+        }
+        if (stagingParsed != null && stagingKind != null) {
+          classifiedFolder = (
+            layout: RootLayout.readable,
+            kind: stagingKind,
+            readable: stagingParsed,
+          );
+        }
+      } else {
+        classifiedFolder = classifyRootFolder(planFolderName, workflow);
+        if (classifiedFolder == null) {
+          final expectedFormats = rootKinds
+              .map(
+                (k) =>
+                    '"${k.prefix}-<32 lowercase hex>" or "<slug>-${k.prefix}-<8..32 lowercase hex>"',
+              )
+              .join(' or ');
+          diagnostics.add(
+            Diagnostic(
+              location: planFolderName,
+              rule: 'store.casing',
+              reason:
+                  'Root folder "$planFolderName" does not match $expectedFormats.',
+              repair:
+                  'Rename the folder to a valid legacy or readable root stem.',
+            ),
+          );
+        }
       }
 
-      final expectedRootFileName =
-          classifiedFolder?.layout == RootLayout.readable
-          ? '$planFolderName.md'
-          : legacyRootFileName;
+      final expectedRootFileName = isStaging
+          ? '$stagingStem.md'
+          : (classifiedFolder?.layout == RootLayout.readable
+                ? '$planFolderName.md'
+                : legacyRootFileName);
 
       final planChildren = Directory(planEntry.path).listSync(
         recursive: false,
@@ -608,7 +721,12 @@ class _MarkdownSnapshot
       )..sort((a, b) => a.path.compareTo(b.path));
 
       final childDirs = <FileSystemEntity>[];
+      final folderChildInputs = <MigrationChildInput>[];
       String? folderRootId;
+      String? folderRootTitle;
+      var sawRootFile = false;
+      var sawRootIssue = false;
+      final diagCountBefore = diagnostics.length;
 
       // Decode the sole root first, then child directories.
       for (final child in planChildren) {
@@ -618,6 +736,8 @@ class _MarkdownSnapshot
           followLinks: false,
         );
         if (childType == FileSystemEntityType.link) {
+          sawRootIssue = true;
+          stagingValid = false;
           final loc = childName == expectedRootFileName
               ? planFolderName
               : child.path;
@@ -640,10 +760,29 @@ class _MarkdownSnapshot
 
         if (childType == FileSystemEntityType.file) {
           if (_tempFilePattern.hasMatch(childName)) {
-            _deleteStaleTempFile(child.path);
+            if (sweepStaleTemps && !isStaging) {
+              _deleteStaleTempFile(child.path);
+            } else {
+              stagingValid = false;
+              diagnostics.add(
+                Diagnostic(
+                  location: child.path,
+                  rule: 'store.layout',
+                  reason:
+                      'Unexpected temporary file "$childName" in "$planFolderName".',
+                  repair:
+                      'Remove leftover temporary file "$childName" before maintenance.',
+                ),
+              );
+            }
             continue;
           }
-          if (childName != expectedRootFileName) {
+          final isAcceptedRootFile = isStaging
+              ? (childName == legacyRootFileName ||
+                    childName == expectedRootFileName)
+              : childName == expectedRootFileName;
+          if (!isAcceptedRootFile) {
+            stagingValid = false;
             diagnostics.add(
               Diagnostic(
                 location: planFolderName,
@@ -655,31 +794,62 @@ class _MarkdownSnapshot
             );
             continue;
           }
+          if (sawRootFile) {
+            stagingValid = false;
+            diagnostics.add(
+              Diagnostic(
+                location: planFolderName,
+                rule: 'store.staging_invalid',
+                reason:
+                    'Staging directory "$planFolderName" contains both "$legacyRootFileName" and "$expectedRootFileName".',
+                repair:
+                    'Resolve duplicate root files in "$planFolderName" before migrating.',
+              ),
+            );
+            continue;
+          }
+          sawRootFile = true;
+          if (isStaging) {
+            stagingRootRenamed = childName == expectedRootFileName;
+          }
           if (classifiedFolder != null) {
-            final decodedId = _readRecordFile(
+            final decoded = _readRecordFile(
               filePath: child.path,
-              expectedPlanFolder: planFolderName,
+              expectedPlanFolder: isStaging ? stagingStem! : planFolderName,
               expectedKind: classifiedFolder.kind,
-              expectedStem: planFolderName,
-              expectedLayout: classifiedFolder.layout,
-              readableStem: classifiedFolder.readable,
+              expectedStem: isStaging ? stagingStem! : planFolderName,
+              expectedLayout: isStaging
+                  ? RootLayout.readable
+                  : classifiedFolder.layout,
+              readableStem: isStaging
+                  ? stagingParsed
+                  : classifiedFolder.readable,
               codec: codec,
               rows: rows,
               pathsById: pathsById,
               diagnostics: diagnostics,
             );
-            if (decodedId != null) {
-              folderRootId = decodedId;
-              rootDirsById.putIfAbsent(decodedId, () => planEntry.path);
+            if (decoded != null) {
+              folderRootId = decoded.id;
+              folderRootTitle = decoded.title;
+              rootDirsById.putIfAbsent(decoded.id, () => planEntry.path);
               rootLayoutsById.putIfAbsent(
-                decodedId,
-                () => classifiedFolder.layout,
+                decoded.id,
+                () => classifiedFolder!.layout,
               );
+              if (isStaging &&
+                  allFolderNamesLower.contains(decoded.id.toLowerCase())) {
+                stagingValid = false;
+              }
+            } else {
+              sawRootIssue = true;
+              stagingValid = false;
             }
           }
           continue;
         }
 
+        stagingValid = false;
         diagnostics.add(
           Diagnostic(
             location: child.path,
@@ -691,10 +861,30 @@ class _MarkdownSnapshot
         );
       }
 
+      if (!isStaging &&
+          classifiedFolder != null &&
+          folderRootId == null &&
+          !sawRootIssue) {
+        diagnostics.add(
+          Diagnostic(
+            location: planFolderName,
+            rule: 'store.root_missing',
+            reason:
+                'Root folder "$planFolderName" is missing "$expectedRootFileName".',
+            repair:
+                'Restore "$expectedRootFileName" or relocate orphaned children using Git history.',
+          ),
+        );
+      }
+      if (isStaging && (!sawRootFile || folderRootId == null)) {
+        stagingValid = false;
+      }
+
       for (final child in childDirs) {
         final childName = _basename(child.path);
         final expectedKind = kindByDirName[childName];
         if (expectedKind == null) {
+          stagingValid = false;
           diagnostics.add(
             Diagnostic(
               location: child.path,
@@ -711,6 +901,7 @@ class _MarkdownSnapshot
           rootCanonical,
           Directory(child.path).resolveSymbolicLinksSync(),
         )) {
+          stagingValid = false;
           diagnostics.add(
             Diagnostic(
               location: child.path,
@@ -735,6 +926,7 @@ class _MarkdownSnapshot
             followLinks: false,
           );
           if (itemType == FileSystemEntityType.link) {
+            stagingValid = false;
             final stem = fileName.endsWith('.md')
                 ? fileName.substring(0, fileName.length - 3)
                 : fileName;
@@ -750,6 +942,7 @@ class _MarkdownSnapshot
             continue;
           }
           if (itemType != FileSystemEntityType.file) {
+            stagingValid = false;
             diagnostics.add(
               Diagnostic(
                 location: itemEntry.path,
@@ -762,10 +955,25 @@ class _MarkdownSnapshot
             continue;
           }
           if (_tempFilePattern.hasMatch(fileName)) {
-            _deleteStaleTempFile(itemEntry.path);
+            if (sweepStaleTemps && !isStaging) {
+              _deleteStaleTempFile(itemEntry.path);
+            } else {
+              stagingValid = false;
+              diagnostics.add(
+                Diagnostic(
+                  location: itemEntry.path,
+                  rule: 'store.layout',
+                  reason:
+                      'Unexpected temporary file "$fileName" in "$childName".',
+                  repair:
+                      'Remove leftover temporary file "$fileName" before maintenance.',
+                ),
+              );
+            }
             continue;
           }
           if (!fileName.endsWith('.md')) {
+            stagingValid = false;
             diagnostics.add(
               Diagnostic(
                 location: itemEntry.path,
@@ -780,6 +988,7 @@ class _MarkdownSnapshot
           final fileLower = fileName.toLowerCase();
           final priorFile = seenFileLower[fileLower];
           if (priorFile != null) {
+            stagingValid = false;
             diagnostics.add(
               Diagnostic(
                 location: fileName.substring(0, fileName.length - 3),
@@ -796,6 +1005,7 @@ class _MarkdownSnapshot
           final stem = fileName.substring(0, fileName.length - 3);
           final classifiedChild = classifyChildStem(stem, expectedKind);
           if (classifiedChild == null) {
+            stagingValid = false;
             diagnostics.add(
               Diagnostic(
                 location: stem,
@@ -806,20 +1016,24 @@ class _MarkdownSnapshot
                     'Rename "$fileName" to match its exact lowercase ID or readable stem and kind folder.',
               ),
             );
-          } else if (classifiedFolder != null &&
+          } else if (!isStaging &&
+              classifiedFolder != null &&
               classifiedChild.layout != classifiedFolder.layout) {
-            diagnostics.add(
-              Diagnostic(
-                location: stem,
-                rule: 'store.mixed_layout',
-                reason:
-                    'Record "$fileName" uses ${classifiedChild.layout.name} naming inside ${classifiedFolder.layout.name} root "$planFolderName".',
-                repair: 'Keep all records under a root in one layout, or run "dandori migrate-store".',
-              ),
+            final mixedDiag = Diagnostic(
+              location: stem,
+              rule: 'store.mixed_layout',
+              reason:
+                  'Record "$fileName" uses ${classifiedChild.layout.name} naming inside ${classifiedFolder.layout.name} root "$planFolderName".',
+              repair: 'Keep all records under a root in one layout, or run "dandori migrate-store".',
             );
+            diagnostics.add(mixedDiag);
+            if (classifiedFolder.layout == RootLayout.readable &&
+                classifiedChild.layout == RootLayout.legacy) {
+              migrationAllowedDiagnostics.add(mixedDiag);
+            }
           }
 
-          final decodedId = _readRecordFile(
+          final decoded = _readRecordFile(
             filePath: itemEntry.path,
             expectedPlanFolder: planFolderName,
             expectedKind: expectedKind,
@@ -831,15 +1045,85 @@ class _MarkdownSnapshot
             pathsById: pathsById,
             diagnostics: diagnostics,
           );
-          if (decodedId != null) {
+          if (decoded != null) {
             loadedChildren.add((
-              id: decodedId,
+              id: decoded.id,
               filePath: itemEntry.path,
               folderPath: planEntry.path,
               folderRootId: folderRootId,
             ));
+            if (classifiedChild != null) {
+              folderChildInputs.add((
+                id: decoded.id,
+                title: decoded.title,
+                dirName: childName,
+                fileName: fileName,
+                layout: classifiedChild.layout,
+              ));
+            }
+          } else {
+            stagingValid = false;
           }
         }
+      }
+
+      if (isStaging) {
+        final hadFolderDiagnostics = diagnostics.length > diagCountBefore;
+        if (stagingValid &&
+            !hadFolderDiagnostics &&
+            folderRootId != null &&
+            folderRootTitle != null &&
+            stagingStem != null &&
+            isValidStagingPrefix(
+              chosenStem: stagingStem,
+              rootId: folderRootId,
+              rootFileRenamed: stagingRootRenamed,
+              children: folderChildInputs,
+            )) {
+          final pendingDiag = Diagnostic(
+            location: '$storePlansDirName/$planFolderName',
+            rule: 'store.migration_pending',
+            reason:
+                'Interrupted migration staging directory "$planFolderName" is pending completion.',
+            repair: 'Run "dandori migrate-store" to resume and complete the migration.',
+          );
+          diagnostics.add(pendingDiag);
+          migrationAllowedDiagnostics.add(pendingDiag);
+          migrationRoots.add((
+            id: folderRootId,
+            title: folderRootTitle,
+            folderName: planFolderName,
+            layout: RootLayout.readable,
+            isStaging: true,
+            stagingStem: stagingStem,
+            rootFileRenamed: stagingRootRenamed,
+            children: folderChildInputs,
+          ));
+        } else {
+          diagnostics.add(
+            Diagnostic(
+              location: '$storePlansDirName/$planFolderName',
+              rule: 'store.staging_invalid',
+              reason:
+                  'Staging directory "$planFolderName" is invalid, foreign, or out of order.',
+              repair:
+                  'Inspect and resolve "$planFolderName" before running migrate-store.',
+            ),
+          );
+        }
+      } else if (classifiedFolder != null &&
+          folderRootId != null &&
+          folderRootTitle != null) {
+        migrationRoots.add((
+          id: folderRootId,
+          title: folderRootTitle,
+          folderName: planFolderName,
+          layout: classifiedFolder.layout,
+          isStaging: false,
+          stagingStem: null,
+          rootFileRenamed: classifiedFolder.layout == RootLayout.readable,
+          children: folderChildInputs,
+        ));
       }
     }
 
@@ -885,6 +1169,8 @@ class _MarkdownSnapshot
       storeDiagnostics: diagnostics,
       storeExists: true,
       faultHook: faultHook,
+      migrationRoots: migrationRoots,
+      migrationAllowedDiagnostics: migrationAllowedDiagnostics,
       needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
     );
   }
@@ -921,7 +1207,7 @@ class _MarkdownSnapshot
     }
   }
 
-  static String? _readRecordFile({
+  static ({String id, String title})? _readRecordFile({
     required String filePath,
     required String expectedPlanFolder,
     required KindSpec expectedKind,
@@ -1038,7 +1324,7 @@ class _MarkdownSnapshot
     }
 
     rows.add(stored);
-    return actualId;
+    return (id: actualId, title: stored.item.title);
   }
 
   @override
@@ -1514,6 +1800,395 @@ class _MarkdownSnapshot
       faultOp: 'index.write',
     );
     return (action: 'created', errors: const <Diagnostic>[]);
+  }
+
+  String _projectRelativePosix(String absPath) {
+    final prefix = _checkoutPrefix();
+    final normPrefix = prefix.endsWith(Platform.pathSeparator)
+        ? prefix
+        : '$prefix${Platform.pathSeparator}';
+    final caseInsensitive = Platform.isWindows || Platform.isMacOS;
+    final matches = caseInsensitive
+        ? absPath.toLowerCase().startsWith(normPrefix.toLowerCase())
+        : absPath.startsWith(normPrefix);
+    final rel = matches ? absPath.substring(normPrefix.length) : absPath;
+    return rel.replaceAll('\\', '/');
+  }
+
+  String _resolveProjectRelative(String relPosix) {
+    final segments = relPosix.split('/').where((s) => s.isNotEmpty).toList();
+    var path = _checkoutPrefix();
+    for (final segment in segments) {
+      path = _join(path, segment);
+    }
+    return path;
+  }
+
+  @override
+  MigrationPlan planMigration() {
+    final plansPath =
+        _plansDir?.path ??
+        _join(_join(_checkoutPrefix(), storeDirName), storePlansDirName);
+    final occupiedRootLower = <String>{};
+    if (FileSystemEntity.typeSync(plansPath, followLinks: false) ==
+        FileSystemEntityType.directory) {
+      for (final entry in Directory(
+        plansPath,
+      ).listSync(recursive: false, followLinks: false)) {
+        final name = _basename(entry.path);
+        if (_tempFilePattern.hasMatch(name)) continue;
+        occupiedRootLower.add(name.toLowerCase());
+      }
+    }
+    final occupiedChildStemsByDir = <String, Set<String>>{};
+    for (final root in migrationRoots) {
+      if (root.layout == RootLayout.readable && !root.isStaging) {
+        final rootPath = _join(plansPath, root.folderName);
+        for (final kind in workflow.kinds.values) {
+          if (kind.isRoot || kind.directoryName == null) continue;
+          final dirName = kind.directoryName!;
+          final childDirPath = _join(rootPath, dirName);
+          if (FileSystemEntity.typeSync(childDirPath, followLinks: false) ==
+              FileSystemEntityType.directory) {
+            occupiedChildStemsByDir['${root.folderName}/$dirName'] =
+                _existingStemsLower(childDirPath, stripMd: true);
+          }
+        }
+      }
+    }
+    return planStoreMigration(
+      checkoutPrefix: _checkoutPrefix(),
+      budget: PathBudget.forPlatform(
+        isWindows: Platform.isWindows,
+        isMacOS: Platform.isMacOS,
+      ),
+      roots: migrationRoots,
+      occupiedRootEntriesLower: occupiedRootLower,
+      occupiedChildStemsLowerByDir: occupiedChildStemsByDir,
+      storeDir: storeDirName,
+      plansDir: storePlansDirName,
+    );
+  }
+
+  @override
+  Map<String, InventoryDigestEntry> captureInventoryDigests() {
+    final result = <String, InventoryDigestEntry>{};
+    for (final row in rows) {
+      final id = row.item.fields['id'] as String;
+      final absPath = pathsById[id];
+      if (absPath == null) continue;
+      final bytes = _readFileBytes(absPath, id);
+      result[id] = (
+        path: _projectRelativePosix(absPath),
+        sha256: sha256.convert(bytes).toString(),
+        revision: row.revision,
+        parent: row.item.fields['parent'] as String?,
+      );
+    }
+    return result;
+  }
+
+  bool _containsLinkRecursively(String dirPath) {
+    final dir = Directory(dirPath);
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (FileSystemEntity.typeSync(entity.path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _destinationOccupied(String toAbsPath) {
+    if (FileSystemEntity.typeSync(toAbsPath, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      return true;
+    }
+    final parentDir = File(toAbsPath).parent;
+    if (FileSystemEntity.typeSync(parentDir.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return false;
+    }
+    final targetLower = _basename(toAbsPath).toLowerCase();
+    for (final entry in parentDir.listSync(
+      recursive: false,
+      followLinks: false,
+    )) {
+      if (_basename(entry.path).toLowerCase() == targetLower) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  ({
+    bool ok,
+    String? failedOp,
+    String? lastConfirmed,
+    Diagnostic? error,
+    int errorCode,
+  })
+  applyMigrationPlan(
+    MigrationPlan plan,
+    Map<String, InventoryDigestEntry> startInventory,
+  ) {
+    final rootCanonical = _checkoutPrefix();
+    // Revalidate every source record's path and raw byte digest before the
+    // first mutation.
+    for (final entry in startInventory.entries) {
+      final absPath = _resolveProjectRelative(entry.value.path);
+      final type = FileSystemEntity.typeSync(absPath, followLinks: false);
+      if (type != FileSystemEntityType.file) {
+        return (
+          ok: false,
+          failedOp: null,
+          lastConfirmed: null,
+          errorCode: 1,
+          error: Diagnostic(
+            location: entry.key,
+            rule: 'store.migration_changed',
+            reason:
+                'Record "${entry.key}" at "${entry.value.path}" changed or vanished before migration started.',
+            repair: 'Reload the store and re-run "dandori migrate-store".',
+          ),
+        );
+      }
+      final currentBytes = _readFileBytes(absPath, entry.key);
+      final currentDigest = sha256.convert(currentBytes).toString();
+      if (currentDigest != entry.value.sha256) {
+        return (
+          ok: false,
+          failedOp: null,
+          lastConfirmed: null,
+          errorCode: 1,
+          error: Diagnostic(
+            location: entry.key,
+            rule: 'store.migration_changed',
+            reason:
+                'Record "${entry.key}" at "${entry.value.path}" was edited before migration started.',
+            repair: 'Reload the store and re-run "dandori migrate-store".',
+          ),
+        );
+      }
+    }
+
+    String? lastConfirmed;
+    for (final op in plan.operations) {
+      final opLabel = '${op.from} -> ${op.to}';
+      final fromAbs = _resolveProjectRelative(op.from);
+      final toAbs = _resolveProjectRelative(op.to);
+      final fromType = FileSystemEntity.typeSync(fromAbs, followLinks: false);
+      final expectedType = op.kind == 'rename_dir'
+          ? FileSystemEntityType.directory
+          : FileSystemEntityType.file;
+      if (fromType == FileSystemEntityType.link) {
+        return (
+          ok: false,
+          failedOp: opLabel,
+          lastConfirmed: lastConfirmed,
+          errorCode: 1,
+          error: Diagnostic(
+            location: op.from,
+            rule: 'store.symlink',
+            reason: 'Source "${op.from}" is a link and will not be moved.',
+            repair: 'Remove the link and re-run "dandori migrate-store".',
+          ),
+        );
+      }
+      if (fromType != expectedType) {
+        return (
+          ok: false,
+          failedOp: opLabel,
+          lastConfirmed: lastConfirmed,
+          errorCode: 1,
+          error: Diagnostic(
+            location: op.from,
+            rule: 'store.migration_changed',
+            reason:
+                'Expected $expectedType at "${op.from}" before rename (last confirmed: ${lastConfirmed ?? 'none'}).',
+            repair: 'Reload the store and re-run "dandori migrate-store".',
+          ),
+        );
+      }
+      final resolvedSource = op.kind == 'rename_dir'
+          ? Directory(fromAbs).resolveSymbolicLinksSync()
+          : File(fromAbs).resolveSymbolicLinksSync();
+      if (!_isWithin(rootCanonical, resolvedSource)) {
+        return (
+          ok: false,
+          failedOp: opLabel,
+          lastConfirmed: lastConfirmed,
+          errorCode: 1,
+          error: Diagnostic(
+            location: op.from,
+            rule: 'store.symlink',
+            reason: 'Source "${op.from}" resolves outside the store root.',
+            repair: 'Store all records inside the project root.',
+          ),
+        );
+      }
+      if (op.kind == 'rename_dir' && _containsLinkRecursively(fromAbs)) {
+        return (
+          ok: false,
+          failedOp: opLabel,
+          lastConfirmed: lastConfirmed,
+          errorCode: 1,
+          error: Diagnostic(
+            location: op.from,
+            rule: 'store.symlink',
+            reason:
+                'Directory "${op.from}" contains a symbolic link or junction and will not be moved.',
+            repair: 'Replace the link with a real file or directory and retry.',
+          ),
+        );
+      }
+      if (_destinationOccupied(toAbs)) {
+        return (
+          ok: false,
+          failedOp: opLabel,
+          lastConfirmed: lastConfirmed,
+          errorCode: 1,
+          error: Diagnostic(
+            location: op.to,
+            rule: 'store.target_occupied',
+            reason:
+                'Destination "${op.to}" is already occupied (last confirmed: ${lastConfirmed ?? 'none'}).',
+            repair: 'Remove the conflicting entry and re-run "dandori migrate-store".',
+          ),
+        );
+      }
+
+      try {
+        faultHook?.call('migrate.rename', opLabel);
+        if (op.kind == 'rename_dir') {
+          Directory(fromAbs).renameSync(toAbs);
+        } else {
+          File(fromAbs).renameSync(toAbs);
+        }
+        faultHook?.call('migrate.ack', opLabel);
+        lastConfirmed = opLabel;
+      } on Object catch (error) {
+        return (
+          ok: false,
+          failedOp: opLabel,
+          lastConfirmed: lastConfirmed,
+          errorCode: 3,
+          error: Diagnostic(
+            location: op.from,
+            rule: 'store.migration_interrupted',
+            reason:
+                'Migration stopped during "$opLabel" (last confirmed: ${lastConfirmed ?? 'none'}): $error',
+            repair: 'Inspect the store and re-run "dandori migrate-store" to resume from the last confirmed step.',
+          ),
+        );
+      }
+    }
+
+    return (
+      ok: true,
+      failedOp: null,
+      lastConfirmed: lastConfirmed,
+      error: null,
+      errorCode: 0,
+    );
+  }
+
+  @override
+  ({List<Diagnostic> errors, int errorCode, String? indexAction})
+  reopenAndVerifyMigration(
+    Map<String, InventoryDigestEntry> startInventory,
+    MigrationPlan plan,
+    CheckRegistry registry,
+  ) {
+    final rootDir = Directory(_checkoutPrefix());
+    final dandoriDir = Directory(_join(rootDir.path, storeDirName));
+    final fresh = _MarkdownSnapshot.load(
+      rootDir: rootDir,
+      dandoriDir: dandoriDir,
+      codec: codec,
+      faultHook: faultHook,
+      sweepStaleTemps: false,
+    );
+    if (fresh.storeDiagnostics.isNotEmpty) {
+      return (errors: fresh.storeDiagnostics, errorCode: 1, indexAction: null);
+    }
+    final freshGraph = analyzeGraph(fresh.rows, codec, registry: registry);
+    if (!freshGraph.isValid) {
+      return (errors: freshGraph.diagnostics, errorCode: 1, indexAction: null);
+    }
+
+    final expectedFinalPaths = <String, String>{
+      for (final entry in startInventory.entries) entry.key: entry.value.path,
+      for (final mapping in plan.records) mapping.id: mapping.to,
+    };
+    final freshInventory = fresh.captureInventoryDigests();
+    if (freshInventory.length != startInventory.length ||
+        !freshInventory.keys.toSet().containsAll(startInventory.keys)) {
+      return (
+        errors: const [
+          Diagnostic(
+            location: storePlansDirName,
+            rule: 'store.migration_verify_failed',
+            reason: 'Post-migration record ID set does not match the starting inventory.',
+            repair: 'Inspect the store before publishing the index.',
+          ),
+        ],
+        errorCode: 3,
+        indexAction: null,
+      );
+    }
+
+    for (final entry in startInventory.entries) {
+      final id = entry.key;
+      final before = entry.value;
+      final after = freshInventory[id]!;
+      final expectedPath = expectedFinalPaths[id];
+      if (after.sha256 != before.sha256 ||
+          after.revision != before.revision ||
+          after.parent != before.parent ||
+          after.path != expectedPath) {
+        return (
+          errors: [
+            Diagnostic(
+              location: id,
+              rule: 'store.migration_verify_failed',
+              reason:
+                  'Post-migration verification mismatch for "$id" (expected "$expectedPath", found "${after.path}").',
+              repair: 'Inspect "$id" before publishing the index.',
+            ),
+          ],
+          errorCode: 3,
+          indexAction: null,
+        );
+      }
+    }
+
+    try {
+      final refresh = fresh.refreshIndex(freshGraph);
+      if (refresh.errors.isNotEmpty) {
+        return (errors: refresh.errors, errorCode: 1, indexAction: null);
+      }
+      return (
+        errors: const <Diagnostic>[],
+        errorCode: 0,
+        indexAction: refresh.action,
+      );
+    } on StorageException catch (error) {
+      return (
+        errors: [
+          Diagnostic(
+            location: storeIndexRelPath,
+            rule: 'store.index_write_failed',
+            reason:
+                'Migration moves verified, but refreshing "$storeIndexRelPath" failed: ${error.message}',
+            repair: 'Run "dandori reindex" to regenerate "$storeIndexRelPath".',
+          ),
+        ],
+        errorCode: 3,
+        indexAction: null,
+      );
+    }
   }
 
   String? _findRootPlanIdIn(String parentId, Map<String, Item> itemsById) {
