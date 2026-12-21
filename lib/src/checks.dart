@@ -249,6 +249,9 @@ class RegisteredCheck {
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
     this.nonNegatable = false,
+    this.requiresCycleOnSourceStep = false,
+    this.requiresCycleOnTargetStep = false,
+    this.requiresOptionalStructuredField = false,
   });
 
   final ReplayCheckFn? replay;
@@ -260,6 +263,9 @@ class RegisteredCheck {
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
   final bool nonNegatable;
+  final bool requiresCycleOnSourceStep;
+  final bool requiresCycleOnTargetStep;
+  final bool requiresOptionalStructuredField;
 }
 
 class ReadStepContext {
@@ -428,6 +434,31 @@ class CheckRegistry {
             }
           }
         }
+        var optionalStructuredFieldCount = 0;
+        for (final fieldName in transition.optionalFields) {
+          if (!workflow.evidenceFields.containsKey(fieldName)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'references unknown optional evidence field "$fieldName".',
+            );
+          }
+          if (transition.requiredFields.contains(fieldName)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'cannot list "$fieldName" in both requiredFields and optionalFields.',
+            );
+          }
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.structuredJson) {
+            optionalStructuredFieldCount++;
+          }
+        }
+        if (optionalStructuredFieldCount > 1) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'declares multiple optional structuredJson evidence fields.',
+          );
+        }
         var structuredFieldCount = 0;
         for (final fieldName in transition.requiredFields) {
           if (workflow.evidenceFields[fieldName]?.kind ==
@@ -452,6 +483,13 @@ class CheckRegistry {
           }
           if (check.requiresInteractiveTerminal) {
             requiresTerminal = true;
+          }
+          if (check.requiresOptionalStructuredField &&
+              optionalStructuredFieldCount != 1) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'guard "$checkName" requires exactly one optional structuredJson evidence field.',
+            );
           }
         }
         if (requiresTerminal &&
@@ -854,8 +892,21 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     ),
     'reviewVerdict': RegisteredCheck(
       nonNegatable: true,
+      requiresCycleOnSourceStep: true,
       replay: replayReviewVerdict,
       prepare: prepareReviewVerdict,
+    ),
+    'reviewCycleSubmit': RegisteredCheck(
+      nonNegatable: true,
+      requiresCycleOnTargetStep: true,
+      requiresOptionalStructuredField: true,
+      replay: replayReviewCycleSubmit,
+      prepare: prepareReviewCycleSubmit,
+    ),
+    'reviewCycleVerdict': RegisteredCheck(
+      nonNegatable: true,
+      requiresCycleOnSourceStep: true,
+      replay: replayReviewCycleVerdict,
     ),
     'reviewAdvice': RegisteredCheck(
       nonNegatable: true,
@@ -887,6 +938,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     ),
     'codeReviewVerdict': RegisteredCheck(
       nonNegatable: true,
+      requiresCycleOnSourceStep: true,
       replay: replayCodeReviewVerdict,
       prepareAsync: prepareCodeReviewVerdictAsync,
     ),

@@ -19,6 +19,9 @@ import 'yaml_subset.dart';
 final RegExp validWorkflowIdPattern = RegExp(
   r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$',
 );
+final RegExp validEvidenceFieldIdPattern = RegExp(
+  r'^[a-z][A-Za-z0-9]*(?:-[a-z0-9]+)*$',
+);
 final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
 final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
@@ -80,6 +83,7 @@ const Set<String> _workflowTopLevelKeys = {
   'ratingScales',
   'reviewers',
   'raiseRules',
+  'reviewCycles',
   'kinds',
   'steps',
   'gates',
@@ -143,6 +147,7 @@ const Set<String> _stepKeys = {
   'skill',
   'selection',
   'choices',
+  'cycle',
   'roundLimit',
   'release',
   'triggers',
@@ -155,6 +160,7 @@ const Set<String> _transitionKeys = {
   'edges',
   'guards',
   'requiredFields',
+  'optionalFields',
   'bootstrapExtraFields',
   'lockEffect',
   'verdictRole',
@@ -229,6 +235,7 @@ const Set<String> _evidenceFieldKeys = {
 };
 const Set<String> _readCommandKeys = {'id', 'command', 'step', 'options'};
 const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
+const Set<String> _reviewCycleKeys = {'rounds', 'legacyRounds'};
 const Set<String> _reviewerAttachmentKeys = {'id', 'step', 'when', 'rank'};
 const Set<String> _stepChoiceKeys = {'id'};
 const Set<String> _raiseRuleKeys = {
@@ -615,7 +622,7 @@ class _ParsedStep {
     required this.triggerNodes,
   });
 
-  final StepSpec spec;
+  StepSpec spec;
   final YamlMapNode node;
   final List<YamlMapNode> triggerNodes;
 }
@@ -1190,7 +1197,14 @@ class _WorkflowCompiler {
       for (final item in evNode.items) {
         final map = _asMap(item, 'evidenceFields');
         _checkClosedKeys(map, _evidenceFieldKeys, 'evidenceField');
-        final id = _reqId(map, 'id', 'evidenceField');
+        final idNode = map['id'];
+        final id = _reqString(map, 'id');
+        if (!validEvidenceFieldIdPattern.hasMatch(id)) {
+          _fail(
+            idNode!,
+            'Invalid ID "$id" in evidenceField; expected an ASCII identifier starting with a lowercase letter.',
+          );
+        }
         if (evidenceFields.containsKey(id)) {
           _fail(map, 'Duplicate evidenceField ID "$id".');
         }
@@ -2232,6 +2246,57 @@ class _WorkflowCompiler {
       }
     }
 
+    // Parse optional reviewCycles map.
+    final reviewCycles = <String, ReviewCycleSpec>{};
+    final reviewCycleNodes = <String, YamlMapNode>{};
+    final cyclesRaw = root['reviewCycles'];
+    if (cyclesRaw != null) {
+      final cyclesMap = _asMap(cyclesRaw, 'reviewCycles');
+      for (final entry in cyclesMap.entries.entries) {
+        final cid = entry.key;
+        if (!validWorkflowIdPattern.hasMatch(cid)) {
+          _fail(
+            cyclesMap,
+            'Review cycle ID "$cid" must match ${validWorkflowIdPattern.pattern}.',
+          );
+        }
+        final cmap = _asMap(entry.value, 'reviewCycles.$cid');
+        _checkClosedKeys(cmap, _reviewCycleKeys, 'reviewCycles.$cid');
+        int? rounds;
+        if (cmap.entries.containsKey('rounds')) {
+          final rNode = cmap['rounds']!;
+          if (rNode is! YamlScalarNode ||
+              rNode.value is! int ||
+              (rNode.value as int) <= 0) {
+            _fail(
+              rNode,
+              'Review cycle "$cid" rounds must be a positive integer.',
+            );
+          }
+          rounds = rNode.value as int;
+        }
+        int? legacyRounds;
+        if (cmap.entries.containsKey('legacyRounds')) {
+          final lNode = cmap['legacyRounds']!;
+          if (lNode is! YamlScalarNode ||
+              lNode.value is! int ||
+              (lNode.value as int) <= 0) {
+            _fail(
+              lNode,
+              'Review cycle "$cid" legacyRounds must be a positive integer.',
+            );
+          }
+          legacyRounds = lNode.value as int;
+        }
+        reviewCycles[cid] = ReviewCycleSpec(
+          id: cid,
+          rounds: rounds,
+          legacyRounds: legacyRounds,
+        );
+        reviewCycleNodes[cid] = cmap;
+      }
+    }
+
     // Parse steps.
     final stepsNode = _reqList(root, 'steps');
     if (stepsNode.items.isEmpty) {
@@ -2320,13 +2385,19 @@ class _WorkflowCompiler {
           choices.add(cid);
         }
       }
-      final roundLimitNode = smap['roundLimit'];
-      final roundLimit = _optInt(smap, 'roundLimit');
-      if (roundLimit != null && roundLimit <= 0) {
-        _fail(
-          roundLimitNode!,
-          'Step "$id" roundLimit must be a positive integer.',
-        );
+      final cycle = _optString(smap, 'cycle');
+      int? roundLimit;
+      if (smap.entries.containsKey('roundLimit')) {
+        final roundLimitNode = smap['roundLimit']!;
+        if (roundLimitNode is! YamlScalarNode ||
+            roundLimitNode.value is! int ||
+            (roundLimitNode.value as int) <= 0) {
+          _fail(
+            roundLimitNode,
+            'Step "$id" roundLimit must be a positive integer.',
+          );
+        }
+        roundLimit = roundLimitNode.value as int;
       }
       final release = _optString(smap, 'release');
       final parsedTriggers = _parseTriggers(
@@ -2343,6 +2414,7 @@ class _WorkflowCompiler {
         skill: skillId,
         selection: selection,
         choices: List<String>.unmodifiable(choices),
+        cycle: cycle,
         roundLimit: roundLimit,
         release: release,
         triggers: List<TriggerSpec>.unmodifiable([
@@ -2484,11 +2556,39 @@ class _WorkflowCompiler {
     }
 
     for (final ps in stepsById.values) {
+      if (ps.spec.roundLimit != null && ps.spec.cycle == null) {
+        _fail(
+          ps.node['roundLimit'] ?? ps.node,
+          'Step "${ps.spec.id}" roundLimit requires a cycle binding.',
+        );
+      }
+      if (ps.spec.cycle != null) {
+        final cycleSpec = reviewCycles[ps.spec.cycle!];
+        if (cycleSpec == null) {
+          _fail(
+            ps.node['cycle'] ?? ps.node,
+            'Step "${ps.spec.id}" references unknown review cycle "${ps.spec.cycle}".',
+          );
+        }
+        if (cycleSpec.legacyRounds == null) {
+          _fail(
+            reviewCycleNodes[cycleSpec.id]!,
+            'Review cycle "${cycleSpec.id}" referenced by step "${ps.spec.id}" must declare a positive integer legacyRounds.',
+          );
+        }
+        final effectiveLimit = ps.spec.roundLimit ?? cycleSpec.rounds;
+        if (effectiveLimit == null) {
+          _fail(
+            ps.node,
+            'Step "${ps.spec.id}" must declare roundLimit or reference cycle "${cycleSpec.id}" with positive integer rounds.',
+          );
+        }
+        ps.spec = ps.spec.copyWith(roundLimit: effectiveLimit);
+      }
       final attached = attachmentsByStep[ps.spec.id] ?? const [];
       final hasReviewPolicy =
           ps.spec.selection != null ||
           ps.spec.choices.isNotEmpty ||
-          ps.spec.roundLimit != null ||
           ps.spec.release != null ||
           attached.isNotEmpty;
       if (hasReviewPolicy) {
@@ -2499,10 +2599,10 @@ class _WorkflowCompiler {
             'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
           );
         }
-        if (ps.spec.roundLimit == null) {
+        if (ps.spec.cycle == null) {
           _fail(
             ps.node,
-            'Review step "${ps.spec.id}" must declare a positive integer roundLimit.',
+            'Review step "${ps.spec.id}" must declare a cycle binding.',
           );
         }
         if (ps.spec.release == null) {
@@ -2999,6 +3099,30 @@ class _WorkflowCompiler {
           );
         }
       }
+      final optFieldsNode = _optList(tmap, 'optionalFields');
+      final optionalFields = optFieldsNode == null
+          ? const <String>{}
+          : Set<String>.unmodifiable(
+              _stringList(
+                optFieldsNode,
+                'transition "$tid" optionalFields',
+                unique: true,
+              ),
+            );
+      for (final ef in optionalFields) {
+        if (!evidenceFields.containsKey(ef)) {
+          _fail(
+            optFieldsNode!,
+            'Transition "$tid" references unknown optionalField "$ef".',
+          );
+        }
+        if (requiredFields.contains(ef)) {
+          _fail(
+            optFieldsNode!,
+            'Transition "$tid" cannot list "$ef" in both requiredFields and optionalFields.',
+          );
+        }
+      }
       final bootFieldsNode = _optList(tmap, 'bootstrapExtraFields');
       final bootstrapExtraFields = bootFieldsNode == null
           ? const <String>{}
@@ -3205,6 +3329,7 @@ class _WorkflowCompiler {
         successNote: successNote,
         actor: actor,
         requiredFields: requiredFields,
+        optionalFields: optionalFields,
         bootstrapExtraFields: bootstrapExtraFields,
         lockEffect: lockEffect,
         verdictRole: verdictRole,
@@ -3664,6 +3789,7 @@ class _WorkflowCompiler {
       steps: Map<String, StepSpec>.unmodifiable({
         for (final entry in stepsById.entries) entry.key: entry.value.spec,
       }),
+      reviewCycles: Map<String, ReviewCycleSpec>.unmodifiable(reviewCycles),
       providers: List<String>.unmodifiable(providers),
       skills: List<SkillSpec>.unmodifiable(skills),
       levels: List<LevelSpec>.unmodifiable(levels),
@@ -3783,6 +3909,31 @@ class _WorkflowCompiler {
             gnode,
             'Guard "${guard.id}" ("${guard.name}") accepts no parameters.',
           );
+        }
+        if (core.requiresCycleOnSourceStep) {
+          for (final edge in pt.spec.edges) {
+            final fromStep = parsed.stepsById[edge.fromStep];
+            if (fromStep != null && fromStep.spec.cycle == null) {
+              _fail(
+                fromStep.node,
+                'Step "${fromStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
+              );
+            }
+          }
+        }
+        if (core.requiresCycleOnTargetStep) {
+          for (final edge in pt.spec.edges) {
+            final toStepId = edge.toStep;
+            if (toStepId != null) {
+              final toStep = parsed.stepsById[toStepId];
+              if (toStep != null && toStep.spec.cycle == null) {
+                _fail(
+                  toStep.node,
+                  'Step "${toStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
+                );
+              }
+            }
+          }
         }
       }
       _validateTriggerList(

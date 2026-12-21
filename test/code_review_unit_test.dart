@@ -215,22 +215,33 @@ void main() {
     expect(c.status, 'custom-handoff');
   });
 
-  test('loader refuses review step missing roundLimit or release', () async {
+  test('loader refuses a code review step missing its release', () async {
+    final workflow = parseWorkflowYaml((
+      name: 'default.yaml',
+      bytes: bundledWorkflowBytes,
+    ));
+    final step = rows(
+      workflow,
+      'steps',
+    ).singleWhere((s) => s['id'] == 'story-review');
+    final withoutRelease = Map<String, Object?>.from(step);
+    expect(withoutRelease.remove('release'), isNotNull);
+    final withReleasePatch = layer('''
+  - {op: remove, path: "steps[id=story-review]"}
+  - {op: append, path: steps, value: ${jsonEncode(step)}}''');
+    final missingReleasePatch = layer('''
+  - {op: remove, path: "steps[id=story-review]"}
+  - {op: append, path: steps, value: ${jsonEncode(withoutRelease)}}''');
+    await loadWorkflow(patches: [withReleasePatch]);
     await expectLater(
-      loadWorkflow(
-        patches: [
-          layer('  - {op: remove, path: "steps[id=story-review].roundLimit"}'),
-        ],
+      loadWorkflow(patches: [missingReleasePatch]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('story-review'), contains('release')),
+        ),
       ),
-      throwsA(isA<FormatException>()),
-    );
-    await expectLater(
-      loadWorkflow(
-        patches: [
-          layer('  - {op: remove, path: "steps[id=story-review].release"}'),
-        ],
-      ),
-      throwsA(isA<FormatException>()),
     );
   });
 
