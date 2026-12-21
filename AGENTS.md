@@ -6,6 +6,25 @@ Once the CLI exists, call `dandori next` to find the first ready task. Read its 
 
 Never run `dandori accept` for the owner or supply the confirmation. Ask the owner to review the passing revision and confirm it at a terminal. Local acceptance records an attestation, not proof of identity.
 
+## Golden rule
+
+Never hard-code Dandori's default workflow into core graph execution. The engine must run whatever workflow it receives.
+Plans, epics, stories, tasks, reviewers, review rounds, depth, PR publication, retrospectives and the roadmap belong in the default workflow (`lib/workflows/default.yaml`), its skills and its plugins.
+
+In review, a change that bakes a default-workflow concept into the engine is a blocking finding. Look for these patterns:
+
+- Built-in engine checks enforce the default review or acceptance rules.
+- The schema or loader accepts only the default roles, values or record shapes.
+- `show`, `next` or `prime` reads review state directly from the default workflow's replay or runs its triage rules.
+- A generic transition creates one task for each rated bullet in a quick change's `Work` section.
+- Graph validation enforces test locks, or the engine assumes test files end in `_test.dart`.
+- The codec or graph requires the default plan's section formats or design blocks.
+- CLI options, storage paths or messages call every root a plan or every child a task.
+- The generic patcher makes an exception for a default field.
+- The engine reserves event keys for default-workflow evidence such as a review round limit.
+
+Move the rule into workflow data, a registered default-workflow module, a skill or a plugin.
+
 ## Development tools
 
 The first implementation will add `mise.toml` with a pinned Dart SDK. Once it exists, run all project commands as mise tasks. Use `mise run setup` for dependencies and development skills. Orca runs `mise run setup` automatically on new worktrees via `orca.yaml`. Use `mise run skills` to install the pinned selection from the official Dart skills repository.
