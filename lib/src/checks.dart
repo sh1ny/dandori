@@ -372,6 +372,8 @@ class CheckRegistry {
     'replace',
     'setup',
     'approval-request',
+    'reindex',
+    'migrate-store',
   };
 
   /// Verifies that every check and read step referenced by [workflow] is

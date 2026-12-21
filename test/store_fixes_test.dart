@@ -12,6 +12,14 @@ void main() {
         await snapshot.create(plan());
         await snapshot.create(work(first));
       });
+      final reindexed = await runDandori(
+        ['reindex', '--json'],
+        store: store,
+        now: () => DateTime.utc(2028, 3, 1),
+        terminal: Session(),
+        readText: (_) async => const [],
+      );
+      expect(reindexed.code, 0, reason: reindexed.out);
 
       final planDir = record(root).parent;
       final stalePlanTemp = File.fromUri(
