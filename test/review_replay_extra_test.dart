@@ -81,15 +81,42 @@ void main() {
 
     final c = await Scene.open(
       patches: [
-        layer('  - {op: set, path: reviewCycles.code.rounds, value: 1}'),
+        layer(
+          '''
+  - {op: set, path: reviewCycles.code.rounds, value: 1}
+  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-handoff]"}
+  - {op: remove, path: "transitions[id=story-v2-request-code].edges[id=to-decision]"}''',
+        ),
       ],
     );
     await c.submit();
     await c.verdict(request: true, findings: [issue()]);
-    expect(c.status, 'handoff');
+    expect(c.status, 'fixing');
     final codeWritesBefore = c.s.store.writes;
-    refused(await c.submit(code: 1), 'states.transition');
+    refused(await c.submit(code: 1), 'code_review.round_limit');
     expect(c.s.store.writes, codeWritesBefore);
+  });
+
+  test('bootstrapped review withdrawn before verdict stays unpinned on legacyRounds', () async {
+    final workflow = await loadWorkflow(
+      patches: [
+        layer('''
+  - {op: set, path: reviewCycles.plan.rounds, value: 5}
+  - {op: set, path: reviewCycles.plan.legacyRounds, value: 1}'''),
+      ],
+    );
+    final s = Project(workflow, [reviewPlan()]);
+    await s.write('withdraw', planId, agent: author);
+    await resubmit(s);
+    expect(history(s.item(planId)).last, isNot(contains('cyclePolicy')));
+    await verdict(s);
+    await s.write('revise', planId, agent: author);
+    final writesBefore = s.store.writes;
+    refused(
+      await s.write('submit', planId, agent: author, code: 1),
+      'review.round_limit',
+    );
+    expect(s.store.writes, writesBefore);
   });
 
   test('replay rejects unknown keys alongside optional cyclePolicy', () async {

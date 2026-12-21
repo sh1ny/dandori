@@ -206,6 +206,66 @@ _analyzeCompletedChildTasks(GraphSnapshot graph, String storyId) {
   );
 }
 
+StepSpec? _codeReviewStepForKind(
+  Workflow workflow,
+  KindSpec kindSpec,
+  Fields? pinnedPolicy,
+) {
+  final stepId = pinnedPolicy?['step'];
+  if (stepId is String) {
+    final byId = workflow.steps[stepId];
+    if (byId != null) return byId;
+  }
+  for (final step in kindSpec.stepsByStatus.values) {
+    if (step.release != null) return step;
+  }
+  return null;
+}
+
+({int? roundLimit, String? release}) _effectiveCodePolicy({
+  required Workflow workflow,
+  required KindSpec kindSpec,
+  required CodeReviewReplayState? state,
+}) {
+  final policy = state?.pinnedPolicy;
+  final reviewStep = _codeReviewStepForKind(workflow, kindSpec, policy);
+  final cycleLegacy = reviewStep?.cycle == null
+      ? null
+      : workflow.reviewCycles[reviewStep!.cycle!]?.legacyRounds;
+  final int? roundLimit;
+  if (policy != null && policy.containsKey('roundLimit')) {
+    final raw = policy['roundLimit'];
+    roundLimit = raw is int ? raw : null;
+  } else {
+    roundLimit = cycleLegacy;
+  }
+  final String? release = (policy != null && policy['release'] is String)
+      ? policy['release'] as String
+      : reviewStep?.release;
+  return (roundLimit: roundLimit, release: release);
+}
+
+bool _shouldEnterCodeRelease({
+  required Workflow workflow,
+  required KindSpec kindSpec,
+  required CodeReviewReplayState? state,
+  required String? targetStepId,
+}) {
+  final eff = _effectiveCodePolicy(
+    workflow: workflow,
+    kindSpec: kindSpec,
+    state: state,
+  );
+  final batchRound = (state == null || state.batchRound == 0)
+      ? 1
+      : state.batchRound;
+  return targetStepId != null &&
+      eff.roundLimit != null &&
+      eff.release != null &&
+      batchRound >= eff.roundLimit! &&
+      eff.release == targetStepId;
+}
+
 StepSpec? _reviewStepForTransition(
   KindSpec kindSpec,
   TransitionSpec transition,
@@ -621,48 +681,55 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
 
   // Snapshot policy and normalized skill instructions on first submission;
   // reuse the pinned policy snapshot on resubmissions so later patches cannot
-  // alter an in-flight review.
+  // alter an in-flight review. For legacy submissions without a pinned policy,
+  // synthesize fallback settings from the bound cycle's legacyRounds and the
+  // workflow's release binding without rewriting the historical pin.
   final bool isFirstSubmission = prev == null || !prev.hasSubmitted;
+  Fields buildWorkflowPolicySnapshot({required int? roundLimit}) =>
+      <String, Object?>{
+        'step': reviewStep.id,
+        'selection': reviewStep.selection ?? 'default',
+        'choices': reviewStep.choices,
+        'roundLimit': roundLimit,
+        'release': reviewStep.release,
+        'levels': <String, int>{for (final l in workflow.levels) l.id: l.rank},
+        'reviewers': [
+          for (final r in attachedForStep)
+            <String, Object?>{
+              'id': r.id,
+              'when': r.attachmentForStep(reviewStep.id)!.when,
+              if (r.attachmentForStep(reviewStep.id)!.rank != null)
+                'rank': r.attachmentForStep(reviewStep.id)!.rank,
+              'skill': <String, Object?>{
+                'id': workflow.skillById(r.skill)!.id,
+                'version': workflow.skillById(r.skill)!.version,
+                'sha256': workflow.skillById(r.skill)!.sha256,
+                'instructions': workflow.skillById(r.skill)!.instructions!,
+              },
+            },
+        ],
+        'raiseRules': [
+          for (final rr in workflow.raiseRules)
+            <String, Object?>{
+              'id': rr.id,
+              'kind': rr.kind,
+              'level': rr.level,
+              if (rr.threshold != null) 'threshold': rr.threshold,
+              if (rr.segments.isNotEmpty) 'segments': rr.segments,
+              if (rr.paths.isNotEmpty) 'paths': rr.paths,
+              if (rr.literal != null) 'literal': rr.literal,
+              if (rr.trigger != null) 'trigger': rr.trigger,
+            },
+        ],
+      };
   final Fields policySnapshot = isFirstSubmission
-      ? <String, Object?>{
-          'step': reviewStep.id,
-          'selection': reviewStep.selection ?? 'default',
-          'choices': reviewStep.choices,
-          'roundLimit': reviewStep.roundLimit,
-          'release': reviewStep.release,
-          'levels': <String, int>{
-            for (final l in workflow.levels) l.id: l.rank,
-          },
-          'reviewers': [
-            for (final r in attachedForStep)
-              <String, Object?>{
-                'id': r.id,
-                'when': r.attachmentForStep(reviewStep.id)!.when,
-                if (r.attachmentForStep(reviewStep.id)!.rank != null)
-                  'rank': r.attachmentForStep(reviewStep.id)!.rank,
-                'skill': <String, Object?>{
-                  'id': workflow.skillById(r.skill)!.id,
-                  'version': workflow.skillById(r.skill)!.version,
-                  'sha256': workflow.skillById(r.skill)!.sha256,
-                  'instructions': workflow.skillById(r.skill)!.instructions!,
-                },
-              },
-          ],
-          'raiseRules': [
-            for (final rr in workflow.raiseRules)
-              <String, Object?>{
-                'id': rr.id,
-                'kind': rr.kind,
-                'level': rr.level,
-                if (rr.threshold != null) 'threshold': rr.threshold,
-                if (rr.segments.isNotEmpty) 'segments': rr.segments,
-                if (rr.paths.isNotEmpty) 'paths': rr.paths,
-                if (rr.literal != null) 'literal': rr.literal,
-                if (rr.trigger != null) 'trigger': rr.trigger,
-              },
-          ],
-        }
-      : prev.pinnedPolicy!;
+      ? buildWorkflowPolicySnapshot(roundLimit: reviewStep.roundLimit)
+      : (prev.pinnedPolicy ??
+            buildWorkflowPolicySnapshot(
+              roundLimit: reviewStep.cycle == null
+                  ? null
+                  : workflow.reviewCycles[reviewStep.cycle!]?.legacyRounds,
+            ));
 
   // Select reviewers in pinned policy declaration order, preserving earlier
   // reviewers monotonically with carry-over reasons.
@@ -780,6 +847,21 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       ? 1
       : (prev.batchRound == 0 ? 1 : prev.batchRound);
 
+  if (!isFirstSubmission) {
+    final eff = _effectiveCodePolicy(
+      workflow: workflow,
+      kindSpec: kindSpec,
+      state: prev,
+    );
+    if (eff.roundLimit != null && nextBatchRound > eff.roundLimit!) {
+      return fail(
+        'code_review.round_limit',
+        'Batch round $nextBatchRound exceeds pinned round limit ${eff.roundLimit}.',
+        'Reassign or authorize a new batch before submitting again.',
+      );
+    }
+  }
+
   final report = <String, Object?>{
     'base': base,
     'candidate': candidate,
@@ -857,6 +939,70 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
   if (lockProofErr != null) return lockProofErr;
 
   final st = _stateFor(ctx.state);
+  final expectedRound = st.hasSubmitted ? st.completedRounds + 1 : 1;
+  if (round != expectedRound) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report.round',
+      rule: 'code_review.invalid_round',
+      reason:
+          'submit-code round $round does not match expected round $expectedRound.',
+      repair: 'Restore sequential code review round numbering.',
+    );
+  }
+  final expectedBatchRound = st.hasSubmitted
+      ? (st.batchRound == 0 ? 1 : st.batchRound)
+      : 1;
+  if (batchRound != expectedBatchRound) {
+    return Diagnostic(
+      location: ctx.id,
+      field: '${ctx.fieldLabel}.report.batchRound',
+      rule: 'code_review.invalid_batch_round',
+      reason:
+          'submit-code batchRound $batchRound does not match expected batch round $expectedBatchRound.',
+      repair: 'Restore consistent batchRound numbering.',
+    );
+  }
+
+  if (report.containsKey('policy')) {
+    final rawPolicy = report['policy'];
+    if (rawPolicy is! Map<String, Object?>) {
+      return Diagnostic(
+        location: ctx.id,
+        field: '${ctx.fieldLabel}.report.policy',
+        rule: 'code_review.invalid_policy',
+        reason: 'submit-code report.policy must be a JSON object.',
+        repair: 'Restore a valid submit-code policy object.',
+      );
+    }
+    if (rawPolicy.containsKey('roundLimit')) {
+      final rl = rawPolicy['roundLimit'];
+      if (rl is! int || rl <= 0) {
+        return Diagnostic(
+          location: ctx.id,
+          field: '${ctx.fieldLabel}.report.policy.roundLimit',
+          rule: 'code_review.invalid_policy',
+          reason: 'submit-code report.policy.roundLimit must be a positive integer.',
+          repair:
+              'Restore a positive integer roundLimit in submit-code policy.',
+        );
+      }
+    }
+    if (rawPolicy.containsKey('release')) {
+      final rel = rawPolicy['release'];
+      if (rel is! String || rel.trim().isEmpty) {
+        return Diagnostic(
+          location: ctx.id,
+          field: '${ctx.fieldLabel}.report.policy.release',
+          rule: 'code_review.invalid_policy',
+          reason:
+              'submit-code report.policy.release must be a nonblank string.',
+          repair: 'Restore a valid release step ID in submit-code policy.',
+        );
+      }
+    }
+  }
+
   final reviewerIds = <String>{
     for (final r in reviewers)
       if (r is Map<String, Object?> && r['id'] is String) r['id'] as String,
@@ -1649,18 +1795,17 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
   }
 
   final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
-  final policy = state.pinnedPolicy;
-  final limit = policy?['roundLimit'] as int?;
-  final configuredRelease = policy?['release'] as String?;
-  final batchRound = state.batchRound == 0 ? 1 : state.batchRound;
+  final kindSpec = ctx.graph.kindOf(ctx.id);
   final entersRelease =
       verdictRole == VerdictRole.request &&
-      limit != null &&
-      configuredRelease != null &&
-      batchRound >= limit &&
       ctx.transition.edges.any(
         (edge) =>
-            edge.toStep == configuredRelease &&
+            _shouldEnterCodeRelease(
+              workflow: ctx.graph.workflow,
+              kindSpec: kindSpec,
+              state: state,
+              targetStepId: edge.toStep,
+            ) &&
             edge.gates.any((gid) {
               final gate = ctx.graph.workflow.gates[gid];
               return gate != null &&
@@ -1688,7 +1833,6 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
 
   final isPass = verdictRole == VerdictRole.pass;
   Fields? passTestLockProof;
-  final kindSpec = ctx.graph.kindOf(ctx.id);
   if (isPass && kindSpec.testLock != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
@@ -2389,8 +2533,13 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
   }
 
   final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
-  final releaseStepId = st.pinnedPolicy?['release'];
-  final releaseStatus = releaseStepId is String
+  final eff = _effectiveCodePolicy(
+    workflow: ctx.workflow,
+    kindSpec: ctx.kindSpec,
+    state: st,
+  );
+  final releaseStepId = eff.release;
+  final releaseStatus = releaseStepId != null
       ? ctx.workflow.steps[releaseStepId]?.status
       : null;
   final entersRelease =
@@ -2469,22 +2618,28 @@ Map<String, int>? _levelRanksFromPolicy(Fields policy) {
 Diagnostic? checkCodeReviewReleaseGate(SnapshotCheckContext ctx) {
   final targetStepId = ctx.edgeDestinationStepId;
   final state = codeReviewStateOf(ctx.graph, ctx.id);
-  final policy = state?.pinnedPolicy;
-  final limit = policy?['roundLimit'] as int?;
-  final configuredRelease = policy?['release'] as String?;
-  final batchRound = state?.batchRound ?? 1;
-  if (targetStepId != null &&
-      limit != null &&
-      configuredRelease != null &&
-      batchRound >= limit &&
-      configuredRelease == targetStepId) {
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  if (_shouldEnterCodeRelease(
+    workflow: ctx.graph.workflow,
+    kindSpec: kindSpec,
+    state: state,
+    targetStepId: targetStepId,
+  )) {
     return null;
   }
+  final eff = _effectiveCodePolicy(
+    workflow: ctx.graph.workflow,
+    kindSpec: kindSpec,
+    state: state,
+  );
+  final batchRound = (state == null || state.batchRound == 0)
+      ? 1
+      : state.batchRound;
   return Diagnostic(
     location: ctx.id,
     rule: 'code_review.release_not_reached',
     reason:
-        'Batch round $batchRound has not reached pinned release target "$targetStepId" (pinned limit $limit, pinned release "$configuredRelease").',
+        'Batch round $batchRound has not reached pinned release target "$targetStepId" (effective limit ${eff.roundLimit}, effective release "${eff.release}").',
     repair: 'Continue fixing until the pinned round limit is reached.',
   );
 }
@@ -2647,8 +2802,13 @@ Diagnostic? replayCodeReviewRevise(ReplayCheckContext ctx) {
   st.latestPassPosition = null;
   st.latestPassCandidate = null;
   st.latestPassTreeDigest = null;
-  final releaseStepId = st.pinnedPolicy?['release'];
-  final releaseStatus = releaseStepId is String
+  final eff = _effectiveCodePolicy(
+    workflow: ctx.workflow,
+    kindSpec: ctx.kindSpec,
+    state: st,
+  );
+  final releaseStepId = eff.release;
+  final releaseStatus = releaseStepId != null
       ? ctx.workflow.steps[releaseStepId]?.status
       : null;
   if (ctx.event['to'] != releaseStatus) {

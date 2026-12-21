@@ -3109,7 +3109,6 @@ class _WorkflowCompiler {
                 unique: true,
               ),
             );
-      var optionalStructuredCount = 0;
       for (final ef in optionalFields) {
         if (!evidenceFields.containsKey(ef)) {
           _fail(
@@ -3123,15 +3122,6 @@ class _WorkflowCompiler {
             'Transition "$tid" cannot list "$ef" in both requiredFields and optionalFields.',
           );
         }
-        if (evidenceFields[ef]?.kind == EvidenceKind.structuredJson) {
-          optionalStructuredCount++;
-        }
-      }
-      if (optionalStructuredCount > 1) {
-        _fail(
-          optFieldsNode!,
-          'Transition "$tid" cannot declare multiple optional structuredJson evidence fields.',
-        );
       }
       final bootFieldsNode = _optList(tmap, 'bootstrapExtraFields');
       final bootstrapExtraFields = bootFieldsNode == null
@@ -3929,21 +3919,6 @@ class _WorkflowCompiler {
                 'Step "${fromStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
               );
             }
-          }
-        }
-        if (core.requiresOptionalStructuredField) {
-          final optionalStructuredCount = pt.spec.optionalFields
-              .where(
-                (f) =>
-                    workflow.evidenceFields[f]?.kind ==
-                    EvidenceKind.structuredJson,
-              )
-              .length;
-          if (optionalStructuredCount != 1) {
-            _fail(
-              gnode,
-              'Transition "${pt.id}" guard "${guard.id}" requires exactly one optional structuredJson evidence field.',
-            );
           }
         }
         if (core.requiresCycleOnTargetStep) {
