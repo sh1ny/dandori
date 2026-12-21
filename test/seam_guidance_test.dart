@@ -23,6 +23,15 @@ void desk(Fields row) {
 }
 
 void main() {
+  Matcher conflict(String rule, String path) => throwsA(
+    isA<FormatException>()
+        .having((e) => e.message, 'rule', contains(rule))
+        .having(
+          (e) => e.message.replaceAll(rule, ''),
+          'offending slot or rule',
+          contains(path),
+        ),
+  );
   test('the read binding selects a declared role, not the module', () async {
     expect(
       ModuleTarget.values.map((t) => t.name),
@@ -70,7 +79,7 @@ void main() {
     final yaml = newsroom.replaceFirst('[press]', '[press, copy]');
     await expectLater(
       loadPress(yaml: yaml, catalog: [peer('consult_desk'), press()]),
-      throwsFormatException,
+      conflict('modules.duplicate_rule', 'consult_desk'),
     );
     final runner = await loadPress(
       yaml: yaml,
@@ -179,12 +188,12 @@ void main() {
       ]) {
         await expectLater(
           loadPress(catalog: [press(field: name)]),
-          throwsFormatException,
+          conflict('modules.reserved_slot', name),
         );
       }
       await expectLater(
         loadPress(catalog: [press(anchor: 'unknown_anchor')]),
-        throwsFormatException,
+        conflict('modules.unknown_anchor', 'unknown_anchor'),
       );
       final peer = WorkflowModule(
         id: 'copy',
@@ -204,7 +213,7 @@ void main() {
           yaml: newsroom.replaceFirst('[press]', '[press, copy]'),
           catalog: [press(), peer],
         ),
-        throwsFormatException,
+        conflict('modules.duplicate_slot', 'deskCode'),
       );
     },
   );

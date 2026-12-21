@@ -1,17 +1,17 @@
 import 'support/seam_press.dart';
 
 void main() {
+  Matcher located(String rule, String path, {String? file = 'fiction.yaml'}) =>
+      throwsA(
+        isA<FormatException>()
+            .having((e) => e.message, 'rule', contains(rule))
+            .having(
+              (e) => e.message.replaceAll(rule, ''),
+              'located path',
+              allOf([contains(path), if (file != null) contains(file)]),
+            ),
+      );
   test('schema ownership, references and patched scalar errors identify rule, source and path', () async {
-    Matcher located(String rule, String path, {String file = 'fiction.yaml'}) =>
-        throwsA(
-          isA<FormatException>()
-              .having((e) => e.message, 'rule', contains(rule))
-              .having(
-                (e) => e.message.replaceAll(rule, ''),
-                'located path',
-                allOf(contains(path), contains(file)),
-              ),
-        );
     final peer = WorkflowModule(
       id: 'copy',
       workflowFields: {'desk': (node) => node.value as String},
@@ -64,7 +64,7 @@ void main() {
   test('declared local slots cannot be shadowed by handlers or another catalog entry', () async {
     await expectLater(
       loadPress(catalog: [press(), press()]),
-      throwsFormatException,
+      located('modules.duplicate', 'press', file: null),
     );
     await expectLater(
       loadPress(
@@ -78,15 +78,19 @@ void main() {
           ),
         ],
       ),
-      throwsFormatException,
+      located('modules.shadow', 'reviewVerdict', file: null),
     );
-    for (final yaml in [
-      newsroom.replaceFirst('desk: CITY', 'desk: city'),
-      newsroom.replaceFirst('desk: CITY', 'desk: 3'),
-      newsroom.replaceFirst('desk: CITY', 'desk: CITY\nextraKey: true'),
-      newsroom.replaceFirst('[press]', '[]'),
+    for (final (yaml, rule, path) in [
+      (newsroom.replaceFirst('desk: CITY', 'desk: city'), 'desk.code', 'desk'),
+      (newsroom.replaceFirst('desk: CITY', 'desk: 3'), 'desk.type', 'desk'),
+      (
+        newsroom.replaceFirst('desk: CITY', 'desk: CITY\nextraKey: true'),
+        'modules.unknown_field',
+        'extraKey',
+      ),
+      (newsroom.replaceFirst('[press]', '[]'), 'modules.unknown_field', 'desk'),
     ]) {
-      await expectLater(loadPress(yaml: yaml), throwsFormatException);
+      await expectLater(loadPress(yaml: yaml), located(rule, path));
     }
   });
 }

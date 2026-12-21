@@ -1,6 +1,7 @@
 import 'package:test/test.dart';
 
-import '../tool/compare_workflow_replay.dart' show compareReplayPrefixes;
+import '../tool/compare_workflow_replay.dart'
+    show compareReplayPrefixes, runReplayComparison;
 
 void main() {
   const id = 'p-00000000000000000000000000000001';
@@ -75,6 +76,73 @@ void main() {
       contains(allOf(containsPair('id', id), containsPair('position', 2))),
     );
   });
+  test(
+    'the comparison command reports a failing exit status for a changed prefix',
+    () async {
+      expect(
+        await runReplayComparison(rows(), rows(candidate: true), mapping),
+        0,
+      );
+      expect(
+        await runReplayComparison(
+          rows(),
+          rows(candidate: true, round: 2),
+          mapping,
+        ),
+        allOf(isA<int>(), isNot(0)),
+      );
+    },
+  );
+  test('an extra candidate prefix is not lost in a baseline-only walk', () {
+    final extra = rows(candidate: true)
+      ..add({
+        'id': id,
+        'position': 4,
+        'status': 'done',
+        'state': <String, Object?>{},
+      });
+    expect(
+      compareReplayPrefixes(rows(), extra, mapping),
+      contains(allOf(containsPair('id', id), containsPair('position', 4))),
+    );
+  });
+  for (final candidate in [false, true]) {
+    final side = candidate ? 'candidate' : 'baseline';
+    test('duplicate $side positions are invalid even for identical rows', () {
+      final left = rows();
+      final right = rows(candidate: true);
+      final repeated = candidate ? right : left;
+      repeated.add({...repeated[1]});
+      expect(
+        () => compareReplayPrefixes(left, right, mapping),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'duplicate prefix',
+            allOf(contains(id), contains('2')),
+          ),
+        ),
+      );
+    });
+    test('omitted $side mapped state is not equal to present state', () {
+      final left = rows();
+      final right = rows(candidate: true);
+      final incomplete = candidate ? right : left;
+      (incomplete[1]['state'] as Map).remove(
+        candidate ? 'default.review' : 'review',
+      );
+      expect(
+        compareReplayPrefixes(left, right, mapping),
+        contains(
+          allOf(
+            containsPair('id', id),
+            containsPair('position', 2),
+            containsPair('field', contains('review')),
+          ),
+        ),
+      );
+    });
+  }
   test('unmapped state refuses comparison even when both sides agree', () {
     expect(
       () => compareReplayPrefixes(

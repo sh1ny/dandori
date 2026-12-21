@@ -26,6 +26,7 @@ const host = {
   'src/default_workflow_bundle.dart',
   'src/cli.dart',
   'src/configuration.dart',
+  'src/review.dart',
 };
 
 Iterable<String> _links(String file, String text) sync* {
@@ -90,16 +91,30 @@ const _forbidden = {
   'verdicts',
   'codec',
   'registry',
+  'plan',
+  'plans',
+  'story',
+  'stories',
+  'task',
+  'tasks',
+  'risk',
+  'tier',
+  'triage',
+  'proposal',
+  'proposals',
 };
 
 Set<String> _leaks(InterfaceElement registration) {
   final seen = <InterfaceElement>{};
   final leaks = <String>{};
   void check(String name) {
+    final words = _words
+        .allMatches(name)
+        .map((m) => m[0]!.toLowerCase())
+        .toList();
     if (name == 'requiresOptionalStructuredField' ||
-        _words
-            .allMatches(name)
-            .any((m) => _forbidden.contains(m[0]!.toLowerCase()))) {
+        words.any(_forbidden.contains) ||
+        words.join(' ').contains(RegExp(r'\bopen questions\b'))) {
       leaks.add(name);
     }
   }
@@ -161,6 +176,17 @@ abstract class _NestedView extends _ParentView {
   int get roundLimit;
   Object get codec;
   bool get background;
+  bool get explanation;
+  bool get history;
+  bool get openQuestionsSection;
+  bool get reopenQuestions;
+  bool get plan;
+  bool get parentStory;
+  bool get taskId;
+  bool get risk;
+  bool get tier;
+  bool get triage;
+  bool get proposal;
 }
 
 abstract class CallbackProbe {
@@ -185,6 +211,14 @@ void main() {
       'verdictRole',
       'roundLimit',
       'codec',
+      'openQuestionsSection',
+      'plan',
+      'parentStory',
+      'taskId',
+      'risk',
+      'tier',
+      'triage',
+      'proposal',
     });
   });
   test(
@@ -239,13 +273,14 @@ void main() {
     final files = {
       'src/root.dart': "import 'other.dart'; part 'piece.dart';",
       'src/other.dart': "export 'root.dart' if (dart.library.io) 'package:dandori/src/modules/default/entry.dart';",
-      'src/piece.dart': "import '../dandori.dart';",
+      'src/piece.dart': "import '../dandori.dart'; import 'review.dart';",
     };
     expect(
       _violations(['src/root.dart'], (p) => files[p]!),
       unorderedEquals([
         'src/root.dart -> src/other.dart -> src/modules/default/entry.dart',
         'src/root.dart -> src/piece.dart -> dandori.dart',
+        'src/root.dart -> src/piece.dart -> src/review.dart',
       ]),
     );
   });
