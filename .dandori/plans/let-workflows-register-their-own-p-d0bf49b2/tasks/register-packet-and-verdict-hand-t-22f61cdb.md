@@ -9,8 +9,11 @@ depends: ["t-bdaa41290960eda507f932bf3bc12993","t-7bb777bc4ab4bc2d66c8299da11460
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#context","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#decisions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#interactions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#state","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#limits","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#review","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#coverage"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:27Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:45Z","section":"Work"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:48Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:47Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"a513c4d296a55877d4f42079aecae7b27ab4377b19b480fe59d6d722d16f5e57","structure":"d42f682e6c370acbfb503776350e266d4b267db1a6f1c961ff077545890414a0","Triage":"a44efc0389d4b3f38388d2ddfbd598035568c6fd985889f00492efea5efa68fb","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"a600eda11f8f775c333288728cf958cccefc2b4d66f706ce68b2cd2253352eea","Acceptance":"ed73214a74e60939f915e0180783e26e4261e328a19e112b6110c863ff37eacc","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"5fb1aeaea7b220d13b71c1fad1b0e5e85ec7bb651f16626a79ee55e6c11ce4c2","structure":"d42f682e6c370acbfb503776350e266d4b267db1a6f1c961ff077545890414a0","Triage":"a44efc0389d4b3f38388d2ddfbd598035568c6fd985889f00492efea5efa68fb","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"c600b71784841c4023b87badb0519648e85f0a5dc422c913de909c68ff0bc5bd","Acceptance":"4afab59420de2b565ba60c369dac5a37c0cef0be4d0ef3a1c20d148a6106ef24","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Register packet and verdict handling
 
@@ -34,11 +37,13 @@ verification: p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification
 
 ## Work
 
-Move plan packet reads, distinct-author checks, verdict roles, advice and live and replay folds to the shipped module. Separate shared proposal state from the host.
+Move the packet reader and advice behind shipped registrations. Isolate proposal state and shared finding policy so release and code review do not import the shipped module. Leave report validation and the verdict fold to the dependent task.
 
 ## Acceptance
 
-- Renamed evidence and legacy reports still work. Self-review, bad citations and unresolved blockers refuse without writes. Change and plan histories retain their locks.
+- The packet and advice implementations live under lib/src/modules/default/ so the import guard covers them. The dependent verdict task completes that same placement for report validation and the verdict fold.
+- Legacy and renamed packet evidence, question data, citations and advice IDs reach the reader and approval preview without changing locks or launching a provider.
+- Move Workflow.reviewers and transition verdictRole into shipped extension slots. Do not expose those fields through callback workflow or transition views.
 
 ## Notes
 

@@ -9,8 +9,10 @@ depends: ["t-6af0ba7248ced416ecc1538a3aa16de8","t-22f61cdbda41c16de0ace2e7db65ec
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#context","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#decisions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#interactions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#state","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#limits","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#guidance","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#coverage"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:48Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:51Z","section":"Work"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:54Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"807a7be8adcb6e9fff6baa1925b690704fa7b09a42b239973a49d8f25e06ee34","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b45757aa597751cefe75ccb16499521e5038d5a7787e439554697276e9e726a2","Acceptance":"c9d6b25f742abd5d6baf94515131e5ba0a9c9a4f1e220f48567ffdbaef142645","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"9efea7472c936af0583daec21875414cf8cf64417d227f60574bb5e5001960c8","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"a5d6d369602a874b2779d8420a7b058e5302cb6b3f5ea593dacd6bfb76a18ca0","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Keep core independent of host defaults
 
@@ -34,11 +36,12 @@ verification: p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification
 
 ## Work
 
-Finish host binding and remove registry fallbacks. Separate generic execution libraries from legacy entry points. Resolve imports, exports, parts and conditional paths in the shipped library guard.
+Remove default registry fallbacks in execution and replay. Bind the legacy profile at host entry points and split neutral inputs from configuration and model exports. Keep the final dependency audit and remaining host resource edges in the dependent guard task.
 
 ## Acceptance
 
-- Every execution root resolves and none can reach host or shipped module code, including indirectly. Compatibility callers still load their v1 workflows.
+- Direct v1 callers still get the historical profile from host adapters. Explicit empty selection cannot inherit a handler through the engine, codec, graph or replay.
+- Execution and replay import neutral contracts, not the public entry point, configuration host or shipped review implementation.
 
 ## Notes
 
