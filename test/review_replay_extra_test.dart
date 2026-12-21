@@ -1,4 +1,4 @@
-import 'support/review_round.dart';
+import 'support/planning.dart';
 
 Future<Item> _roundTwoRequestFixture() async {
   final s = Session([
@@ -61,4 +61,177 @@ void main() {
     });
     expect(() => decodeMarkdown(document(forged)), throwsFormatException);
   });
+
+  test('submit refused at round limit leaves store.writes unchanged for plan and code cycles', () async {
+    final planWorkflow = await loadWorkflow(
+      patches: [
+        layer('  - {op: set, path: reviewCycles.plan.rounds, value: 1}'),
+      ],
+    );
+    final s = Project(planWorkflow, [proposal()]);
+    await resubmit(s);
+    await verdict(s);
+    await s.write('revise', planId, agent: author);
+    final planWritesBefore = s.store.writes;
+    refused(
+      await s.write('submit', planId, agent: author, code: 1),
+      'review.round_limit',
+    );
+    expect(s.store.writes, planWritesBefore);
+
+    final c = await Scene.open(
+      patches: [
+        layer('  - {op: set, path: reviewCycles.code.rounds, value: 1}'),
+      ],
+    );
+    await c.submit();
+    await c.verdict(request: true, findings: [issue()]);
+    expect(c.status, 'handoff');
+    final codeWritesBefore = c.s.store.writes;
+    refused(await c.submit(code: 1), 'states.transition');
+    expect(c.s.store.writes, codeWritesBefore);
+  });
+
+  test('replay rejects unknown keys alongside optional cyclePolicy', () async {
+    final s = Project(await loadWorkflow(), [proposal()]);
+    await resubmit(s);
+    final forged = _mutateHistory(s.item(planId), (h) {
+      h.last['bogus'] = 1;
+    });
+    final invalid = Project(s.runner, [forged]);
+    refused(await invalid.run(['check'], code: 1), 'evidence.fields');
+    expect(invalid.store.writes, 0);
+  });
+
+  test(
+    'reviewCycleSubmit requires exactly one optional structuredJson field',
+    () async {
+      final base = chapter.replaceFirst(
+        'status: checking}',
+        'status: checking, cycle: editorial}',
+      );
+      final withCycle =
+          '${base}reviewCycles:\n  editorial: {rounds: 2, legacyRounds: 2}\n'
+          'evidenceFields:\n'
+          '  - {id: firstPin, kind: structuredJson}\n'
+          '  - {id: secondPin, kind: structuredJson}\n';
+      final noOptional = withCycle.replaceFirst(
+        '    actor: author\n    edges:',
+        '    actor: author\n    guards:\n      - {id: cycle-submit, name: reviewCycleSubmit}\n    edges:',
+      );
+      await expectLater(
+        compileBook(yaml: noOptional),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('optional structuredJson'),
+          ),
+        ),
+      );
+      final twoOptional = withCycle.replaceFirst(
+        '    actor: author\n    edges:',
+        '    actor: author\n    optionalFields: [firstPin, secondPin]\n    guards:\n      - {id: cycle-submit, name: reviewCycleSubmit}\n    edges:',
+      );
+      await expectLater(
+        compileBook(yaml: twoOptional),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('multiple optional structuredJson'),
+          ),
+        ),
+      );
+      final oneOptional = withCycle.replaceFirst(
+        '    actor: author\n    edges:',
+        '    actor: author\n    optionalFields: [firstPin]\n    guards:\n      - {id: cycle-submit, name: reviewCycleSubmit}\n    edges:',
+      );
+      await compileBook(yaml: oneOptional);
+    },
+  );
+
+  test(
+    'optionalFields rejects unknown fields and overlaps with requiredFields',
+    () async {
+      final unknownOptional =
+          '${chapter}evidenceFields:\n  - {id: notePin, kind: structuredJson}\n'
+              .replaceFirst(
+                '    actor: author\n    edges:',
+                '    actor: author\n    optionalFields: [missingField]\n    edges:',
+              );
+      await expectLater(
+        compileBook(yaml: unknownOptional),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('unknown optionalField'),
+          ),
+        ),
+      );
+      final overlapOptional =
+          '${chapter}evidenceFields:\n  - {id: notePin, kind: structuredJson}\n'
+              .replaceFirst(
+                '    actor: author\n    edges:',
+                '    actor: author\n    requiredFields: [notePin]\n    optionalFields: [notePin]\n    edges:',
+              );
+      await expectLater(
+        compileBook(yaml: overlapOptional),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('both requiredFields and optionalFields'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test('camelCase evidenceField IDs are accepted while invalid IDs fail', () async {
+    final validCamel =
+        '${chapter}evidenceFields:\n  - {id: customPolicyPin, kind: structuredJson}\n';
+    final compiled = await compileBook(yaml: validCamel);
+    expect(compiled.codec.workflow.evidenceFields, contains('customPolicyPin'));
+
+    for (final badId in ['CustomPolicy', 'custom_policy', '1policy']) {
+      final invalid =
+          '${chapter}evidenceFields:\n  - {id: $badId, kind: structuredJson}\n';
+      await expectLater(compileBook(yaml: invalid), throwsFormatException);
+    }
+  });
+
+  test(
+    'patcher materializes only the four cycle-related optional scalar leaves',
+    () async {
+      final yaml = '${chapter}reviewCycles:\n  editorial: {legacyRounds: 2}\n';
+      final patched = await compileBook(
+        yaml: yaml,
+        patches: [
+          layer('''
+  - {op: set, path: "steps[id=checking].cycle", value: editorial}
+  - {op: set, path: "steps[id=checking].roundLimit", value: 4}
+  - {op: set, path: reviewCycles.editorial.rounds, value: 5}
+  - {op: set, path: reviewCycles.editorial.legacyRounds, value: 3}'''),
+        ],
+      );
+      expect(patched.codec.workflow.steps['checking']!.cycle, 'editorial');
+      expect(patched.codec.workflow.steps['checking']!.roundLimit, 4);
+      expect(patched.codec.workflow.reviewCycles['editorial']!.rounds, 5);
+      expect(patched.codec.workflow.reviewCycles['editorial']!.legacyRounds, 3);
+
+      await expectLater(
+        compileBook(
+          yaml: yaml,
+          patches: [
+            layer(
+              '  - {op: set, path: "steps[id=checking].role", value: active}',
+            ),
+          ],
+        ),
+        throwsFormatException,
+      );
+    },
+  );
 }

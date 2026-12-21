@@ -50,36 +50,8 @@ const Set<String> _knownIdListFields = {
 /// Edge graph bindings (such as `edges[].loop`) are intentionally excluded:
 /// callers replace edges via `remove` + `append`.
 const Map<String, Map<String, Type>> _optionalScalarLeavesByContainer = {
-  'steps': {
-    'terminal': bool,
-    'role': String,
-    'skill': String,
-    'selection': String,
-    'cycle': String,
-    'roundLimit': int,
-    'release': String,
-  },
+  'steps': {'cycle': String, 'roundLimit': int},
   'reviewCycles': {'rounds': int, 'legacyRounds': int},
-  'reviewers': {'skill': String},
-  'attachments': {'rank': int},
-  'raiseRules': {'threshold': int, 'literal': String, 'trigger': String},
-  'sections': {'role': String, 'ratingScale': String, 'defaultText': String},
-  'fields': {'ratingScale': String},
-  'evidenceFields': {
-    'constantValue': String,
-    'cliOption': String,
-    'placeholder': String,
-  },
-  'formats': {
-    'descriptionSection': String,
-    'designProfile': String,
-    'ratingField': String,
-    'acceptanceMinimum': String,
-    'minWork': int,
-    'maxWork': int,
-    'generatedChildKind': String,
-    'generatedChildFormat': int,
-  },
 };
 
 final RegExp _keySegmentPattern = RegExp(r'^[A-Za-z][A-Za-z0-9]*$');

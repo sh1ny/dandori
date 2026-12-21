@@ -251,6 +251,7 @@ class RegisteredCheck {
     this.nonNegatable = false,
     this.requiresCycleOnSourceStep = false,
     this.requiresCycleOnTargetStep = false,
+    this.requiresOptionalStructuredField = false,
   });
 
   final ReplayCheckFn? replay;
@@ -264,6 +265,7 @@ class RegisteredCheck {
   final bool nonNegatable;
   final bool requiresCycleOnSourceStep;
   final bool requiresCycleOnTargetStep;
+  final bool requiresOptionalStructuredField;
 }
 
 class ReadStepContext {
@@ -430,6 +432,7 @@ class CheckRegistry {
             }
           }
         }
+        var optionalStructuredFieldCount = 0;
         for (final fieldName in transition.optionalFields) {
           if (!workflow.evidenceFields.containsKey(fieldName)) {
             throw FormatException(
@@ -443,6 +446,16 @@ class CheckRegistry {
               'cannot list "$fieldName" in both requiredFields and optionalFields.',
             );
           }
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.structuredJson) {
+            optionalStructuredFieldCount++;
+          }
+        }
+        if (optionalStructuredFieldCount > 1) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'declares multiple optional structuredJson evidence fields.',
+          );
         }
         var structuredFieldCount = 0;
         for (final fieldName in transition.requiredFields) {
@@ -468,6 +481,13 @@ class CheckRegistry {
           }
           if (check.requiresInteractiveTerminal) {
             requiresTerminal = true;
+          }
+          if (check.requiresOptionalStructuredField &&
+              optionalStructuredFieldCount != 1) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'guard "$checkName" requires exactly one optional structuredJson evidence field.',
+            );
           }
         }
         if (requiresTerminal &&
@@ -877,6 +897,7 @@ final CheckRegistry defaultCheckRegistry = CheckRegistry(
     'reviewCycleSubmit': RegisteredCheck(
       nonNegatable: true,
       requiresCycleOnTargetStep: true,
+      requiresOptionalStructuredField: true,
       replay: replayReviewCycleSubmit,
       prepare: prepareReviewCycleSubmit,
     ),

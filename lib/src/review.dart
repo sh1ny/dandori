@@ -144,16 +144,21 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
       workflow,
       ctx.transition,
     );
-    if (policyField != null) {
-      return (
-        eventFields: <String, Object?>{
-          policyField: <String, Object?>{'roundLimit': step.roundLimit!},
-        },
-        sectionEdits: const <String, String>{},
-        extraResultData: const <String, Object?>{},
-        diagnostics: const <Diagnostic>[],
+    if (policyField == null) {
+      return fail(
+        'review.cycle_policy_field_missing',
+        'Transition "${ctx.transition.action}" must declare an optional structuredJson field to pin cycle policy.',
+        'Declare one optional structuredJson field on "${ctx.transition.action}".',
       );
     }
+    return (
+      eventFields: <String, Object?>{
+        policyField: <String, Object?>{'roundLimit': step.roundLimit!},
+      },
+      sectionEdits: const <String, String>{},
+      extraResultData: const <String, Object?>{},
+      diagnostics: const <Diagnostic>[],
+    );
   }
 
   return (
