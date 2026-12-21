@@ -5,16 +5,16 @@
 
 | ID | Kind | Status | Owner | Created | Title | epic | story | task |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| c-0501b8c76b557a241f121c86d1eaa5ff | change | done | sh1ny | 2026-12-20 | [Preserve instruction ownership and keep one setup lock](plans/c-0501b8c76b557a241f121c86d1eaa5ff/plan.md) | 0 | 0 | 2 |
-| c-636a3db5a4640e62631a6aa945994393 | change | done | sh1ny | 2026-12-20 | [Compose the effective workflow once](plans/c-636a3db5a4640e62631a6aa945994393/plan.md) | 0 | 0 | 2 |
-| c-eaeade08412da517f98c832e48217626 | change | done | sh1ny | 2026-12-20 | [Pin skill companion files](plans/c-eaeade08412da517f98c832e48217626/plan.md) | 0 | 0 | 2 |
-| p-0910c320facbdc077585ae2ad576586b | plan | done | sh1ny | 2026-12-18 | [Workflows as YAML, with named actions, patches and external plugins](plans/p-0910c320facbdc077585ae2ad576586b/plan.md) | 1 | 5 | 15 |
-| p-300f69905e03abb1b3a1723dcb95bbdf | plan | done | sh1ny | 2026-12-19 | [Code review in the default workflow, with optional reviewers](plans/p-300f69905e03abb1b3a1723dcb95bbdf/plan.md) | 1 | 7 | 24 |
-| p-65ad816e95fc4c97b4ab0269df528f39 | plan | done | sh1ny | 2026-12-18 | [The plan format and the first local CLI](plans/p-65ad816e95fc4c97b4ab0269df528f39/plan.md) | 1 | 4 | 12 |
-| p-677fe677b6d6b14a3ef26401c343ea39 | plan | done | sh1ny | 2026-12-20 | [One review verdict semantics and one comparison scope](plans/p-677fe677b6d6b14a3ef26401c343ea39/plan.md) | 1 | 3 | 6 |
-| p-825ef79f119e8328158b71508eaf66a2 | plan | done | sh1ny | 2026-12-20 | [Dandori explains itself to agents](plans/p-825ef79f119e8328158b71508eaf66a2/plan.md) | 1 | 3 | 7 |
-| p-8e99bde27b999c3601b6ac8830c1bb81 | plan | done | sh1ny | 2026-12-19 | [Small changes, module design and locked tests](plans/p-8e99bde27b999c3601b6ac8830c1bb81/plan.md) | 2 | 5 | 12 |
-| p-a4006ff9ce317028e70d65366aa7c545 | plan | done | sh1ny | 2026-12-20 | [One guarded commit](plans/p-a4006ff9ce317028e70d65366aa7c545/plan.md) | 1 | 3 | 7 |
-| p-df2e940137f2e6eb769d669433a77e72 | plan | done | sh1ny | 2026-12-18 | [Which findings can send a plan back to draft?](plans/p-df2e940137f2e6eb769d669433a77e72/plan.md) | 1 | 3 | 9 |
-| p-f17d7457460d555e899a04050b194a38 | plan | done | sh1ny | 2026-12-19 | [Git version control, ported from Specwright](plans/p-f17d7457460d555e899a04050b194a38/plan.md) | 1 | 4 | 10 |
-| p-fe7e20e0669b9b57f964ee0507805ac3 | plan | accepted | sh1ny | 2026-12-21 | [Readable store paths, index and list](plans/p-fe7e20e0669b9b57f964ee0507805ac3/plan.md) | 1 | 4 | 14 |
+| c-0501b8c76b557a241f121c86d1eaa5ff | change | done | sh1ny | 2026-12-20 | [Preserve instruction ownership and keep one setup lock](plans/preserve-instruction-ownership-a-c-0501b8c7/preserve-instruction-ownership-a-c-0501b8c7.md) | 0 | 0 | 2 |
+| c-636a3db5a4640e62631a6aa945994393 | change | done | sh1ny | 2026-12-20 | [Compose the effective workflow once](plans/compose-the-effective-workflow-o-c-636a3db5/compose-the-effective-workflow-o-c-636a3db5.md) | 0 | 0 | 2 |
+| c-eaeade08412da517f98c832e48217626 | change | done | sh1ny | 2026-12-20 | [Pin skill companion files](plans/pin-skill-companion-files-c-eaeade08/pin-skill-companion-files-c-eaeade08.md) | 0 | 0 | 2 |
+| p-0910c320facbdc077585ae2ad576586b | plan | done | sh1ny | 2026-12-18 | [Workflows as YAML, with named actions, patches and external plugins](plans/workflows-as-yaml-with-named-act-p-0910c320/workflows-as-yaml-with-named-act-p-0910c320.md) | 1 | 5 | 15 |
+| p-300f69905e03abb1b3a1723dcb95bbdf | plan | done | sh1ny | 2026-12-19 | [Code review in the default workflow, with optional reviewers](plans/code-review-in-the-default-workf-p-300f6990/code-review-in-the-default-workf-p-300f6990.md) | 1 | 7 | 24 |
+| p-65ad816e95fc4c97b4ab0269df528f39 | plan | done | sh1ny | 2026-12-18 | [The plan format and the first local CLI](plans/the-plan-format-and-the-first-lo-p-65ad816e/the-plan-format-and-the-first-lo-p-65ad816e.md) | 1 | 4 | 12 |
+| p-677fe677b6d6b14a3ef26401c343ea39 | plan | done | sh1ny | 2026-12-20 | [One review verdict semantics and one comparison scope](plans/one-review-verdict-semantics-and-p-677fe677/one-review-verdict-semantics-and-p-677fe677.md) | 1 | 3 | 6 |
+| p-825ef79f119e8328158b71508eaf66a2 | plan | done | sh1ny | 2026-12-20 | [Dandori explains itself to agents](plans/dandori-explains-itself-to-agent-p-825ef79f/dandori-explains-itself-to-agent-p-825ef79f.md) | 1 | 3 | 7 |
+| p-8e99bde27b999c3601b6ac8830c1bb81 | plan | done | sh1ny | 2026-12-19 | [Small changes, module design and locked tests](plans/small-changes-module-design-and-p-8e99bde2/small-changes-module-design-and-p-8e99bde2.md) | 2 | 5 | 12 |
+| p-a4006ff9ce317028e70d65366aa7c545 | plan | done | sh1ny | 2026-12-20 | [One guarded commit](plans/one-guarded-commit-p-a4006ff9/one-guarded-commit-p-a4006ff9.md) | 1 | 3 | 7 |
+| p-df2e940137f2e6eb769d669433a77e72 | plan | done | sh1ny | 2026-12-18 | [Which findings can send a plan back to draft?](plans/which-findings-can-send-a-plan-b-p-df2e9401/which-findings-can-send-a-plan-b-p-df2e9401.md) | 1 | 3 | 9 |
+| p-f17d7457460d555e899a04050b194a38 | plan | done | sh1ny | 2026-12-19 | [Git version control, ported from Specwright](plans/git-version-control-ported-from-p-f17d7457/git-version-control-ported-from-p-f17d7457.md) | 1 | 4 | 10 |
+| p-fe7e20e0669b9b57f964ee0507805ac3 | plan | accepted | sh1ny | 2026-12-21 | [Readable store paths, index and list](plans/readable-store-paths-index-and-l-p-fe7e20e0/readable-store-paths-index-and-l-p-fe7e20e0.md) | 1 | 4 | 14 |
