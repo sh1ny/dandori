@@ -6,7 +6,7 @@
 | ID | Kind | Status | Owner | Created | Title | epic | story | task |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | c-0501b8c76b557a241f121c86d1eaa5ff | change | done | sh1ny | 2026-12-20 | [Preserve instruction ownership and keep one setup lock](plans/preserve-instruction-ownership-a-c-0501b8c7/preserve-instruction-ownership-a-c-0501b8c7.md) | 0 | 0 | 2 |
-| c-1e159a639bf3432c2b1359c9e8e882e0 | change | reviewed | sh1ny | 2026-12-21 | [Set verdict limits by named workflow cycle](plans/set-verdict-limits-by-named-work-c-1e159a63/set-verdict-limits-by-named-work-c-1e159a63.md) | 0 | 0 | 3 |
+| c-1e159a639bf3432c2b1359c9e8e882e0 | change | code-review | sh1ny | 2026-12-21 | [Set verdict limits by named workflow cycle](plans/set-verdict-limits-by-named-work-c-1e159a63/set-verdict-limits-by-named-work-c-1e159a63.md) | 0 | 0 | 3 |
 | c-26e40107e9036d4616a458a43ccc3716 | change | dropped | sh1ny | 2026-12-21 | [Set plan and code review rounds independently](plans/set-plan-and-code-review-rounds-c-26e40107/set-plan-and-code-review-rounds-c-26e40107.md) | 0 | 0 | 3 |
 | c-636a3db5a4640e62631a6aa945994393 | change | done | sh1ny | 2026-12-20 | [Compose the effective workflow once](plans/compose-the-effective-workflow-o-c-636a3db5/compose-the-effective-workflow-o-c-636a3db5.md) | 0 | 0 | 2 |
 | c-eaeade08412da517f98c832e48217626 | change | done | sh1ny | 2026-12-20 | [Pin skill companion files](plans/pin-skill-companion-files-c-eaeade08/pin-skill-companion-files-c-eaeade08.md) | 0 | 0 | 2 |
