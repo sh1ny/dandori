@@ -156,8 +156,8 @@ String renderWorkflowHelp(
   buffer
     ..writeln('  check          Validate all records in the store [--json]')
     ..writeln(
-      '  list           List records [--kind <KIND>] [--status <STATUS>] '
-      '[--plan <ID>] [--match <QUERY>] [--json]',
+      '  list           List records as an aligned table (ID, KIND, STATUS, TITLE) or JSON '
+      '[--kind <KIND>] [--status <STATUS>] [--plan <ID>] [--match <QUERY>] [--json]',
     )
     ..writeln('  show <ID>      Show a record or design block [--json]')
     ..writeln(

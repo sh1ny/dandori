@@ -283,15 +283,73 @@ List<Map<String, Object?>> filterTreeItems(
   return rows;
 }
 
-String renderListPlain(List<Map<String, Object?>> items) {
+String _escapeListControls(String raw) {
   final buffer = StringBuffer();
+  for (final codeUnit in raw.codeUnits) {
+    if (codeUnit == 0x0A) {
+      buffer.write(r'\n');
+    } else if (codeUnit == 0x0D) {
+      buffer.write(r'\r');
+    } else if (codeUnit == 0x09) {
+      buffer.write(r'\t');
+    } else if (codeUnit < 0x20 || (codeUnit >= 0x7F && codeUnit <= 0x9F)) {
+      buffer.write(r'\x');
+      buffer.write(codeUnit.toRadixString(16).padLeft(2, '0'));
+    } else {
+      buffer.writeCharCode(codeUnit);
+    }
+  }
+  return buffer.toString();
+}
+
+String renderListPlain(List<Map<String, Object?>> items) {
+  const idHeader = 'ID';
+  const kindHeader = 'KIND';
+  const statusHeader = 'STATUS';
+  const titleHeader = 'TITLE';
+
+  final sanitized =
+      <
+        ({String id, String kind, String status, String title, String suffix})
+      >[];
+  var idWidth = idHeader.length;
+  var kindWidth = kindHeader.length;
+  var statusWidth = statusHeader.length;
+
   for (final row in items) {
+    final id = _escapeListControls('${row['id'] ?? ''}');
+    final kind = _escapeListControls('${row['kind'] ?? ''}');
+    final status = _escapeListControls('${row['status'] ?? ''}');
+    final title = _escapeListControls('${row['title'] ?? ''}');
     final errors = row['errors'] as List?;
     final suffix = (errors != null && errors.isNotEmpty)
-        ? '  [INVALID: ${(errors.first as Map)['rule']}]'
+        ? '  [INVALID: ${_escapeListControls('${(errors.first as Map)['rule'] ?? ''}')}]'
         : '';
+    if (id.length > idWidth) idWidth = id.length;
+    if (kind.length > kindWidth) kindWidth = kind.length;
+    if (status.length > statusWidth) statusWidth = status.length;
+    sanitized.add((
+      id: id,
+      kind: kind,
+      status: status,
+      title: title,
+      suffix: suffix,
+    ));
+  }
+
+  final buffer = StringBuffer()
+    ..writeln(
+      '${idHeader.padRight(idWidth)}  '
+      '${kindHeader.padRight(kindWidth)}  '
+      '${statusHeader.padRight(statusWidth)}  '
+      '$titleHeader',
+    );
+  for (final row in sanitized) {
     buffer.writeln(
-      '${row['id']}  ${row['kind']}  ${row['status']}  ${row['title']}$suffix',
+      '${row.id.padRight(idWidth)}  '
+      '${row.kind.padRight(kindWidth)}  '
+      '${row.status.padRight(statusWidth)}  '
+      '${row.title}${row.suffix}',
     );
   }
   return buffer.toString();
