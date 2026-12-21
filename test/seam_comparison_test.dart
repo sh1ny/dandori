@@ -41,6 +41,20 @@ void main() {
         },
       },
   ];
+  test('status alone identifies the divergent record and event', () {
+    final candidate = rows(candidate: true);
+    candidate[1]['status'] = 'draft';
+    expect(
+      compareReplayPrefixes(rows(), candidate, mapping),
+      contains(
+        allOf(
+          containsPair('id', id),
+          containsPair('position', 2),
+          containsPair('field', 'status'),
+        ),
+      ),
+    );
+  });
   test('mapped, reordered rows compare by record and event, including an intermediate state', () {
     final baseline = rows();
     expect(

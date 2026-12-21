@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:analyzer/dart/analysis/analysis_context_collection.dart';
@@ -20,14 +21,62 @@ const roots = [
   'discovery',
   'prime',
 ];
-const host = {
-  'dandori.dart',
-  'src/default_workflow.dart',
-  'src/default_workflow_bundle.dart',
-  'src/cli.dart',
-  'src/configuration.dart',
-  'src/review.dart',
+const _helpers = {
+  'approval',
+  'comparison_scope',
+  'graph_eval',
+  'guarded_commit',
+  'json_strict',
+  'skills',
+  'store',
+  'store_index',
+  'store_layout',
+  'types',
+  'workflow_patches',
+  'yaml_subset',
 };
+
+// Parts II and III own these exceptions. Count direct edges, not just
+// destinations: a second caller cannot borrow another caller's exception.
+const _deferred = {
+  'checks': {'code_review', 'release', 'test_lock'},
+  'code_review': {'release', 'test_lock', 'triage'},
+  'codec': {'triage'},
+  'discovery': {'code_review', 'release', 'test_lock', 'triage'},
+  'engine': {'release', 'triage'},
+  'graph': {'release', 'test_lock'},
+  'guarded_commit': {'release'},
+  'release': {'triage'},
+  'workflow_loader': {'test_lock'},
+};
+
+typedef _Edge = (String, String);
+
+// Additional neutral libraries require an explicit, reviewable path entry,
+// not a change to this locked test. Never grant a directory or a host alias.
+Set<String> _additions(Iterable<String> paths) {
+  final result = <String>{};
+  final reserved = {
+    ...roots,
+    ..._helpers,
+    ..._deferred.values.expand((names) => names),
+    'review',
+    'configuration',
+    'default_workflow',
+    'default_workflow_bundle',
+    'cli',
+    'setup',
+    'dandori',
+  };
+  final pattern = RegExp(r'^src/core/([a-z][a-z0-9_]*)\.dart$');
+  for (final path in paths) {
+    final match = pattern.firstMatch(path);
+    if (match == null || reserved.contains(match[1]) || !result.add(path)) {
+      throw FormatException('Invalid additional core path: $path');
+    }
+  }
+  return result;
+}
 
 Iterable<String> _links(String file, String text) sync* {
   final source = Uri.parse('package:dandori/$file');
@@ -54,21 +103,37 @@ Iterable<String> _links(String file, String text) sync* {
   }
 }
 
-List<String> _violations(List<String> start, String Function(String) read) {
+List<String> _violations(
+  List<String> start,
+  String Function(String) read, {
+  required Set<String> allowed,
+  Set<_Edge> exceptions = const {},
+  Set<String> additions = const {},
+}) {
   final todo = Queue<List<String>>.of(start.map((s) => [s]));
   final seen = <String>{};
+  final used = <_Edge>{};
   final bad = <String>[];
   while (todo.isNotEmpty) {
     final path = todo.removeFirst();
     final file = path.last;
     if (!seen.add(file)) continue;
-    if (host.contains(file) || file.startsWith('src/modules/default/')) {
-      bad.add(path.join(' -> '));
-      continue;
-    }
     for (final next in _links(file, read(file))) {
+      final edge = (file, next);
+      if (exceptions.contains(edge)) {
+        used.add(edge);
+      } else if (!allowed.contains(next) && !additions.contains(next)) {
+        bad.add([...path, next].join(' -> '));
+        continue;
+      }
       todo.add([...path, next]);
     }
+  }
+  for (final (from, to) in exceptions.difference(used)) {
+    bad.add('Stale exception: $from -> $to');
+  }
+  for (final path in additions.difference(seen)) {
+    bad.add('Unreachable core addition: $path');
   }
   return bad;
 }
@@ -273,17 +338,59 @@ void main() {
     final files = {
       'src/root.dart': "import 'other.dart'; part 'piece.dart';",
       'src/other.dart': "export 'root.dart' if (dart.library.io) 'package:dandori/src/modules/default/entry.dart';",
-      'src/piece.dart': "import '../dandori.dart'; import 'review.dart';",
+      'src/piece.dart': "import '../dandori.dart'; import 'review.dart'; import 'core/review.dart'; import 'core/renamed.dart';",
     };
     expect(
-      _violations(['src/root.dart'], (p) => files[p]!),
+      _violations(
+        ['src/root.dart'],
+        (p) => files[p]!,
+        allowed: files.keys.toSet(),
+      ),
       unorderedEquals([
         'src/root.dart -> src/other.dart -> src/modules/default/entry.dart',
         'src/root.dart -> src/piece.dart -> dandori.dart',
         'src/root.dart -> src/piece.dart -> src/review.dart',
+        'src/root.dart -> src/piece.dart -> src/core/review.dart',
+        'src/root.dart -> src/piece.dart -> src/core/renamed.dart',
       ]),
     );
   });
+  test(
+    'exceptions are exact and added libraries remain subject to traversal',
+    () {
+      final files = {
+        'src/engine.dart': "import 'release.dart'; import 'core/binding.dart';",
+        'src/release.dart': "export 'review.dart';",
+        'src/core/binding.dart': "import '../release.dart';",
+      };
+      expect(
+        _violations(
+          ['src/engine.dart'],
+          (p) => files[p]!,
+          allowed: {'src/engine.dart'},
+          additions: _additions(['src/core/binding.dart']),
+          exceptions: {
+            ('src/engine.dart', 'src/release.dart'),
+            ('src/engine.dart', 'src/triage.dart'),
+          },
+        ),
+        unorderedEquals([
+          'src/engine.dart -> src/release.dart -> src/review.dart',
+          'src/engine.dart -> src/core/binding.dart -> src/release.dart',
+          'Stale exception: src/engine.dart -> src/triage.dart',
+        ]),
+      );
+      for (final path in [
+        'src/core/review.dart',
+        'src/core/release.dart',
+        'src/core/../configuration.dart',
+        'src/modules/default/entry.dart',
+        'src/core/*.dart',
+      ]) {
+        expect(() => _additions([path]), throwsFormatException);
+      }
+    },
+  );
   test(
     'execution never imports the host, default bundle or shipped module',
     () {
@@ -291,26 +398,29 @@ void main() {
       File file(String name) => File.fromUri(lib.resolve(name));
       // An extracted implementation keeps its basename under src/core. The
       // original path can then remain a host entry point for legacy callers.
-      final start = <String>[];
-      final legacy = <String>{};
-      for (final name in roots) {
+      String implementation(String name) {
         final extracted = 'src/core/$name.dart';
-        final original = 'src/$name.dart';
-        if (file(extracted).existsSync()) {
-          start.add(extracted);
-          legacy.add(original);
-        } else {
-          start.add(original);
-        }
+        return file(extracted).existsSync() ? extracted : 'src/$name.dart';
       }
-      final paths = _violations(start, (name) {
-        expect(
-          legacy,
-          isNot(contains(name)),
-          reason: 'Core reached legacy entry $name',
-        );
-        return file(name).readAsStringSync();
-      });
+
+      final start = roots.map(implementation).toList();
+      final extra = File('test/support/seam_core_paths.json');
+      final additions = _additions(
+        extra.existsSync()
+            ? (jsonDecode(extra.readAsStringSync()) as List).cast<String>()
+            : const <String>[],
+      );
+      final paths = _violations(
+        start,
+        (name) => file(name).readAsStringSync(),
+        allowed: {...start, ..._helpers.map(implementation)},
+        additions: additions,
+        exceptions: {
+          for (final entry in _deferred.entries)
+            for (final target in entry.value)
+              (implementation(entry.key), 'src/$target.dart'),
+        },
+      );
       expect(paths, isEmpty);
     },
   );
