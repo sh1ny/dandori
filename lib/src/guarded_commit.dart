@@ -655,7 +655,7 @@ class GuardedCommit {
     ({
       GraphSnapshot graph,
       List<Stored> records,
-      Diagnostic? configError,
+      List<Diagnostic> configErrors,
       Diagnostic? writeError,
     })
   >
@@ -671,7 +671,7 @@ class GuardedCommit {
       return (
         graph: graph,
         records: records,
-        configError: null,
+        configErrors: const <Diagnostic>[],
         writeError: null,
       );
     }
@@ -684,7 +684,7 @@ class GuardedCommit {
       return (
         graph: graph,
         records: records,
-        configError: configErr,
+        configErrors: [configErr],
         writeError: null,
       );
     }
@@ -697,7 +697,7 @@ class GuardedCommit {
         return (
           graph: graph,
           records: records,
-          configError: preflightErrors.first,
+          configErrors: preflightErrors,
           writeError: null,
         );
       }
@@ -711,7 +711,7 @@ class GuardedCommit {
           return (
             graph: graph,
             records: records,
-            configError: null,
+            configErrors: const <Diagnostic>[],
             writeError: Diagnostic(
               location: childId,
               rule: 'store.write_uncertain',
@@ -731,7 +731,7 @@ class GuardedCommit {
     return (
       graph: freshGraph,
       records: freshRecords,
-      configError: null,
+      configErrors: const <Diagnostic>[],
       writeError: null,
     );
   }
@@ -1040,13 +1040,13 @@ class GuardedCommit {
             location: location,
             requireStoreExists: requireStoreExists,
           );
-          if (recovered.configError != null) {
+          if (recovered.configErrors.isNotEmpty) {
             return (
               needsRepair: false,
               result: errorResult(
                 code: 1,
                 json: json,
-                diagnostics: [recovered.configError!],
+                diagnostics: recovered.configErrors,
               ),
               stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
@@ -1223,11 +1223,11 @@ class GuardedCommit {
             location: location,
             requireStoreExists: requireStoreExists,
           );
-          if (recovered.configError != null) {
+          if (recovered.configErrors.isNotEmpty) {
             return errorResult(
               code: 1,
               json: json,
-              diagnostics: [recovered.configError!],
+              diagnostics: recovered.configErrors,
             );
           }
           if (recovered.writeError != null) {

@@ -376,7 +376,6 @@ class _MarkdownSnapshot
     required Directory dandoriDir,
     required DocumentCodec codec,
     bool needsFirstInitGitignore = false,
-    bool sweepStaleTemps = true,
   }) {
     final workflow = codec.workflow;
     final rootKinds = workflow.rootKinds;
@@ -594,20 +593,7 @@ class _MarkdownSnapshot
 
         if (childType == FileSystemEntityType.file) {
           if (_tempFilePattern.hasMatch(childName)) {
-            if (sweepStaleTemps) {
-              _deleteStaleTempFile(child.path);
-            } else {
-              diagnostics.add(
-                Diagnostic(
-                  location: child.path,
-                  rule: 'store.layout',
-                  reason:
-                      'Unexpected temporary file "$childName" in "$planFolderName".',
-                  repair:
-                      'Remove leftover temporary file "$childName" before maintenance.',
-                ),
-              );
-            }
+            _deleteStaleTempFile(child.path);
             continue;
           }
           if (childName != expectedRootFileName) {
@@ -729,20 +715,7 @@ class _MarkdownSnapshot
             continue;
           }
           if (_tempFilePattern.hasMatch(fileName)) {
-            if (sweepStaleTemps) {
-              _deleteStaleTempFile(itemEntry.path);
-            } else {
-              diagnostics.add(
-                Diagnostic(
-                  location: itemEntry.path,
-                  rule: 'store.layout',
-                  reason:
-                      'Unexpected temporary file "$fileName" in "$childName".',
-                  repair:
-                      'Remove leftover temporary file "$fileName" before maintenance.',
-                ),
-              );
-            }
+            _deleteStaleTempFile(itemEntry.path);
             continue;
           }
           if (!fileName.endsWith('.md')) {
@@ -1270,7 +1243,11 @@ class _MarkdownSnapshot
     final normPrefix = checkoutPrefix.endsWith(Platform.pathSeparator)
         ? checkoutPrefix
         : '$checkoutPrefix${Platform.pathSeparator}';
-    if (targetPath.startsWith(normPrefix)) {
+    final caseInsensitive = Platform.isWindows || Platform.isMacOS;
+    final prefixMatch = caseInsensitive
+        ? targetPath.toLowerCase().startsWith(normPrefix.toLowerCase())
+        : targetPath.startsWith(normPrefix);
+    if (prefixMatch) {
       final rel = targetPath.substring(normPrefix.length);
       final segments = rel
           .split(RegExp(r'[/\\]'))
@@ -1279,6 +1256,10 @@ class _MarkdownSnapshot
       if (segments.isNotEmpty) {
         diagnostics.addAll(budget.checkFile(checkoutPrefix, segments));
       }
+    } else {
+      diagnostics.addAll(
+        budget.checkFile(targetPath, const <String>[], includeTemp: false),
+      );
     }
     return diagnostics;
   }

@@ -1,6 +1,9 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'package:dandori/src/store.dart' show PreflightSnapshot;
+import 'package:file/memory.dart';
+
 import 'support/readable_store.dart';
 
 void main() {
@@ -100,10 +103,6 @@ void main() {
       final targetId = 'p-${'a' * 32}';
       final hex = 'a' * 32;
       for (var len = 8; len <= 32; len++) {
-        c
-            .at('$plans/occupied-p-${hex.substring(0, len)}')
-            .parent
-            .createSync(recursive: true);
         Directory(c.at('$plans/occupied-p-${hex.substring(0, len)}').path)
             .createSync(recursive: true);
       }
@@ -112,10 +111,164 @@ void main() {
         title: 'Occupied',
         status: 'draft',
       );
+      await c.store.locked((s) async {
+        final preflight = (s as PreflightSnapshot).preflightCreateBatch([
+          occupiedItem,
+        ]);
+        expect(
+          preflight.any(
+            (d) => d.rule == 'store.target_occupied' && d.location == targetId,
+          ),
+          isTrue,
+        );
+      });
       await expectLater(
         () => c.store.locked((s) => s.create(occupiedItem)),
         throwsA(isA<Exception>()),
       );
     }),
+  );
+
+  test(
+    'create refuses end-to-end with store.path_too_long before writing any record',
+    () => inStore((c) async {
+      final longDir = 'd' * 256;
+      final customYaml =
+          '''schema: 1
+type: workflow
+id: longdir
+kinds:
+  - id: board
+    root: true
+    prefix: b
+    children: [card]
+    createFormat: 1
+    formats:
+      - id: board-v1
+        format: 1
+        initial: open
+        canHaveChildrenIn: [open]
+        sections: [{id: summary, name: Summary, shape: prose}]
+  - id: card
+    root: false
+    prefix: c
+    directory: $longDir
+    children: []
+    createFormat: 1
+    formats:
+      - id: card-v1
+        format: 1
+        initial: card-open
+        allowsAssignee: true
+        sections: [{id: summary, name: Summary, shape: prose}]
+steps:
+  - {id: open, formatRef: board-v1, status: open}
+  - {id: card-open, formatRef: card-v1, status: open}
+transitions: []
+''';
+      final runner = await compileBook(yaml: customYaml);
+      final boardId =
+          data(
+                await c.run(
+                  [
+                    'create',
+                    '--kind',
+                    'board',
+                    '--summary',
+                    'Board',
+                    ...delegate,
+                    '--text-file',
+                    '-',
+                  ],
+                  runner: runner,
+                  text: '# Board\n\n## Summary\n\nText.\n',
+                ),
+              )['id']
+              as String;
+      final before = c.files();
+      final refused = await c.run(
+        [
+          'create',
+          '--kind',
+          'card',
+          '--parent',
+          boardId,
+          '--summary',
+          'Card',
+          ...delegate,
+          '--text-file',
+          '-',
+        ],
+        runner: runner,
+        text: '# Card\n\n## Summary\n\nText.\n',
+        code: 1,
+      );
+      diagnostic(refused, 'store.path_too_long');
+      expect(c.files(), before);
+    }),
+  );
+
+  test(
+    'release repair preflight returns all diagnostics before writing any child',
+    () async {
+      final scene = await released(
+        input: brief(bullets: ['simple | First.', 'simple | Second.']),
+      );
+      final limit = Platform.isWindows
+          ? 259
+          : Platform.isMacOS
+          ? 1023
+          : 4095;
+      final lock = File.fromUri((await sandbox()).uri.resolve('project.lock'));
+      final fs = MemoryFileSystem.test(
+        style: Platform.isWindows
+            ? FileSystemStyle.windows
+            : FileSystemStyle.posix,
+      );
+      final basePrefix = Platform.isWindows ? r'C:\' : '/';
+      final targetPrefixLen = limit - 88;
+      final dir = fs.directory(
+        '$basePrefix${'p' * (targetPrefixLen - basePrefix.length)}',
+      )..createSync(recursive: true);
+      await IOOverrides.runZoned(
+        () async {
+          final c = Checkout(dir);
+          final rootFile = c.put(
+            '$plans/${scene.id}/plan.md',
+            encodeMarkdown(scene.s.item(scene.id)),
+          );
+          final before = c.files();
+          final result = await c.run(
+            edit(decodeMarkdown(rootFile.readAsStringSync())),
+            text: 'Repaired',
+            runner: scene.s.runner,
+            code: 1,
+          );
+          final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+          final childIds = children(scene).map(idOf).toList();
+          for (final childId in childIds) {
+            expect(
+              errors.any(
+                (e) =>
+                    e['rule'] == 'store.path_too_long' &&
+                    e['location'].toString().contains(childId),
+              ),
+              isTrue,
+              reason: result.out,
+            );
+          }
+          expect(c.files(), before);
+        },
+        createFile: (path) => path.endsWith('${Platform.pathSeparator}.lock')
+            ? lock
+            : fs.file(path),
+        createDirectory: fs.directory,
+        createLink: fs.link,
+        fseGetTypeSync: (path, follow) =>
+            fs.typeSync(path, followLinks: follow),
+        fseGetType: (path, follow) => fs.type(path, followLinks: follow),
+        fseIdenticalSync: fs.identicalSync,
+      );
+    },
   );
 }
