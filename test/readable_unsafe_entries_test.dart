@@ -1,7 +1,8 @@
 @Timeout(Duration(minutes: 5))
 library;
 
-import 'package:dandori/src/store.dart' show PreflightSnapshot;
+import 'package:dandori/src/store.dart'
+    show PreflightSnapshot, StorageException;
 import 'package:file/memory.dart';
 
 import 'support/readable_store.dart';
@@ -124,10 +125,65 @@ void main() {
       });
       await expectLater(
         () => c.store.locked((s) => s.create(occupiedItem)),
-        throwsA(isA<Exception>()),
+        throwsA(
+          isA<StorageException>().having(
+            (e) => e.message,
+            'message',
+            contains('store.target_occupied'),
+          ),
+        ),
       );
     }),
   );
+
+  test('preflightReplace checks case-insensitive prefix and temp-file budget', () async {
+    final limit = Platform.isWindows
+        ? 259
+        : Platform.isMacOS
+        ? 1023
+        : 4095;
+    final lock = File.fromUri((await sandbox()).uri.resolve('project.lock'));
+    final fs = MemoryFileSystem.test(
+      style: Platform.isWindows
+          ? FileSystemStyle.windows
+          : FileSystemStyle.posix,
+    );
+    // Choose checkout prefix so plan.md fits but its 33-char temp file exceeds
+    // the file limit by 1 unit.
+    // Relative temp path: .dandori/plans/<34-char-id>/.dandori-tmp-0000000000000000.tmp
+    // Length with leading sep: 1 + 8 + 1 + 5 + 1 + 34 + 1 + 33 = 84.
+    final basePrefix = Platform.isWindows ? r'C:\' : '/';
+    final targetPrefixLen = limit - 83;
+    final dir = fs.directory(
+      '$basePrefix${'R' * (targetPrefixLen - basePrefix.length)}',
+    )..createSync(recursive: true);
+    await IOOverrides.runZoned(
+      () async {
+        final c = Checkout(dir);
+        c.put(oldRoot, document(plan(status: 'draft')));
+        await c.store.locked((s) async {
+          final diags = (s as PreflightSnapshot).preflightReplace(planId);
+          expect(
+            diags.any(
+              (d) =>
+                  d.rule == 'store.path_too_long' &&
+                  d.location.contains('.dandori-tmp-'),
+            ),
+            isTrue,
+            reason: diags.map((d) => '${d.rule}@${d.location}').join(', '),
+          );
+        });
+      },
+      createFile: (path) => path.endsWith('${Platform.pathSeparator}.lock')
+          ? lock
+          : fs.file(path),
+      createDirectory: fs.directory,
+      createLink: fs.link,
+      fseGetTypeSync: (path, follow) => fs.typeSync(path, followLinks: follow),
+      fseGetType: (path, follow) => fs.type(path, followLinks: follow),
+      fseIdenticalSync: fs.identicalSync,
+    );
+  });
 
   test(
     'create refuses end-to-end with store.path_too_long before writing any record',

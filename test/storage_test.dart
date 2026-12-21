@@ -33,6 +33,7 @@ void main() {
         expect(file.uri.pathSegments.last, isNot('$id.md'));
         expect(decodeMarkdown(await file.readAsString()).item.fields['id'], id);
       }
+      await cli(root, ['reindex']);
       await cli(root, ['check']);
       final task = record(root, first);
       final taskName = task.uri.pathSegments.last;

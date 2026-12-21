@@ -61,7 +61,7 @@ class _ReadOnlySnapshot implements Snapshot {
 }
 
 class _ReadOnlyDiagnosticSnapshot extends _ReadOnlySnapshot
-    implements DiagnosticSnapshot {
+    implements DiagnosticSnapshot, IndexReadSnapshot {
   const _ReadOnlyDiagnosticSnapshot(DiagnosticSnapshot super.inner);
 
   DiagnosticSnapshot get _diag => _inner as DiagnosticSnapshot;
@@ -74,6 +74,24 @@ class _ReadOnlyDiagnosticSnapshot extends _ReadOnlySnapshot
 
   @override
   List<Diagnostic> get storeDiagnostics => _diag.storeDiagnostics;
+
+  @override
+  List<Diagnostic> checkIndexOwnership() {
+    final inner = _inner;
+    return inner is IndexReadSnapshot
+        ? inner.checkIndexOwnership()
+        : const <Diagnostic>[];
+  }
+
+  @override
+  ({List<Diagnostic> errors, List<Diagnostic> warnings}) inspectIndexFreshness(
+    GraphSnapshot graph,
+  ) {
+    final inner = _inner;
+    return inner is IndexReadSnapshot
+        ? inner.inspectIndexFreshness(graph)
+        : (errors: const <Diagnostic>[], warnings: const <Diagnostic>[]);
+  }
 }
 
 class GuardedView {
@@ -385,6 +403,17 @@ class GuardedCommitSession {
     importTarget: importTarget,
     decide: decide,
   );
+
+  Future<Result> reindex({
+    required bool dryRun,
+    required bool json,
+    required Result Function(Map<String, Object?> data, String plain) onSuccess,
+  }) => _guard.executeReindex(
+    publicationStore: _publicationStore,
+    dryRun: dryRun,
+    json: json,
+    onSuccess: onSuccess,
+  );
 }
 
 typedef _RepairPlan = ({
@@ -651,10 +680,134 @@ class GuardedCommit {
     warnings: _warningsFromBlockedRoots(plan.blockedRoots),
   );
 
+  List<Diagnostic> _checkIndexOwnership(Snapshot snapshot) =>
+      snapshot is IndexReadSnapshot
+      ? snapshot.checkIndexOwnership()
+      : const <Diagnostic>[];
+
+  Diagnostic? _refreshIndexAfterCommit({
+    required Snapshot writeSnapshot,
+    required GraphSnapshot graph,
+    required List<String> committedIds,
+  }) {
+    if (writeSnapshot is! IndexWriteSnapshot) return null;
+    try {
+      final refresh = writeSnapshot.refreshIndex(graph);
+      if (refresh.errors.isNotEmpty) {
+        return refresh.errors.first;
+      }
+      return null;
+    } on StorageException catch (error) {
+      final ids = committedIds.join(', ');
+      return Diagnostic(
+        location: storeIndexRelPath,
+        rule: 'store.index_write_failed',
+        reason:
+            'Committed $ids, but refreshing "$storeIndexRelPath" failed: ${error.message}',
+        repair:
+            'Run "dandori reindex" to regenerate "$storeIndexRelPath"; do not repeat the transition.',
+      );
+    }
+  }
+
+  Future<Result> executeReindex({
+    required Store publicationStore,
+    required bool dryRun,
+    required bool json,
+    required Result Function(Map<String, Object?> data, String plain) onSuccess,
+  }) => publicationStore.locked((writeSnapshot) async {
+    if (writeSnapshot is! IndexWriteSnapshot) {
+      return errorResult(
+        code: 1,
+        json: json,
+        diagnostics: const [
+          Diagnostic(
+            location: 'reindex',
+            rule: 'store.unsupported_maintenance',
+            reason: 'This store backend does not support filesystem index maintenance.',
+            repair: 'Run "dandori reindex" against a Markdown store checkout.',
+          ),
+        ],
+      );
+    }
+
+    final diagSnapshot = writeSnapshot is DiagnosticSnapshot
+        ? writeSnapshot as DiagnosticSnapshot
+        : null;
+    if (diagSnapshot != null && !diagSnapshot.storeExists) {
+      return errorResult(
+        code: 1,
+        json: json,
+        diagnostics: [
+          Diagnostic(
+            location: diagSnapshot.storeRoot,
+            rule: 'store.not_found',
+            reason:
+                'No ".dandori" store exists under "${diagSnapshot.storeRoot}".',
+            repair: 'Run "dandori reindex" inside an initialized store.',
+          ),
+        ],
+      );
+    }
+
+    final configErr = await verifyConfigurationUnchanged(
+      location: 'reindex',
+      initialSourceDigests: initialSourceDigests,
+      rereadSources: rereadSources,
+    );
+    if (configErr != null) {
+      return errorResult(code: 1, json: json, diagnostics: [configErr]);
+    }
+
+    final ownershipErrors = writeSnapshot.checkIndexOwnership();
+    if (ownershipErrors.isNotEmpty) {
+      return errorResult(code: 1, json: json, diagnostics: ownershipErrors);
+    }
+
+    final graph = _analyze(writeSnapshot, requireStoreExists: true);
+    if (!graph.isValid) {
+      return errorResult(code: 1, json: json, diagnostics: graph.diagnostics);
+    }
+
+    final ({String action, List<Diagnostic> errors}) refresh;
+    try {
+      refresh = writeSnapshot.refreshIndex(graph, dryRun: dryRun);
+    } on StorageException catch (error) {
+      return errorResult(
+        code: 3,
+        json: json,
+        diagnostics: [
+          Diagnostic(
+            location: storeIndexRelPath,
+            rule: 'store.index_write_failed',
+            reason: 'Failed to write "$storeIndexRelPath": ${error.message}',
+            repair:
+                'Resolve the filesystem error and run "dandori reindex" again.',
+          ),
+        ],
+      );
+    }
+
+    if (refresh.errors.isNotEmpty) {
+      return errorResult(code: 1, json: json, diagnostics: refresh.errors);
+    }
+
+    final payload = <String, Object?>{
+      'index': storeIndexRelPath,
+      'action': refresh.action,
+      if (dryRun) 'preview': true,
+    };
+    final plain = dryRun
+        ? 'Preview: $storeIndexRelPath (${refresh.action})\n'
+        : 'Index $storeIndexRelPath: ${refresh.action}\n';
+    return onSuccess(payload, plain);
+  });
+
   Future<
     ({
       GraphSnapshot graph,
       List<Stored> records,
+      List<String> repairedIds,
       List<Diagnostic> configErrors,
       Diagnostic? writeError,
     })
@@ -671,7 +824,18 @@ class GuardedCommit {
       return (
         graph: graph,
         records: records,
+        repairedIds: const <String>[],
         configErrors: const <Diagnostic>[],
+        writeError: null,
+      );
+    }
+    final ownershipErrors = _checkIndexOwnership(writeSnapshot);
+    if (ownershipErrors.isNotEmpty) {
+      return (
+        graph: graph,
+        records: records,
+        repairedIds: const <String>[],
+        configErrors: ownershipErrors,
         writeError: null,
       );
     }
@@ -684,6 +848,7 @@ class GuardedCommit {
       return (
         graph: graph,
         records: records,
+        repairedIds: const <String>[],
         configErrors: [configErr],
         writeError: null,
       );
@@ -697,20 +862,24 @@ class GuardedCommit {
         return (
           graph: graph,
           records: records,
+          repairedIds: const <String>[],
           configErrors: preflightErrors,
           writeError: null,
         );
       }
     }
+    final repairedIds = <String>[];
     for (final group in plan.eligible) {
       for (final child in group.children) {
         final childId = child.fields['id']?.toString() ?? group.rootId;
         try {
           await writeSnapshot.create(child);
+          repairedIds.add(childId);
         } on StorageException catch (error) {
           return (
             graph: graph,
             records: records,
+            repairedIds: repairedIds,
             configErrors: const <Diagnostic>[],
             writeError: Diagnostic(
               location: childId,
@@ -731,6 +900,7 @@ class GuardedCommit {
     return (
       graph: freshGraph,
       records: freshRecords,
+      repairedIds: repairedIds,
       configErrors: const <Diagnostic>[],
       writeError: null,
     );
@@ -745,7 +915,12 @@ class GuardedCommit {
     required bool dryRun,
     required bool json,
     required bool checkConfig,
+    List<String> priorRepairedIds = const <String>[],
   }) async {
+    final ownershipErrors = _checkIndexOwnership(writeSnapshot);
+    if (ownershipErrors.isNotEmpty) {
+      return errorResult(code: 1, json: json, diagnostics: ownershipErrors);
+    }
     final validation = validateCandidateInGraph(
       codec: codec,
       registry: registry,
@@ -756,6 +931,21 @@ class GuardedCommit {
       isolatedEditedPendingRoots: isolatedEditedPendingRoots,
     );
     if (validation.diagnostics.isNotEmpty) {
+      if (priorRepairedIds.isNotEmpty) {
+        final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
+        final indexErr = _refreshIndexAfterCommit(
+          writeSnapshot: writeSnapshot,
+          graph: repairGraph,
+          committedIds: priorRepairedIds,
+        );
+        if (indexErr != null) {
+          return errorResult(
+            code: 3,
+            json: json,
+            diagnostics: [...validation.diagnostics, indexErr],
+          );
+        }
+      }
       return errorResult(
         code: 1,
         json: json,
@@ -786,6 +976,10 @@ class GuardedCommit {
     if (prepErr != null) {
       return errorResult(code: 1, json: json, diagnostics: [prepErr]);
     }
+    final postPrepOwnership = _checkIndexOwnership(writeSnapshot);
+    if (postPrepOwnership.isNotEmpty) {
+      return errorResult(code: 1, json: json, diagnostics: postPrepOwnership);
+    }
     if (writeSnapshot is PreflightSnapshot) {
       final preflightErrors = <Diagnostic>[
         if (publish.replaceId != null)
@@ -796,9 +990,25 @@ class GuardedCommit {
         ]),
       ];
       if (preflightErrors.isNotEmpty) {
+        if (priorRepairedIds.isNotEmpty) {
+          final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
+          final indexErr = _refreshIndexAfterCommit(
+            writeSnapshot: writeSnapshot,
+            graph: repairGraph,
+            committedIds: priorRepairedIds,
+          );
+          if (indexErr != null) {
+            return errorResult(
+              code: 3,
+              json: json,
+              diagnostics: [...preflightErrors, indexErr],
+            );
+          }
+        }
         return errorResult(code: 1, json: json, diagnostics: preflightErrors);
       }
     }
+    final committedIds = <String>[...priorRepairedIds];
     final Stored stored;
     try {
       stored = publish.replaceId == null
@@ -808,6 +1018,7 @@ class GuardedCommit {
               publish.expectedRevision!,
               publish.candidate,
             );
+      committedIds.add(publish.id);
     } on StorageException catch (error) {
       return errorResult(
         code: 3,
@@ -827,6 +1038,7 @@ class GuardedCommit {
       final childId = child.fields['id']?.toString() ?? publish.id;
       try {
         await writeSnapshot.create(child);
+        committedIds.add(childId);
       } on StorageException catch (error) {
         return errorResult(
           code: 3,
@@ -843,16 +1055,27 @@ class GuardedCommit {
         );
       }
     }
-    final afterGraph = publish.needAfterGraph
+    final needsIndex = writeSnapshot is IndexWriteSnapshot;
+    final afterGraph = (publish.needAfterGraph || needsIndex)
         ? _analyze(writeSnapshot, requireStoreExists: true)
         : null;
+    if (needsIndex && afterGraph != null) {
+      final indexErr = _refreshIndexAfterCommit(
+        writeSnapshot: writeSnapshot,
+        graph: afterGraph,
+        committedIds: committedIds,
+      );
+      if (indexErr != null) {
+        return errorResult(code: 3, json: json, diagnostics: [indexErr]);
+      }
+    }
     return publish.onCommitted(
       GuardedCommitted(
         id: publish.id,
         revision: stored.revision,
         preview: false,
         stored: stored,
-        afterGraph: afterGraph,
+        afterGraph: publish.needAfterGraph ? afterGraph : null,
         warnings: viewWarnings,
       ),
     );
@@ -995,6 +1218,21 @@ class GuardedCommit {
     var repairAttempted = false;
     while (true) {
       final step = await readStore.locked((snapshot) async {
+        final ownershipErrors = _checkIndexOwnership(snapshot);
+        if (ownershipErrors.isNotEmpty) {
+          return (
+            needsRepair: false,
+            result: errorResult(
+              code: 1,
+              json: json,
+              diagnostics: ownershipErrors,
+            ),
+            stage: null as GuardedStage?,
+            publish: null as GuardedPublish?,
+            initialView: null as GuardedView?,
+            fingerprint: null as List<SnapshotFingerprintEntry>?,
+          );
+        }
         var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
         var records = snapshot.list().toList();
         var releaseIndex = indexReleaseReceipts(graph);
@@ -1021,6 +1259,7 @@ class GuardedCommit {
           releaseIndex: releaseIndex,
           importTarget: importTarget,
         );
+        var repairedIds = const <String>[];
         if (!dryRun && !repairAttempted && plan.eligible.isNotEmpty) {
           if (!singleStore) {
             return (
@@ -1068,6 +1307,7 @@ class GuardedCommit {
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           }
+          repairedIds = recovered.repairedIds;
           graph = recovered.graph;
           records = recovered.records;
           releaseIndex = indexReleaseReceipts(graph);
@@ -1078,6 +1318,27 @@ class GuardedCommit {
             isolatedEdited,
           );
           if (postRepairErrors.isNotEmpty) {
+            if (repairedIds.isNotEmpty) {
+              final indexErr = _refreshIndexAfterCommit(
+                writeSnapshot: snapshot,
+                graph: graph,
+                committedIds: repairedIds,
+              );
+              if (indexErr != null) {
+                return (
+                  needsRepair: false,
+                  result: errorResult(
+                    code: 3,
+                    json: json,
+                    diagnostics: [...postRepairErrors, indexErr],
+                  ),
+                  stage: null as GuardedStage?,
+                  publish: null as GuardedPublish?,
+                  initialView: null as GuardedView?,
+                  fingerprint: null as List<SnapshotFingerprintEntry>?,
+                );
+              }
+            }
             return (
               needsRepair: false,
               result: errorResult(
@@ -1103,6 +1364,33 @@ class GuardedCommit {
         final decision = await decide(view);
         switch (decision) {
           case GuardedDone(:final result):
+            if (repairedIds.isNotEmpty) {
+              final indexErr = _refreshIndexAfterCommit(
+                writeSnapshot: snapshot,
+                graph: graph,
+                committedIds: repairedIds,
+              );
+              if (indexErr != null) {
+                return (
+                  needsRepair: false,
+                  result: result.code == 0
+                      ? errorResult(
+                          code: 3,
+                          json: json,
+                          diagnostics: [indexErr],
+                        )
+                      : (
+                          code: 3,
+                          out: result.out,
+                          err: '${result.err}${indexErr.reason}\n',
+                        ),
+                  stage: null as GuardedStage?,
+                  publish: null as GuardedPublish?,
+                  initialView: null as GuardedView?,
+                  fingerprint: null as List<SnapshotFingerprintEntry>?,
+                );
+              }
+            }
             return (
               needsRepair: false,
               result: result,
@@ -1112,6 +1400,27 @@ class GuardedCommit {
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           case GuardedStage():
+            if (repairedIds.isNotEmpty) {
+              final indexErr = _refreshIndexAfterCommit(
+                writeSnapshot: snapshot,
+                graph: graph,
+                committedIds: repairedIds,
+              );
+              if (indexErr != null) {
+                return (
+                  needsRepair: false,
+                  result: errorResult(
+                    code: 3,
+                    json: json,
+                    diagnostics: [indexErr],
+                  ),
+                  stage: null as GuardedStage?,
+                  publish: null as GuardedPublish?,
+                  initialView: null as GuardedView?,
+                  fingerprint: null as List<SnapshotFingerprintEntry>?,
+                );
+              }
+            }
             return (
               needsRepair: false,
               result: null as Result?,
@@ -1131,6 +1440,7 @@ class GuardedCommit {
                 dryRun: dryRun,
                 json: json,
                 checkConfig: true,
+                priorRepairedIds: repairedIds,
               );
               return (
                 needsRepair: false,
@@ -1236,6 +1546,16 @@ class GuardedCommit {
               json: json,
               diagnostics: [recovered.writeError!],
             );
+          }
+          if (recovered.repairedIds.isNotEmpty) {
+            final indexErr = _refreshIndexAfterCommit(
+              writeSnapshot: writeSnapshot,
+              graph: recovered.graph,
+              committedIds: recovered.repairedIds,
+            );
+            if (indexErr != null) {
+              return errorResult(code: 3, json: json, diagnostics: [indexErr]);
+            }
           }
           return null;
         });

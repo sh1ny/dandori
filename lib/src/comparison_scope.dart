@@ -8,13 +8,15 @@ import 'package:crypto/crypto.dart';
 
 import 'configuration.dart';
 import 'integrity.dart';
-import 'store.dart' show storeDirName, storeLockFileName, storePlansDirName;
+import 'store.dart'
+    show storeDirName, storeIndexFileName, storeLockFileName, storePlansDirName;
 import 'types.dart';
 import 'workflow.dart';
 
 const int _maxDiffEditDistance = 4000;
 const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';
 const String _excludedLockPath = '$storeDirName/$storeLockFileName';
+const String _excludedIndexPath = '$storeDirName/$storeIndexFileName';
 
 final RegExp _pluginBindingPattern = RegExp(
   r'\bname:\s*[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+',
@@ -59,6 +61,7 @@ class TreeComparisonResult {
 bool _isCodeReviewExcludedPath(String path) {
   if (path.startsWith(_excludedPlansPrefix)) return true;
   if (path == _excludedLockPath) return true;
+  if (path == _excludedIndexPath) return true;
   return false;
 }
 

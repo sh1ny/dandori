@@ -3,7 +3,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'codec.dart';
+import 'graph.dart';
 import 'integrity.dart';
+import 'store_index.dart';
 import 'store_layout.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -11,6 +13,13 @@ import 'workflow.dart';
 const String storeDirName = '.dandori';
 const String storePlansDirName = 'plans';
 const String storeLockFileName = '.lock';
+const String storeIndexFileName = 'INDEX.md';
+const String storeIndexRelPath = '$storeDirName/$storeIndexFileName';
+
+/// Optional filesystem fault-injection callback invoked immediately before
+/// storage mutations so tests can inject I/O failures at the filesystem
+/// boundary without mocking commands.
+typedef StoreFaultHook = void Function(String operation, String path);
 
 final RegExp _tempFilePattern = RegExp(r'^\.dandori-tmp-[0-9a-f]{16}\.tmp$');
 
@@ -62,12 +71,36 @@ abstract interface class PreflightSnapshot implements Snapshot {
   List<Diagnostic> preflightReplace(String id);
 }
 
+/// Optional read-only index inspection capability implemented by filesystem
+/// snapshots (and safely forwarded through read-only wrappers).
+abstract interface class IndexReadSnapshot implements Snapshot {
+  /// Checks safety and ownership of `.dandori/INDEX.md` before any mutation.
+  List<Diagnostic> checkIndexOwnership();
+
+  /// Checks ownership and freshness of `.dandori/INDEX.md` for `check`.
+  ({List<Diagnostic> errors, List<Diagnostic> warnings}) inspectIndexFreshness(
+    GraphSnapshot graph,
+  );
+}
+
+/// Optional writable index publication capability implemented only by locked
+/// writable filesystem snapshots (never exposed through read-only wrappers).
+abstract interface class IndexWriteSnapshot implements IndexReadSnapshot {
+  /// Refreshes `.dandori/INDEX.md` from [graph] when bytes differ.
+  /// Throws [StorageException] on filesystem I/O failure.
+  ({String action, List<Diagnostic> errors}) refreshIndex(
+    GraphSnapshot graph, {
+    bool dryRun = false,
+  });
+}
+
 /// Local filesystem store backed by a [DocumentCodec] and [Workflow].
 class MarkdownStore implements Store {
-  MarkdownStore(this.root, {required this.codec});
+  MarkdownStore(this.root, {required this.codec, this.faultHook});
 
   final String root;
   final DocumentCodec codec;
+  final StoreFaultHook? faultHook;
 
   static final Set<String> _inProcessLocks = <String>{};
 
@@ -99,6 +132,7 @@ class MarkdownStore implements Store {
           rootPath: rootPath,
           dandoriDir: dandoriDir,
           codec: codec,
+          faultHook: faultHook,
           ensureLockedStore: () =>
               _ensureAndLock(rootDir, dandoriDir, lockHandle),
         );
@@ -120,6 +154,7 @@ class MarkdownStore implements Store {
         rootDir: canonical.rootDir,
         dandoriDir: canonical.dandoriDir,
         codec: codec,
+        faultHook: faultHook,
         needsFirstInitGitignore: !lockExistedBefore,
       );
       return await use(snapshot);
@@ -309,7 +344,11 @@ class _LockHandle {
 }
 
 class _MarkdownSnapshot
-    implements DiagnosticSnapshot, WritePreparableSnapshot, PreflightSnapshot {
+    implements
+        DiagnosticSnapshot,
+        WritePreparableSnapshot,
+        PreflightSnapshot,
+        IndexWriteSnapshot {
   _MarkdownSnapshot({
     required this.storeRoot,
     required Directory? plansDir,
@@ -320,6 +359,7 @@ class _MarkdownSnapshot
     required this.rootLayoutsById,
     required this.storeDiagnostics,
     required bool storeExists,
+    this.faultHook,
     bool needsFirstInitGitignore = false,
     this.ensureLockedStore,
   }) : _plansDir = plansDir,
@@ -332,6 +372,7 @@ class _MarkdownSnapshot
   Directory? _plansDir;
   bool _storeExists;
   bool _needsFirstInitGitignore;
+  final StoreFaultHook? faultHook;
   final ({Directory rootDir, Directory dandoriDir, bool lockExistedBefore})
   Function()?
   ensureLockedStore;
@@ -354,6 +395,7 @@ class _MarkdownSnapshot
     required String rootPath,
     required Directory dandoriDir,
     required DocumentCodec codec,
+    StoreFaultHook? faultHook,
     required ({Directory rootDir, Directory dandoriDir, bool lockExistedBefore})
     Function()
     ensureLockedStore,
@@ -367,6 +409,7 @@ class _MarkdownSnapshot
     rootLayoutsById: <String, RootLayout>{},
     storeDiagnostics: <Diagnostic>[],
     storeExists: false,
+    faultHook: faultHook,
     needsFirstInitGitignore: true,
     ensureLockedStore: ensureLockedStore,
   );
@@ -375,6 +418,7 @@ class _MarkdownSnapshot
     required Directory rootDir,
     required Directory dandoriDir,
     required DocumentCodec codec,
+    StoreFaultHook? faultHook,
     bool needsFirstInitGitignore = false,
   }) {
     final workflow = codec.workflow;
@@ -417,6 +461,7 @@ class _MarkdownSnapshot
         rootLayoutsById: rootLayoutsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
+        faultHook: faultHook,
         needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
       );
     }
@@ -431,6 +476,7 @@ class _MarkdownSnapshot
         rootLayoutsById: rootLayoutsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
+        faultHook: faultHook,
         needsFirstInitGitignore: needsFirstInitGitignore,
       );
     }
@@ -453,6 +499,7 @@ class _MarkdownSnapshot
         rootLayoutsById: rootLayoutsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
+        faultHook: faultHook,
       );
     }
 
@@ -837,6 +884,7 @@ class _MarkdownSnapshot
       rootLayoutsById: rootLayoutsById,
       storeDiagnostics: diagnostics,
       storeExists: true,
+      faultHook: faultHook,
       needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
     );
   }
@@ -1016,6 +1064,7 @@ class _MarkdownSnapshot
       rootDir: initialized.rootDir,
       dandoriDir: initialized.dandoriDir,
       codec: codec,
+      faultHook: faultHook,
       needsFirstInitGitignore: !initialized.lockExistedBefore,
     );
     rows
@@ -1257,11 +1306,214 @@ class _MarkdownSnapshot
         diagnostics.addAll(budget.checkFile(checkoutPrefix, segments));
       }
     } else {
-      diagnostics.addAll(
-        budget.checkFile(targetPath, const <String>[], includeTemp: false),
-      );
+      final parentPath = File(targetPath).parent.path;
+      diagnostics.addAll(budget.checkFile(parentPath, [_basename(targetPath)]));
     }
     return diagnostics;
+  }
+
+  String _indexFilePath() {
+    final dandoriPath =
+        _plansDir?.parent.path ?? _join(_checkoutPrefix(), storeDirName);
+    return _join(dandoriPath, storeIndexFileName);
+  }
+
+  Map<String, String> _relativeRootPathsById() {
+    final result = <String, String>{};
+    for (final entry in rootDirsById.entries) {
+      final rootId = entry.key;
+      final filePath = pathsById[rootId];
+      if (filePath == null) continue;
+      final folderName = _basename(entry.value);
+      final fileName = _basename(filePath);
+      result[rootId] = '$storePlansDirName/$folderName/$fileName';
+    }
+    return result;
+  }
+
+  @override
+  List<Diagnostic> checkIndexOwnership() {
+    final indexPath = _indexFilePath();
+    final type = FileSystemEntity.typeSync(indexPath, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return const <Diagnostic>[];
+    if (type == FileSystemEntityType.link) {
+      return const [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.symlink',
+          reason:
+              'Index path "$storeIndexRelPath" must not be a symbolic link or junction.',
+          repair: 'Remove the link at "$storeIndexRelPath" and retry.',
+        ),
+      ];
+    }
+    if (type != FileSystemEntityType.file) {
+      return const [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.layout',
+          reason:
+              'Index path "$storeIndexRelPath" exists and is not a regular file.',
+          repair:
+              'Remove or rename the non-file entry at "$storeIndexRelPath" and retry.',
+        ),
+      ];
+    }
+    final bytes = _readFileBytes(indexPath, storeIndexRelPath);
+    if (classifyIndexBytes(bytes) == IndexOwnership.userOwned) {
+      return const [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.index_occupied',
+          reason:
+              '"$storeIndexRelPath" is a user-owned file without the Dandori generated-index marker.',
+          repair:
+              'Rename or remove "$storeIndexRelPath", commit that change if tracked, and retry.',
+        ),
+      ];
+    }
+    return const <Diagnostic>[];
+  }
+
+  @override
+  ({List<Diagnostic> errors, List<Diagnostic> warnings}) inspectIndexFreshness(
+    GraphSnapshot graph,
+  ) {
+    if (!_storeExists) {
+      return (errors: const <Diagnostic>[], warnings: const <Diagnostic>[]);
+    }
+    final ownershipErrors = checkIndexOwnership();
+    if (ownershipErrors.isNotEmpty) {
+      return (errors: ownershipErrors, warnings: const <Diagnostic>[]);
+    }
+
+    final indexPath = _indexFilePath();
+    final type = FileSystemEntity.typeSync(indexPath, followLinks: false);
+    if (rows.isEmpty) {
+      if (type == FileSystemEntityType.notFound) {
+        return (errors: const <Diagnostic>[], warnings: const <Diagnostic>[]);
+      }
+      final expected = renderStoreIndex(
+        graph: graph,
+        relativeRootPathsById: _relativeRootPathsById(),
+      );
+      final actual = _readFileBytes(indexPath, storeIndexRelPath);
+      if (!_bytesEqual(actual, expected)) {
+        return (
+          errors: const [
+            Diagnostic(
+              location: storeIndexRelPath,
+              rule: 'store.index_stale',
+              reason: 'Generated "$storeIndexRelPath" is out of date.',
+              repair:
+                  'Run "dandori reindex" to regenerate "$storeIndexRelPath".',
+            ),
+          ],
+          warnings: const <Diagnostic>[],
+        );
+      }
+      return (errors: const <Diagnostic>[], warnings: const <Diagnostic>[]);
+    }
+
+    final expected = renderStoreIndex(
+      graph: graph,
+      relativeRootPathsById: _relativeRootPathsById(),
+    );
+
+    if (type == FileSystemEntityType.notFound) {
+      final allLegacy =
+          rootLayoutsById.isNotEmpty &&
+          rootLayoutsById.values.every((layout) => layout == RootLayout.legacy);
+      const stale = Diagnostic(
+        location: storeIndexRelPath,
+        rule: 'store.index_stale',
+        reason: 'Generated "$storeIndexRelPath" is missing.',
+        repair: 'Run "dandori reindex" to generate "$storeIndexRelPath".',
+      );
+      if (allLegacy && graph.isValid && storeDiagnostics.isEmpty) {
+        return (errors: const <Diagnostic>[], warnings: const [stale]);
+      }
+      return (errors: const [stale], warnings: const <Diagnostic>[]);
+    }
+
+    final actual = _readFileBytes(indexPath, storeIndexRelPath);
+    if (!_bytesEqual(actual, expected)) {
+      return (
+        errors: const [
+          Diagnostic(
+            location: storeIndexRelPath,
+            rule: 'store.index_stale',
+            reason:
+                'Generated "$storeIndexRelPath" is stale, edited, or has merge conflicts.',
+            repair: 'Run "dandori reindex" to regenerate "$storeIndexRelPath".',
+          ),
+        ],
+        warnings: const <Diagnostic>[],
+      );
+    }
+    return (errors: const <Diagnostic>[], warnings: const <Diagnostic>[]);
+  }
+
+  @override
+  ({String action, List<Diagnostic> errors}) refreshIndex(
+    GraphSnapshot graph, {
+    bool dryRun = false,
+  }) {
+    final ownershipErrors = checkIndexOwnership();
+    if (ownershipErrors.isNotEmpty) {
+      return (action: 'refused', errors: ownershipErrors);
+    }
+
+    final budget = PathBudget.forPlatform(
+      isWindows: Platform.isWindows,
+      isMacOS: Platform.isMacOS,
+    );
+    final budgetErrors = budget.checkFile(_checkoutPrefix(), const [
+      storeDirName,
+      storeIndexFileName,
+    ]);
+    if (budgetErrors.isNotEmpty) {
+      return (action: 'refused', errors: budgetErrors);
+    }
+
+    final indexPath = _indexFilePath();
+    final expected = renderStoreIndex(
+      graph: graph,
+      relativeRootPathsById: _relativeRootPathsById(),
+    );
+    final type = FileSystemEntity.typeSync(indexPath, followLinks: false);
+    if (type == FileSystemEntityType.file) {
+      final actual = _readFileBytes(indexPath, storeIndexRelPath);
+      if (_bytesEqual(actual, expected)) {
+        return (action: 'unchanged', errors: const <Diagnostic>[]);
+      }
+      if (dryRun) {
+        return (action: 'update', errors: const <Diagnostic>[]);
+      }
+      // Recheck ownership right before replacing.
+      final recheck = checkIndexOwnership();
+      if (recheck.isNotEmpty) {
+        return (action: 'refused', errors: recheck);
+      }
+      _writeAtomically(
+        indexPath,
+        expected,
+        location: storeIndexRelPath,
+        faultOp: 'index.write',
+      );
+      return (action: 'updated', errors: const <Diagnostic>[]);
+    }
+
+    if (dryRun) {
+      return (action: 'create', errors: const <Diagnostic>[]);
+    }
+    _writeAtomically(
+      indexPath,
+      expected,
+      location: storeIndexRelPath,
+      faultOp: 'index.write',
+    );
+    return (action: 'created', errors: const <Diagnostic>[]);
   }
 
   String? _findRootPlanIdIn(String parentId, Map<String, Item> itemsById) {
@@ -1292,7 +1544,7 @@ class _MarkdownSnapshot
     final preflight = preflightCreateBatch([item]);
     if (preflight.isNotEmpty) {
       throw StorageException(
-        preflight.first.reason,
+        '[${preflight.first.rule}] ${preflight.first.reason}',
         location: preflight.first.location,
       );
     }
@@ -1464,7 +1716,9 @@ class _MarkdownSnapshot
     String targetPath,
     List<int> bytes, {
     required String location,
+    String faultOp = 'record.write',
   }) {
+    faultHook?.call(faultOp, targetPath);
     final targetFile = File(targetPath);
     final parentDir = targetFile.parent;
     try {
@@ -1569,4 +1823,12 @@ bool _isWithin(String root, String candidate) {
   final sep = Platform.pathSeparator;
   final prefix = normRoot.endsWith(sep) ? normRoot : '$normRoot$sep';
   return normCand.startsWith(prefix);
+}
+
+bool _bytesEqual(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
