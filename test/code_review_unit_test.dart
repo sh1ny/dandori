@@ -215,23 +215,25 @@ void main() {
     expect(c.status, 'custom-handoff');
   });
 
-  test('loader refuses review step missing roundLimit or release', () async {
-    await expectLater(
-      loadWorkflow(
-        patches: [
-          layer('  - {op: remove, path: "steps[id=story-review].roundLimit"}'),
-        ],
-      ),
-      throwsA(isA<FormatException>()),
+  test('loader refuses a code review step missing its release', () async {
+    final workflow = parseWorkflowYaml((
+      name: 'default.yaml',
+      bytes: bundledWorkflowBytes,
+    ));
+    final step = rows(
+      workflow,
+      'steps',
+    ).singleWhere((s) => s['id'] == 'story-review');
+    Future<ConfiguredWorkflow> load() => loadWorkflow(
+      patches: [
+        layer('''
+  - {op: remove, path: "steps[id=story-review]"}
+  - {op: append, path: steps, value: ${jsonEncode(step)}}'''),
+      ],
     );
-    await expectLater(
-      loadWorkflow(
-        patches: [
-          layer('  - {op: remove, path: "steps[id=story-review].release"}'),
-        ],
-      ),
-      throwsA(isA<FormatException>()),
-    );
+    await load();
+    expect(step.remove('release'), isNotNull);
+    await expectLater(load(), throwsFormatException);
   });
 
   test('resolveGitExecutable skips relative, project-local, and git.cmd-only PATH entries', () async {
