@@ -187,9 +187,7 @@ void main() {
           expect(volume, contains(fact));
         }
         expect(
-          await File.fromUri(
-            root.uri.resolve('.dandori/plans/$v/entries/$n.md'),
-          ).readAsString(),
+          await record(root, n).readAsString(),
           contains('"assurance":"press-copy"'),
         );
         await run(['code-review', v], code: 2);

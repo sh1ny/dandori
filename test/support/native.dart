@@ -15,8 +15,54 @@ Future<Directory> sandbox() async {
   return root;
 }
 
-File record(Directory root, [String id = planId]) =>
-    File.fromUri(root.uri.resolve('.dandori/plans/$id/plan.md'));
+File record(Directory root, [String id = planId]) {
+  final plansDir = Directory.fromUri(root.uri.resolve('.dandori/plans'));
+  if (plansDir.existsSync()) {
+    final matches = <File>[];
+    for (final entity in plansDir.listSync(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is! File || !entity.path.endsWith('.md')) continue;
+      if (_readFrontmatterId(entity) == id) {
+        matches.add(entity);
+      }
+    }
+    if (matches.length > 1) {
+      throw StateError(
+        'Duplicate record files for "$id": ${matches.map((f) => f.path).join(', ')}',
+      );
+    }
+    if (matches.length == 1) {
+      return matches.single;
+    }
+  }
+  return File.fromUri(root.uri.resolve('.dandori/plans/$id/plan.md'));
+}
+
+String? _readFrontmatterId(File file) {
+  try {
+    final text = utf8.decode(file.readAsBytesSync(), allowMalformed: false);
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    if (lines.isEmpty || lines.first != '---') return null;
+    for (var i = 1; i < lines.length; i++) {
+      final line = lines[i];
+      if (line == '---') break;
+      if (line.startsWith('id:')) {
+        var value = line.substring(3).trim();
+        if (value.length >= 2 &&
+            ((value.startsWith('"') && value.endsWith('"')) ||
+                (value.startsWith("'") && value.endsWith("'")))) {
+          value = value.substring(1, value.length - 1);
+        }
+        return value;
+      }
+    }
+  } on Object {
+    return null;
+  }
+  return null;
+}
 
 Future<File> seed(Directory root, Item item) async {
   final file = record(root, idOf(item));

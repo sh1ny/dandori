@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'codec.dart';
 import 'integrity.dart';
+import 'store_layout.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -52,6 +53,13 @@ abstract interface class WritePreparableSnapshot implements Snapshot {
   /// false), or throws [StorageException] when [throwOnChanged] is true or the
   /// reloaded store is invalid.
   bool prepareForWrite({bool throwOnChanged = true});
+}
+
+/// Optional interface for snapshots that can preflight batch creation and
+/// replacement path budgets and target vacancy before writing any record.
+abstract interface class PreflightSnapshot implements Snapshot {
+  List<Diagnostic> preflightCreateBatch(List<Item> items);
+  List<Diagnostic> preflightReplace(String id);
 }
 
 /// Local filesystem store backed by a [DocumentCodec] and [Workflow].
@@ -300,13 +308,16 @@ class _LockHandle {
   }
 }
 
-class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
+class _MarkdownSnapshot
+    implements DiagnosticSnapshot, WritePreparableSnapshot, PreflightSnapshot {
   _MarkdownSnapshot({
     required this.storeRoot,
     required Directory? plansDir,
     required this.codec,
     required this.rows,
     required this.pathsById,
+    required this.rootDirsById,
+    required this.rootLayoutsById,
     required this.storeDiagnostics,
     required bool storeExists,
     bool needsFirstInitGitignore = false,
@@ -328,6 +339,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
   final DocumentCodec codec;
   final List<Stored> rows;
   final Map<String, String> pathsById;
+  final Map<String, String> rootDirsById;
+  final Map<String, RootLayout> rootLayoutsById;
 
   @override
   bool get storeExists => _storeExists;
@@ -350,6 +363,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     codec: codec,
     rows: <Stored>[],
     pathsById: <String, String>{},
+    rootDirsById: <String, String>{},
+    rootLayoutsById: <String, RootLayout>{},
     storeDiagnostics: <Diagnostic>[],
     storeExists: false,
     needsFirstInitGitignore: true,
@@ -361,10 +376,10 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     required Directory dandoriDir,
     required DocumentCodec codec,
     bool needsFirstInitGitignore = false,
+    bool sweepStaleTemps = true,
   }) {
     final workflow = codec.workflow;
     final rootKinds = workflow.rootKinds;
-    const rootFileName = 'plan.md';
     final kindByDirName = <String, KindSpec>{
       for (final kind in workflow.kinds.values)
         if (!kind.isRoot && kind.directoryName != null)
@@ -374,6 +389,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     final plansDir = Directory(_join(dandoriDir.path, 'plans'));
     final rows = <Stored>[];
     final pathsById = <String, String>{};
+    final rootDirsById = <String, String>{};
+    final rootLayoutsById = <String, RootLayout>{};
     final diagnostics = <Diagnostic>[];
     final rootCanonical = rootDir.path;
 
@@ -397,6 +414,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
         codec: codec,
         rows: rows,
         pathsById: pathsById,
+        rootDirsById: rootDirsById,
+        rootLayoutsById: rootLayoutsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
         needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
@@ -409,6 +428,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
         codec: codec,
         rows: rows,
         pathsById: pathsById,
+        rootDirsById: rootDirsById,
+        rootLayoutsById: rootLayoutsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
         needsFirstInitGitignore: needsFirstInitGitignore,
@@ -429,6 +450,8 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
         codec: codec,
         rows: rows,
         pathsById: pathsById,
+        rootDirsById: rootDirsById,
+        rootLayoutsById: rootLayoutsById,
         storeDiagnostics: diagnostics,
         storeExists: true,
       );
@@ -436,6 +459,16 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
 
     final planFolders = plansDir.listSync(recursive: false, followLinks: false)
       ..sort((a, b) => a.path.compareTo(b.path));
+    final seenRootLower = <String, String>{};
+    final loadedChildren =
+        <
+          ({
+            String id,
+            String filePath,
+            String folderPath,
+            String? folderRootId,
+          })
+        >[];
 
     for (final planEntry in planFolders) {
       final planFolderName = _basename(planEntry.path);
@@ -482,30 +515,56 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
         continue;
       }
 
-      final folderMatch = fullIdPattern.firstMatch(planFolderName);
-      final folderKind = folderMatch == null
-          ? null
-          : workflow.rootKindForPrefix(folderMatch.group(1)!);
-      if (folderKind == null) {
+      final folderLower = planFolderName.toLowerCase();
+      final priorFolder = seenRootLower[folderLower];
+      if (priorFolder != null) {
+        diagnostics.add(
+          Diagnostic(
+            location: planFolderName,
+            rule: 'store.case_alias',
+            reason:
+                'Folder "$planFolderName" conflicts by case with "$priorFolder" in .dandori/plans.',
+            repair: 'Remove or rename the case-colliding directory.',
+          ),
+        );
+      } else {
+        seenRootLower[folderLower] = planFolderName;
+      }
+
+      final classifiedFolder = classifyRootFolder(planFolderName, workflow);
+      if (classifiedFolder == null) {
         final expectedFormats = rootKinds
-            .map((k) => '"${k.prefix}-<32 lowercase hex>"')
+            .map(
+              (k) =>
+                  '"${k.prefix}-<32 lowercase hex>" or "<slug>-${k.prefix}-<8..32 lowercase hex>"',
+            )
             .join(' or ');
         diagnostics.add(
           Diagnostic(
             location: planFolderName,
             rule: 'store.casing',
             reason:
-                'Plan folder "$planFolderName" does not match $expectedFormats.',
-            repair: 'Rename the folder to the exact lowercase root ID.',
+                'Root folder "$planFolderName" does not match $expectedFormats.',
+            repair:
+                'Rename the folder to a valid legacy or readable root stem.',
           ),
         );
       }
+
+      final expectedRootFileName =
+          classifiedFolder?.layout == RootLayout.readable
+          ? '$planFolderName.md'
+          : legacyRootFileName;
 
       final planChildren = Directory(planEntry.path).listSync(
         recursive: false,
         followLinks: false,
       )..sort((a, b) => a.path.compareTo(b.path));
 
+      final childDirs = <FileSystemEntity>[];
+      String? folderRootId;
+
+      // Decode the sole root first, then child directories.
       for (final child in planChildren) {
         final childName = _basename(child.path);
         final childType = FileSystemEntity.typeSync(
@@ -513,7 +572,9 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
           followLinks: false,
         );
         if (childType == FileSystemEntityType.link) {
-          final loc = childName == rootFileName ? planFolderName : child.path;
+          final loc = childName == expectedRootFileName
+              ? planFolderName
+              : child.path;
           diagnostics.add(
             Diagnostic(
               location: loc,
@@ -526,153 +587,272 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
           continue;
         }
 
+        if (childType == FileSystemEntityType.directory) {
+          childDirs.add(child);
+          continue;
+        }
+
         if (childType == FileSystemEntityType.file) {
-          // Safe to sweep stale temp files left by a crashed writer because
-          // we hold the exclusive project lock.
           if (_tempFilePattern.hasMatch(childName)) {
-            _deleteStaleTempFile(child.path);
+            if (sweepStaleTemps) {
+              _deleteStaleTempFile(child.path);
+            } else {
+              diagnostics.add(
+                Diagnostic(
+                  location: child.path,
+                  rule: 'store.layout',
+                  reason:
+                      'Unexpected temporary file "$childName" in "$planFolderName".',
+                  repair:
+                      'Remove leftover temporary file "$childName" before maintenance.',
+                ),
+              );
+            }
             continue;
           }
-          if (childName != rootFileName) {
+          if (childName != expectedRootFileName) {
             diagnostics.add(
               Diagnostic(
                 location: planFolderName,
                 rule: 'store.layout',
                 reason:
-                    'Unexpected file "$childName" in plan folder "$planFolderName"; expected "$rootFileName".',
+                    'Unexpected file "$childName" in root folder "$planFolderName"; expected "$expectedRootFileName".',
                 repair: 'Rename or remove "$childName".',
               ),
             );
             continue;
           }
-          if (folderKind != null) {
-            _readRecordFile(
+          if (classifiedFolder != null) {
+            final decodedId = _readRecordFile(
               filePath: child.path,
-              expectedPlanId: planFolderName,
-              expectedKind: folderKind,
-              expectedId: planFolderName,
+              expectedPlanFolder: planFolderName,
+              expectedKind: classifiedFolder.kind,
+              expectedStem: planFolderName,
+              expectedLayout: classifiedFolder.layout,
+              readableStem: classifiedFolder.readable,
               codec: codec,
               rows: rows,
               pathsById: pathsById,
               diagnostics: diagnostics,
             );
+            if (decodedId != null) {
+              folderRootId = decodedId;
+              rootDirsById.putIfAbsent(decodedId, () => planEntry.path);
+              rootLayoutsById.putIfAbsent(
+                decodedId,
+                () => classifiedFolder.layout,
+              );
+            }
           }
           continue;
         }
 
-        if (childType == FileSystemEntityType.directory) {
-          final expectedKind = kindByDirName[childName];
-          if (expectedKind == null) {
+        diagnostics.add(
+          Diagnostic(
+            location: child.path,
+            rule: 'store.layout',
+            reason:
+                'Unexpected entry "${child.path}" inside "$planFolderName".',
+            repair: 'Remove unexpected entries from "$planFolderName".',
+          ),
+        );
+      }
+
+      for (final child in childDirs) {
+        final childName = _basename(child.path);
+        final expectedKind = kindByDirName[childName];
+        if (expectedKind == null) {
+          diagnostics.add(
+            Diagnostic(
+              location: child.path,
+              rule: 'store.layout',
+              reason:
+                  'Unexpected directory "$childName" inside "$planFolderName".',
+              repair:
+                  'Use only workflow kind directories: ${kindByDirName.keys.join(', ')}.',
+            ),
+          );
+          continue;
+        }
+        if (!_isWithin(
+          rootCanonical,
+          Directory(child.path).resolveSymbolicLinksSync(),
+        )) {
+          diagnostics.add(
+            Diagnostic(
+              location: child.path,
+              rule: 'store.symlink',
+              reason: 'Directory "${child.path}" resolves outside store root.',
+              repair: 'Store all records inside the project root.',
+            ),
+          );
+          continue;
+        }
+
+        final itemEntries = Directory(child.path).listSync(
+          recursive: false,
+          followLinks: false,
+        )..sort((a, b) => a.path.compareTo(b.path));
+        final seenFileLower = <String, String>{};
+
+        for (final itemEntry in itemEntries) {
+          final fileName = _basename(itemEntry.path);
+          final itemType = FileSystemEntity.typeSync(
+            itemEntry.path,
+            followLinks: false,
+          );
+          if (itemType == FileSystemEntityType.link) {
+            final stem = fileName.endsWith('.md')
+                ? fileName.substring(0, fileName.length - 3)
+                : fileName;
             diagnostics.add(
               Diagnostic(
-                location: child.path,
-                rule: 'store.layout',
-                reason:
-                    'Unexpected directory "$childName" inside "$planFolderName".',
-                repair:
-                    'Use only workflow kind directories: ${kindByDirName.keys.join(', ')}.',
-              ),
-            );
-            continue;
-          }
-          if (!_isWithin(
-            rootCanonical,
-            Directory(child.path).resolveSymbolicLinksSync(),
-          )) {
-            diagnostics.add(
-              Diagnostic(
-                location: child.path,
+                location: stem,
                 rule: 'store.symlink',
                 reason:
-                    'Directory "${child.path}" resolves outside store root.',
-                repair: 'Store all records inside the project root.',
+                    'Record "${itemEntry.path}" is a symbolic link and will not be read.',
+                repair: 'Replace the link with a real file inside the store.',
               ),
             );
             continue;
           }
-
-          final itemEntries = Directory(child.path).listSync(
-            recursive: false,
-            followLinks: false,
-          )..sort((a, b) => a.path.compareTo(b.path));
-
-          for (final itemEntry in itemEntries) {
-            final fileName = _basename(itemEntry.path);
-            final itemType = FileSystemEntity.typeSync(
-              itemEntry.path,
-              followLinks: false,
+          if (itemType != FileSystemEntityType.file) {
+            diagnostics.add(
+              Diagnostic(
+                location: itemEntry.path,
+                rule: 'store.layout',
+                reason:
+                    'Unexpected non-file entry "${itemEntry.path}" in "$childName".',
+                repair: 'Remove unexpected directories from "$childName".',
+              ),
             );
-            if (itemType == FileSystemEntityType.link) {
-              final stem = fileName.endsWith('.md')
-                  ? fileName.substring(0, fileName.length - 3)
-                  : fileName;
-              diagnostics.add(
-                Diagnostic(
-                  location: stem,
-                  rule: 'store.symlink',
-                  reason:
-                      'Record "${itemEntry.path}" is a symbolic link and will not be read.',
-                  repair: 'Replace the link with a real file inside the store.',
-                ),
-              );
-              continue;
-            }
-            if (itemType != FileSystemEntityType.file) {
-              diagnostics.add(
-                Diagnostic(
-                  location: itemEntry.path,
-                  rule: 'store.layout',
-                  reason:
-                      'Unexpected non-file entry "${itemEntry.path}" in "$childName".',
-                  repair: 'Remove unexpected directories from "$childName".',
-                ),
-              );
-              continue;
-            }
-            if (_tempFilePattern.hasMatch(fileName)) {
+            continue;
+          }
+          if (_tempFilePattern.hasMatch(fileName)) {
+            if (sweepStaleTemps) {
               _deleteStaleTempFile(itemEntry.path);
-              continue;
-            }
-            if (!fileName.endsWith('.md')) {
+            } else {
               diagnostics.add(
                 Diagnostic(
                   location: itemEntry.path,
                   rule: 'store.layout',
                   reason:
-                      'Unexpected file "$fileName" in "$childName"; expected "<id>.md".',
-                  repair: 'Remove non-Markdown files from "$childName".',
-                ),
-              );
-              continue;
-            }
-            final stem = fileName.substring(0, fileName.length - 3);
-            final idMatch = fullIdPattern.firstMatch(stem);
-            if (idMatch == null || idMatch.group(1) != expectedKind.prefix) {
-              diagnostics.add(
-                Diagnostic(
-                  location: stem,
-                  rule: 'store.casing',
-                  reason:
-                      'File "$fileName" in "$childName" does not match "${expectedKind.prefix}-<32 lowercase hex>.md".',
+                      'Unexpected temporary file "$fileName" in "$childName".',
                   repair:
-                      'Rename "$fileName" to match its exact lowercase ID and kind folder.',
+                      'Remove leftover temporary file "$fileName" before maintenance.',
                 ),
               );
             }
-            _readRecordFile(
-              filePath: itemEntry.path,
-              expectedPlanId: planFolderName,
-              expectedKind: expectedKind,
-              expectedId: stem,
-              codec: codec,
-              rows: rows,
-              pathsById: pathsById,
-              diagnostics: diagnostics,
+            continue;
+          }
+          if (!fileName.endsWith('.md')) {
+            diagnostics.add(
+              Diagnostic(
+                location: itemEntry.path,
+                rule: 'store.layout',
+                reason:
+                    'Unexpected file "$fileName" in "$childName"; expected "<stem>.md".',
+                repair: 'Remove non-Markdown files from "$childName".',
+              ),
             );
+            continue;
+          }
+          final fileLower = fileName.toLowerCase();
+          final priorFile = seenFileLower[fileLower];
+          if (priorFile != null) {
+            diagnostics.add(
+              Diagnostic(
+                location: fileName.substring(0, fileName.length - 3),
+                rule: 'store.case_alias',
+                reason:
+                    'File "$fileName" conflicts by case with "$priorFile" in "$childName".',
+                repair: 'Remove or rename the case-colliding file.',
+              ),
+            );
+          } else {
+            seenFileLower[fileLower] = fileName;
+          }
+
+          final stem = fileName.substring(0, fileName.length - 3);
+          final classifiedChild = classifyChildStem(stem, expectedKind);
+          if (classifiedChild == null) {
+            diagnostics.add(
+              Diagnostic(
+                location: stem,
+                rule: 'store.casing',
+                reason:
+                    'File "$fileName" in "$childName" does not match "${expectedKind.prefix}-<32 lowercase hex>.md" or "<slug>-${expectedKind.prefix}-<8..32 lowercase hex>.md".',
+                repair:
+                    'Rename "$fileName" to match its exact lowercase ID or readable stem and kind folder.',
+              ),
+            );
+          } else if (classifiedFolder != null &&
+              classifiedChild.layout != classifiedFolder.layout) {
+            diagnostics.add(
+              Diagnostic(
+                location: stem,
+                rule: 'store.mixed_layout',
+                reason:
+                    'Record "$fileName" uses ${classifiedChild.layout.name} naming inside ${classifiedFolder.layout.name} root "$planFolderName".',
+                repair: 'Keep all records under a root in one layout, or run "dandori migrate-store".',
+              ),
+            );
+          }
+
+          final decodedId = _readRecordFile(
+            filePath: itemEntry.path,
+            expectedPlanFolder: planFolderName,
+            expectedKind: expectedKind,
+            expectedStem: stem,
+            expectedLayout: classifiedChild?.layout,
+            readableStem: classifiedChild?.readable,
+            codec: codec,
+            rows: rows,
+            pathsById: pathsById,
+            diagnostics: diagnostics,
+          );
+          if (decodedId != null) {
+            loadedChildren.add((
+              id: decodedId,
+              filePath: itemEntry.path,
+              folderPath: planEntry.path,
+              folderRootId: folderRootId,
+            ));
           }
         }
       }
     }
+
+    // Verify logical root membership for every loaded child.
+    final rowsById = <String, Stored>{};
+    for (final row in rows) {
+      final id = row.item.fields['id'] as String;
+      rowsById.putIfAbsent(id, () => row);
+    }
+    for (final child in loadedChildren) {
+      final logicalRootId = _findLogicalRootId(child.id, rowsById, workflow);
+      if (logicalRootId == null) continue;
+      final expectedFolder = rootDirsById[logicalRootId];
+      if ((child.folderRootId != null && logicalRootId != child.folderRootId) ||
+          (expectedFolder != null && expectedFolder != child.folderPath)) {
+        diagnostics.add(
+          Diagnostic(
+            location: child.id,
+            field: 'parent',
+            rule: 'store.misplaced',
+            reason:
+                'Record "${child.id}" belongs to root "$logicalRootId" but is stored in "${child.filePath}".',
+            repair: 'Move "${child.id}" under root "$logicalRootId".',
+          ),
+        );
+      }
+    }
+
+    rows.sort(
+      (a, b) => (a.item.fields['id'] as String).compareTo(
+        b.item.fields['id'] as String,
+      ),
+    );
 
     return _MarkdownSnapshot(
       storeRoot: rootDir.path,
@@ -680,10 +860,33 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
       codec: codec,
       rows: rows,
       pathsById: pathsById,
+      rootDirsById: rootDirsById,
+      rootLayoutsById: rootLayoutsById,
       storeDiagnostics: diagnostics,
       storeExists: true,
       needsFirstInitGitignore: needsFirstInitGitignore && rows.isEmpty,
     );
+  }
+
+  static String? _findLogicalRootId(
+    String startId,
+    Map<String, Stored> rowsById,
+    Workflow workflow,
+  ) {
+    final start = rowsById[startId];
+    if (start == null) return null;
+    var cursor = start.item.fields['parent'] as String?;
+    final seen = <String>{startId};
+    while (cursor != null && seen.add(cursor)) {
+      final parentRow = rowsById[cursor];
+      if (parentRow == null) return null;
+      final kindName = parentRow.item.fields['kind'] as String;
+      final kindSpec = workflow.kinds[kindName];
+      if (kindSpec == null) return null;
+      if (kindSpec.isRoot) return cursor;
+      cursor = parentRow.item.fields['parent'] as String?;
+    }
+    return null;
   }
 
   static void _deleteStaleTempFile(String path) {
@@ -697,11 +900,13 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     }
   }
 
-  static void _readRecordFile({
+  static String? _readRecordFile({
     required String filePath,
-    required String expectedPlanId,
+    required String expectedPlanFolder,
     required KindSpec expectedKind,
-    required String expectedId,
+    required String expectedStem,
+    required RootLayout? expectedLayout,
+    required ParsedReadableStem? readableStem,
     required DocumentCodec codec,
     required List<Stored> rows,
     required Map<String, String> pathsById,
@@ -713,7 +918,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     } on FileSystemException catch (error) {
       throw StorageException(
         'Failed to read "$filePath": ${error.message}',
-        location: expectedId,
+        location: expectedStem,
       );
     }
 
@@ -723,13 +928,13 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     } on FormatException catch (error) {
       diagnostics.add(
         Diagnostic(
-          location: expectedId,
+          location: expectedStem,
           rule: 'store.utf8',
           reason: 'Invalid UTF-8 in "$filePath": ${error.message}',
           repair: 'Restore "$filePath" as valid UTF-8.',
         ),
       );
-      return;
+      return null;
     }
 
     final Stored stored;
@@ -738,13 +943,13 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     } on FormatException catch (error) {
       diagnostics.add(
         Diagnostic(
-          location: expectedId,
+          location: expectedStem,
           rule: 'store.decode',
           reason: 'Failed to decode "$filePath": ${error.message}',
           repair: 'Repair "$filePath" from a valid revision.',
         ),
       );
-      return;
+      return null;
     }
 
     final actualId = stored.item.fields['id'] as String;
@@ -762,26 +967,35 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
         ),
       );
     }
-    if (actualId != expectedId) {
+
+    final bool idMatchesStem;
+    if (expectedLayout == RootLayout.readable && readableStem != null) {
+      idMatchesStem = readableStemMatchesId(readableStem, actualId);
+    } else {
+      idMatchesStem = actualId == expectedStem;
+    }
+    if (!idMatchesStem) {
       diagnostics.add(
         Diagnostic(
           location: actualId,
           field: 'id',
           rule: 'store.filename_mismatch',
           reason:
-              'Record ID "$actualId" does not match path identifier "$expectedId" ("$filePath").',
-          repair: 'Rename the file to "$actualId.md".',
+              'Record ID "$actualId" does not match path stem "$expectedStem" ("$filePath").',
+          repair: 'Rename the file to match "$actualId".',
         ),
       );
     }
-    if (expectedKind.isRoot && actualId != expectedPlanId) {
+    if (expectedKind.isRoot &&
+        expectedLayout == RootLayout.legacy &&
+        actualId != expectedPlanFolder) {
       diagnostics.add(
         Diagnostic(
           location: actualId,
           field: 'id',
           rule: 'store.misplaced',
           reason:
-              'Root record "$actualId" is placed in folder "$expectedPlanId".',
+              'Root record "$actualId" is placed in folder "$expectedPlanFolder".',
           repair: 'Move the record into ".dandori/plans/$actualId/".',
         ),
       );
@@ -803,6 +1017,7 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     }
 
     rows.add(stored);
+    return actualId;
   }
 
   @override
@@ -836,6 +1051,12 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     pathsById
       ..clear()
       ..addAll(fresh.pathsById);
+    rootDirsById
+      ..clear()
+      ..addAll(fresh.rootDirsById);
+    rootLayoutsById
+      ..clear()
+      ..addAll(fresh.rootLayoutsById);
     storeDiagnostics
       ..clear()
       ..addAll(fresh.storeDiagnostics);
@@ -859,8 +1080,242 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     return false;
   }
 
+  String _checkoutPrefix() {
+    if (_storeExists) return storeRoot;
+    final dir = Directory(storeRoot);
+    try {
+      if (dir.existsSync()) return dir.resolveSymbolicLinksSync();
+    } on FileSystemException {
+      // Fall back to absolute path when root cannot be resolved yet.
+    }
+    return dir.absolute.path;
+  }
+
+  Set<String> _existingStemsLower(String dirPath, {required bool stripMd}) {
+    final result = <String>{};
+    final dir = Directory(dirPath);
+    if (FileSystemEntity.typeSync(dirPath, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return result;
+    }
+    for (final entry in dir.listSync(recursive: false, followLinks: false)) {
+      var name = _basename(entry.path);
+      if (_tempFilePattern.hasMatch(name)) continue;
+      if (stripMd && name.toLowerCase().endsWith('.md')) {
+        name = name.substring(0, name.length - 3);
+      } else if (!stripMd && name.startsWith(stagingDirPrefix)) {
+        result.add(name.substring(stagingDirPrefix.length).toLowerCase());
+      }
+      result.add(name.toLowerCase());
+    }
+    return result;
+  }
+
+  @override
+  List<Diagnostic> preflightCreateBatch(List<Item> items) {
+    if (items.isEmpty) return const <Diagnostic>[];
+    final checkoutPrefix = _checkoutPrefix();
+    final budget = PathBudget.forPlatform(
+      isWindows: Platform.isWindows,
+      isMacOS: Platform.isMacOS,
+    );
+    final diagnostics = <Diagnostic>[
+      ...budget.checkFile(checkoutPrefix, const [storeDirName, 'INDEX.md']),
+    ];
+
+    final plansPath =
+        _plansDir?.path ??
+        _join(_join(checkoutPrefix, storeDirName), storePlansDirName);
+    final simRootDirs = Map<String, String>.from(rootDirsById);
+    final simRootLayouts = Map<String, RootLayout>.from(rootLayoutsById);
+    final simItemsById = <String, Item>{
+      for (final row in rows) row.item.fields['id'] as String: row.item,
+    };
+    final simReservedByDir = <String, Set<String>>{};
+
+    Set<String> reservedFor(String dirPath, {required bool stripMd}) =>
+        simReservedByDir.putIfAbsent(
+          dirPath,
+          () => _existingStemsLower(dirPath, stripMd: stripMd),
+        );
+
+    final ordered = items.toList()
+      ..sort((a, b) {
+        final aKind = workflow.resolveKindForItem(a.fields);
+        final bKind = workflow.resolveKindForItem(b.fields);
+        final aRoot = aKind?.isRoot == true ? 0 : 1;
+        final bRoot = bKind?.isRoot == true ? 0 : 1;
+        if (aRoot != bRoot) return aRoot.compareTo(bRoot);
+        return (a.fields['id'] as String).compareTo(b.fields['id'] as String);
+      });
+
+    for (final item in ordered) {
+      final id = item.fields['id'] as String;
+      final kindSpec = workflow.resolveKindForItem(item.fields);
+      if (kindSpec == null) continue;
+      simItemsById[id] = item;
+
+      if (kindSpec.isRoot) {
+        final reserved = reservedFor(plansPath, stripMd: false);
+        final stem = allocateReadableStem(
+          fullId: id,
+          title: item.title,
+          reservedLower: reserved,
+        );
+        if (stem == null) {
+          diagnostics.add(
+            Diagnostic(
+              location: id,
+              rule: 'store.target_occupied',
+              reason:
+                  'No available readable directory stem for "$id" under .dandori/plans.',
+              repair: 'Remove conflicting entries in .dandori/plans and retry.',
+            ),
+          );
+          continue;
+        }
+        diagnostics.addAll(
+          budget.checkFile(checkoutPrefix, [
+            storeDirName,
+            storePlansDirName,
+            stem,
+            '$stem.md',
+          ]),
+        );
+        simRootDirs[id] = _join(plansPath, stem);
+        simRootLayouts[id] = RootLayout.readable;
+      } else {
+        final parentId = item.fields['parent'] as String?;
+        final rootId = parentId == null
+            ? null
+            : _findRootPlanIdIn(parentId, simItemsById);
+        if (rootId == null) continue;
+        final rootDir = simRootDirs[rootId];
+        final rootLayout = simRootLayouts[rootId];
+        if (rootDir == null || rootLayout == null) continue;
+        final rootFolderName = _basename(rootDir);
+        final dirName = kindSpec.directoryName!;
+        final childDir = _join(rootDir, dirName);
+        final reserved = reservedFor(childDir, stripMd: true);
+
+        if (rootLayout == RootLayout.legacy) {
+          if (!reserved.add(id.toLowerCase())) {
+            diagnostics.add(
+              Diagnostic(
+                location: id,
+                rule: 'store.target_occupied',
+                reason:
+                    'Target file "$id.md" already exists under "$rootFolderName/$dirName".',
+                repair: 'Remove the conflicting file and retry.',
+              ),
+            );
+            continue;
+          }
+          diagnostics.addAll(
+            budget.checkFile(checkoutPrefix, [
+              storeDirName,
+              storePlansDirName,
+              rootFolderName,
+              dirName,
+              '$id.md',
+            ]),
+          );
+        } else {
+          final stem = allocateReadableStem(
+            fullId: id,
+            title: item.title,
+            reservedLower: reserved,
+          );
+          if (stem == null) {
+            diagnostics.add(
+              Diagnostic(
+                location: id,
+                rule: 'store.target_occupied',
+                reason:
+                    'No available readable filename stem for "$id" under "$rootFolderName/$dirName".',
+                repair:
+                    'Remove conflicting entries in "$rootFolderName/$dirName" and retry.',
+              ),
+            );
+            continue;
+          }
+          diagnostics.addAll(
+            budget.checkFile(checkoutPrefix, [
+              storeDirName,
+              storePlansDirName,
+              rootFolderName,
+              dirName,
+              '$stem.md',
+            ]),
+          );
+        }
+      }
+    }
+
+    return diagnostics;
+  }
+
+  @override
+  List<Diagnostic> preflightReplace(String id) {
+    final targetPath = pathsById[id];
+    if (targetPath == null) return const <Diagnostic>[];
+    final checkoutPrefix = _checkoutPrefix();
+    final budget = PathBudget.forPlatform(
+      isWindows: Platform.isWindows,
+      isMacOS: Platform.isMacOS,
+    );
+    final diagnostics = <Diagnostic>[
+      ...budget.checkFile(checkoutPrefix, const [storeDirName, 'INDEX.md']),
+    ];
+    final normPrefix = checkoutPrefix.endsWith(Platform.pathSeparator)
+        ? checkoutPrefix
+        : '$checkoutPrefix${Platform.pathSeparator}';
+    if (targetPath.startsWith(normPrefix)) {
+      final rel = targetPath.substring(normPrefix.length);
+      final segments = rel
+          .split(RegExp(r'[/\\]'))
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (segments.isNotEmpty) {
+        diagnostics.addAll(budget.checkFile(checkoutPrefix, segments));
+      }
+    }
+    return diagnostics;
+  }
+
+  String? _findRootPlanIdIn(String parentId, Map<String, Item> itemsById) {
+    var cursor = parentId;
+    final seen = <String>{};
+    while (seen.add(cursor)) {
+      final item = itemsById[cursor];
+      if (item == null) return null;
+      final kindName = item.fields['kind'] as String;
+      final kindSpec = workflow.kinds[kindName];
+      if (kindSpec == null) return null;
+      if (kindSpec.isRoot) return cursor;
+      final next = item.fields['parent'] as String?;
+      if (next == null) return null;
+      cursor = next;
+    }
+    return null;
+  }
+
   @override
   Future<Stored> create(Item item) async {
+    final id = item.fields['id'] as String;
+    final kindSpec = workflow.resolveKindForItem(item.fields)!;
+    if (pathsById.containsKey(id)) {
+      throw StorageException('Record "$id" already exists.', location: id);
+    }
+
+    final preflight = preflightCreateBatch([item]);
+    if (preflight.isNotEmpty) {
+      throw StorageException(
+        preflight.first.reason,
+        location: preflight.first.location,
+      );
+    }
+
     prepareForWrite();
 
     if (_needsFirstInitGitignore) {
@@ -871,28 +1326,26 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
       );
     }
 
-    final id = item.fields['id'] as String;
-    final kindSpec = workflow.resolveKindForItem(item.fields)!;
-    if (pathsById.containsKey(id)) {
-      throw StorageException('Record "$id" already exists.', location: id);
-    }
-
-    final targetPath = _resolveTargetPath(item, kindSpec);
-    if (FileSystemEntity.typeSync(targetPath, followLinks: false) !=
+    final placement = _resolveTargetPlacement(item, kindSpec);
+    if (FileSystemEntity.typeSync(placement.filePath, followLinks: false) !=
         FileSystemEntityType.notFound) {
       throw StorageException(
-        'Target file "$targetPath" already exists.',
+        'Target file "${placement.filePath}" already exists.',
         location: id,
       );
     }
 
     final encoded = codec.encode(item);
     final revision = codec.sha256Hex(encoded);
-    _writeAtomically(targetPath, utf8.encode(encoded), location: id);
+    _writeAtomically(placement.filePath, utf8.encode(encoded), location: id);
 
     final stored = (item: item, revision: revision, changed: const <String>[]);
     rows.add(stored);
-    pathsById[id] = targetPath;
+    pathsById[id] = placement.filePath;
+    if (kindSpec.isRoot) {
+      rootDirsById[id] = placement.rootDirPath;
+      rootLayoutsById[id] = RootLayout.readable;
+    }
     return stored;
   }
 
@@ -939,15 +1392,58 @@ class _MarkdownSnapshot implements DiagnosticSnapshot, WritePreparableSnapshot {
     return stored;
   }
 
-  String _resolveTargetPath(Item item, KindSpec kindSpec) {
+  ({String filePath, String rootDirPath}) _resolveTargetPlacement(
+    Item item,
+    KindSpec kindSpec,
+  ) {
     final id = item.fields['id'] as String;
     final plansPath = _plansDir!.path;
     if (kindSpec.isRoot) {
-      return _join(_join(plansPath, id), 'plan.md');
+      final reserved = _existingStemsLower(plansPath, stripMd: false);
+      final stem = allocateReadableStem(
+        fullId: id,
+        title: item.title,
+        reservedLower: reserved,
+      );
+      if (stem == null) {
+        throw StorageException(
+          'No available readable directory stem for "$id" under "$plansPath".',
+          location: id,
+        );
+      }
+      final rootDirPath = _join(plansPath, stem);
+      return (
+        filePath: _join(rootDirPath, '$stem.md'),
+        rootDirPath: rootDirPath,
+      );
     }
     final rootId = _findRootPlanId(item.fields['parent'] as String);
+    final rootDirPath = rootDirsById[rootId];
+    final rootLayout = rootLayoutsById[rootId];
+    if (rootDirPath == null || rootLayout == null) {
+      throw StorageException(
+        'Root directory for "$rootId" not found while resolving storage path.',
+        location: id,
+      );
+    }
     final dirName = kindSpec.directoryName!;
-    return _join(_join(_join(plansPath, rootId), dirName), '$id.md');
+    final childDir = _join(rootDirPath, dirName);
+    if (rootLayout == RootLayout.legacy) {
+      return (filePath: _join(childDir, '$id.md'), rootDirPath: rootDirPath);
+    }
+    final reserved = _existingStemsLower(childDir, stripMd: true);
+    final stem = allocateReadableStem(
+      fullId: id,
+      title: item.title,
+      reservedLower: reserved,
+    );
+    if (stem == null) {
+      throw StorageException(
+        'No available readable filename stem for "$id" under "$childDir".',
+        location: id,
+      );
+    }
+    return (filePath: _join(childDir, '$stem.md'), rootDirPath: rootDirPath);
   }
 
   String _findRootPlanId(String parentId) {

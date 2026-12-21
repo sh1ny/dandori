@@ -688,6 +688,20 @@ class GuardedCommit {
         writeError: null,
       );
     }
+    if (writeSnapshot is PreflightSnapshot) {
+      final repairItems = [
+        for (final group in plan.eligible) ...group.children,
+      ];
+      final preflightErrors = writeSnapshot.preflightCreateBatch(repairItems);
+      if (preflightErrors.isNotEmpty) {
+        return (
+          graph: graph,
+          records: records,
+          configError: preflightErrors.first,
+          writeError: null,
+        );
+      }
+    }
     for (final group in plan.eligible) {
       for (final child in group.children) {
         final childId = child.fields['id']?.toString() ?? group.rootId;
@@ -771,6 +785,19 @@ class GuardedCommit {
     }
     if (prepErr != null) {
       return errorResult(code: 1, json: json, diagnostics: [prepErr]);
+    }
+    if (writeSnapshot is PreflightSnapshot) {
+      final preflightErrors = <Diagnostic>[
+        if (publish.replaceId != null)
+          ...writeSnapshot.preflightReplace(publish.replaceId!),
+        ...writeSnapshot.preflightCreateBatch([
+          if (publish.replaceId == null) publish.candidate,
+          ...publish.generatedChildren,
+        ]),
+      ];
+      if (preflightErrors.isNotEmpty) {
+        return errorResult(code: 1, json: json, diagnostics: preflightErrors);
+      }
     }
     final Stored stored;
     try {
