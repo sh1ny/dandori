@@ -1474,17 +1474,9 @@ class _MarkdownSnapshot
           () => _existingStemsLower(dirPath, stripMd: stripMd),
         );
 
-    final ordered = items.toList()
-      ..sort((a, b) {
-        final aKind = workflow.resolveKindForItem(a.fields);
-        final bKind = workflow.resolveKindForItem(b.fields);
-        final aRoot = aKind?.isRoot == true ? 0 : 1;
-        final bRoot = bKind?.isRoot == true ? 0 : 1;
-        if (aRoot != bRoot) return aRoot.compareTo(bRoot);
-        return (a.fields['id'] as String).compareTo(b.fields['id'] as String);
-      });
-
-    for (final item in ordered) {
+    // Allocate in the exact publish order supplied by the caller so preflight
+    // checks the same stems that create() will write.
+    for (final item in items) {
       final id = item.fields['id'] as String;
       final kindSpec = workflow.resolveKindForItem(item.fields);
       if (kindSpec == null) continue;
@@ -1913,12 +1905,27 @@ class _MarkdownSnapshot
       tempFiles: TempFilePolicy.ignore,
     );
     if (fresh.storeDiagnostics.isNotEmpty) {
-      // Never present an invalid snapshot as current.
-      return const <Diagnostic>[];
+      return [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.index_stale',
+          reason:
+              'Committed ${committedIds.join(', ')}, but reread store is invalid so "$storeIndexRelPath" was not refreshed and remains stale.',
+          repair: 'Inspect the store with "dandori check", repair any issue, and run "dandori reindex".',
+        ),
+      ];
     }
     final freshGraph = analyzeGraph(fresh.rows, codec, registry: registry);
     if (!freshGraph.isValid) {
-      return const <Diagnostic>[];
+      return [
+        Diagnostic(
+          location: storeIndexRelPath,
+          rule: 'store.index_stale',
+          reason:
+              'Committed ${committedIds.join(', ')}, but reread store graph is invalid so "$storeIndexRelPath" was not refreshed and remains stale.',
+          repair: 'Inspect the store with "dandori check", repair any issue, and run "dandori reindex".',
+        ),
+      ];
     }
     try {
       final refresh = fresh.refreshIndex(freshGraph);
@@ -2115,6 +2122,10 @@ class _MarkdownSnapshot
         );
       }
       final toParentPath = File(toAbs).parent.path;
+      assert(
+        File(fromAbs).parent.path == toParentPath,
+        'Migration renames must stay within the same parent directory.',
+      );
       final parentEntries = _parentEntriesLower(
         toParentPath,
         parentEntriesCache,

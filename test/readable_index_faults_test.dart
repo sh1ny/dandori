@@ -357,4 +357,55 @@ void main() {
     expect(escaped, contains(r'\_em\_'));
     expect(escaped, contains(r'\~strike\~'));
   });
+
+  test(
+    'rereadAndRefreshIndex reports store.index_stale when reread store is invalid',
+    () => inStore((c) async {
+      final scene = await released(
+        input: brief(bullets: ['simple | First.', 'simple | Second.']),
+      );
+      final rootFile = c.put(
+        '$plans/${scene.id}/plan.md',
+        encodeMarkdown(scene.s.item(scene.id)),
+      );
+      var recordWrites = 0;
+      final faultyStore = MarkdownStore(
+        c.root.path,
+        codec: scene.s.runner.codec,
+        faultHook: (op, path) {
+          if (op == 'record.write') {
+            recordWrites++;
+            if (recordWrites == 2) {
+              c.put('$plans/${scene.id}/unexpected.txt', 'bad');
+              throw const StorageException(
+                'Injected second repair child failure',
+                location: 'repair',
+              );
+            }
+          }
+        },
+      );
+      final result = await command(
+        scene.s.runner,
+        faultyStore,
+        c.session,
+        edit(decodeMarkdown(rootFile.readAsStringSync())),
+        text: 'Note',
+        json: true,
+      );
+      expect(result.code, 3, reason: result.out);
+      final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+      expect(
+        errors.any((e) => e['rule'] == 'store.write_uncertain'),
+        isTrue,
+        reason: result.out,
+      );
+      expect(
+        errors.any((e) => e['rule'] == 'store.index_stale'),
+        isTrue,
+        reason: result.out,
+      );
+      expect(c.at(indexPath).existsSync(), isFalse);
+    }),
+  );
 }

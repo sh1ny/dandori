@@ -4706,6 +4706,7 @@ class DandoriEngine {
     required int code,
     required bool json,
     required List<Diagnostic> diagnostics,
+    Object? data,
   }) {
     if (json) {
       return (
@@ -4713,7 +4714,7 @@ class DandoriEngine {
         out:
             '${jsonEncode({
               'ok': false,
-              'data': null,
+              'data': data,
               'errors': [for (final d in diagnostics) d.toJson()],
               if (warnings.isNotEmpty) 'warnings': warnings,
             })}\n',

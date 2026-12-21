@@ -309,4 +309,35 @@ void main() {
     // '😀ok' has 3 scalar values (4 UTF-16 units); STATUS header has 6 -> 3 spaces pad.
     expect(lines[1], contains('😀ok   '));
   });
+
+  test('post-move index refresh refusal returns exit 3 after verified moves', () async {
+    final c = Checkout(await sandbox());
+    final origRoot = c.put(oldRoot, document(plan())).readAsBytesSync();
+    final config = await loadWorkflow();
+
+    var ackCount = 0;
+    final racingIndex = MarkdownStore(
+      c.root.path,
+      codec: config.codec,
+      faultHook: (op, path) {
+        if (op == 'migrate.ack') {
+          ackCount++;
+          // After final directory publication (step 3), drop a user-owned
+          // INDEX.md so fresh.refreshIndex() refuses with store.index_occupied
+          // and reopenAndVerifyMigration returns exit 3.
+          if (ackCount == 3) {
+            c.put(indexPath, 'user file raced in after moves\n');
+          }
+        }
+      },
+    );
+
+    final result = await command(config, racingIndex, c.session, [
+      'migrate-store',
+      ...delegate,
+    ], json: true);
+    expect(result.code, 3, reason: result.out);
+    diagnostic(result, 'store.index_occupied', path: indexPath);
+    expect(c.at(newRoot).readAsBytesSync(), origRoot);
+  });
 }

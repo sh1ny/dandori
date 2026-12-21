@@ -452,6 +452,7 @@ class GuardedCommit {
     required int code,
     required bool json,
     required List<Diagnostic> diagnostics,
+    Object? data,
   })
   errorResult;
 
@@ -1020,22 +1021,16 @@ class GuardedCommit {
 
     final applied = writeSnapshot.applyMigrationPlan(plan, startInventory);
     if (!applied.ok) {
-      if (json && (applied.failedOp != null || applied.lastConfirmed != null)) {
-        return (
-          code: applied.errorCode,
-          out:
-              '${jsonEncode({
-                'ok': false,
-                'data': {'failedOp': applied.failedOp, 'lastConfirmed': applied.lastConfirmed},
-                'errors': [applied.error!.toJson()],
-              })}\n',
-          err: '',
-        );
-      }
       return errorResult(
         code: applied.errorCode,
         json: json,
         diagnostics: [applied.error!],
+        data: (applied.failedOp != null || applied.lastConfirmed != null)
+            ? {
+                'failedOp': applied.failedOp,
+                'lastConfirmed': applied.lastConfirmed,
+              }
+            : null,
       );
     }
 
@@ -1117,19 +1112,14 @@ class GuardedCommit {
         writeError: null,
       );
     }
-    final orderedRepairItems =
-        [
-          for (final group in plan.eligible)
-            for (final child in group.children)
-              (rootId: group.rootId, child: child),
-        ]..sort(
-          (a, b) => (a.child.fields['id']?.toString() ?? '').compareTo(
-            b.child.fields['id']?.toString() ?? '',
-          ),
-        );
+    final repairItems = [
+      for (final group in plan.eligible)
+        for (final child in group.children)
+          (rootId: group.rootId, child: child),
+    ];
     if (writeSnapshot is PreflightSnapshot) {
       final preflightErrors = writeSnapshot.preflightCreateBatch([
-        for (final entry in orderedRepairItems) entry.child,
+        for (final entry in repairItems) entry.child,
       ]);
       if (preflightErrors.isNotEmpty) {
         return (
@@ -1142,7 +1132,7 @@ class GuardedCommit {
       }
     }
     final repairedIds = <String>[];
-    for (final entry in orderedRepairItems) {
+    for (final entry in repairItems) {
       final child = entry.child;
       final childId = child.fields['id']?.toString() ?? entry.rootId;
       try {
@@ -1306,13 +1296,7 @@ class GuardedCommit {
         ],
       );
     }
-    final orderedChildren = publish.generatedChildren.toList()
-      ..sort(
-        (a, b) => (a.fields['id']?.toString() ?? '').compareTo(
-          b.fields['id']?.toString() ?? '',
-        ),
-      );
-    for (final child in orderedChildren) {
+    for (final child in publish.generatedChildren) {
       final childId = child.fields['id']?.toString() ?? publish.id;
       try {
         await writeSnapshot.create(child);
