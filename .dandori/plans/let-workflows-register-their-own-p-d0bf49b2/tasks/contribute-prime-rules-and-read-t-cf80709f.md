@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:45Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:01Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:26Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:35Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"d27d4284b1fbf6b4c051b349365fa439ad24950ebaaebdf33a91ed01eaabe001","structure":"86072b16813989a7eeffe35f3b041413596f501eff20c36da2d787b307f67de3","Triage":"3ffc9d189819023b9cafdf9a36f1964d7aa826faf64c7866df9a69b3f97fee59","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b5068955dfac054589c685d4ccc24ee0da6369d93d4307e0baf9609ee6174a50","Acceptance":"21ee67fb043ae1f7a1fec4e39ebc0fb3de65be5f0923d196a686214834e4c3f2","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"b382f203bc024394f518fbae4caaf804d0f9c5c9b7aec3891c9a600507e18340","structure":"86072b16813989a7eeffe35f3b041413596f501eff20c36da2d787b307f67de3","Triage":"3ffc9d189819023b9cafdf9a36f1964d7aa826faf64c7866df9a69b3f97fee59","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b5068955dfac054589c685d4ccc24ee0da6369d93d4307e0baf9609ee6174a50","Acceptance":"26e653848981b13dbcfc4d0c7fbde25d17ef5c298bab26c9447eba7de6d78777","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Contribute prime rules and read labels
 
@@ -43,6 +44,9 @@ Project registered actor labels and anchored workflow-wide rules from the actual
 - Independent review occurs once only when required. An editor gets the registered label. Session output excludes arbitrary descriptions and respects the byte cap.
 - For a module read, project the role from the selected YAML readCommands binding, not from module code. Reject undeclared roles before execution. Preserve legacy workflow defaults (item 607).
 - Refuse a prime rule with an unknown anchor at load, even without a store. Report modules.unknown_anchor and the offending anchor.
+- Require a nonblank registered actor label for new reads, never a returned field. Both shipped packet reads use reviewer. Plain, JSON and session share one ordered rule result in _formatPrimeResult and _renderSessionBrief, including absent, empty and live stores.
+- Move seek_independent_review and its wording out of core. The shipped workflow hook inserts it once after follow_skill_and_checks only for compiled independent-review check bindings. Neither selection nor a command name suffices. Expose no review flag.
+- Require unique safe rule IDs, plain text and existing core anchors. Refuse duplicates at load and preserve declaration order at shared anchors. The 8192-byte session contains only safe registered rule IDs and compact data, never descriptions or record prose.
 
 ## Notes
 

@@ -12,8 +12,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:45Z","section":"Work"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:48Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:47Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:15Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"5fb1aeaea7b220d13b71c1fad1b0e5e85ec7bb651f16626a79ee55e6c11ce4c2","structure":"d42f682e6c370acbfb503776350e266d4b267db1a6f1c961ff077545890414a0","Triage":"a44efc0389d4b3f38388d2ddfbd598035568c6fd985889f00492efea5efa68fb","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"c600b71784841c4023b87badb0519648e85f0a5dc422c913de909c68ff0bc5bd","Acceptance":"4afab59420de2b565ba60c369dac5a37c0cef0be4d0ef3a1c20d148a6106ef24","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"a2949d07b7d2652704e8ed81e1b2a1c16fb8291211f45403a536942ff30fb7e4","structure":"d42f682e6c370acbfb503776350e266d4b267db1a6f1c961ff077545890414a0","Triage":"a44efc0389d4b3f38388d2ddfbd598035568c6fd985889f00492efea5efa68fb","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"c600b71784841c4023b87badb0519648e85f0a5dc422c913de909c68ff0bc5bd","Acceptance":"b41c4184ef6d98aca8620f977baa2bb1986e94b1354f20b5ad3e6f2044a22620","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Register packet and verdict handling
 
@@ -44,6 +45,8 @@ Move the packet reader and advice behind shipped registrations. Isolate proposal
 - The packet and advice implementations live under lib/src/modules/default/ so the import guard covers them. The dependent verdict task completes that same placement for report validation and the verdict fold.
 - Legacy and renamed packet evidence, question data, citations and advice IDs reach the reader and approval preview without changing locks or launching a provider.
 - Move Workflow.reviewers and transition verdictRole into shipped extension slots. Do not expose those fields through callback workflow or transition views.
+- Register reviewPacket, reviewAdvice, distinctReviewer and noBlockingQuestions in the shipped module. Both packet reads declare reviewer. Keep actor independence separate from actor vocabulary. Share the finding and blocking policy with code review, not a copy.
+- Use the same merged round settings in both verdict consumers. Keep existing code, proposal and test-lock handlers registered unchanged in the shipped module and absent from core-only selection. Do not change release handling.
 
 ## Notes
 

@@ -12,8 +12,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:51Z","section":"Work"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:54Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:58:29Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:39Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"441b98fe898b94bfa10f5facd3a3494efd14e3053c0fd946ae42904686420cfe","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"060e53cfcc59b3d401ae593266131b49b91e29c06dfa89b9de2ed8335a6f6425","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"a83b31a28df1be253458949db0cf41b4138709692105b40938f29a5f539ed312","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"4e0ec005daab832bc0a010716d72dd77d7539c4b01580b61c851092e65566923","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Keep core independent of host defaults
 
@@ -44,6 +45,9 @@ Remove default registry fallbacks in execution and replay. Bind the legacy profi
 - Direct v1 callers still get the historical profile from host adapters. Explicit empty selection cannot inherit a handler through the engine, codec, graph or replay.
 - Execution and replay import neutral contracts, not the public entry point, configuration host or shipped review implementation.
 - No core path falls back to defaultCheckRegistry. Both structuralValid and inspectRecordIntegrity use the runner’s registry. A workflow combining structuralValid with a custom module check passes.
+- Keep the compatibility profile, default catalog and cached default workflow in lib/src/default_workflow.dart. Public library, CLI and configuration host use that helper. The helper imports shipped code and generic compiler. Never import the host from a module or expose a model export back to the host.
+- Keep const MarkdownCodec, legacy Workflow inputs, defaultWorkflow and defaultCheckRegistry.validateWorkflow at existing host paths. Use neutral implementations internally. No service locator, lazy global fallback or duplicate compiler or registry. Reject mismatched registries. Verify default and configured paths separately.
+- Run protected direct-constructor and enum fixtures custom_workflow_test.dart and review_renamed_field_test.dart through the same bindings as YAML without changing those tests.
 
 ## Notes
 

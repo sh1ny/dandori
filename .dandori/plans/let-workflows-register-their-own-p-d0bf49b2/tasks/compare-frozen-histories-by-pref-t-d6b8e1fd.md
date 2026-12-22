@@ -10,8 +10,9 @@ design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:30Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:07Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:22Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"b142f0ceb803ad4a2387c020d45f40de90cd7a61b20de50f10974f05579aab7d","structure":"2416956a80b8d935107f884250632b7c82c01b7195b972222d6f9fe05a8e09bf","Triage":"7aa4e590f9f3ec34e0040706571eca3ba846dac5621b6642feb3fff6d1b080af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"9e768749ebf73006877d91e516d7f060edc58e1ba75aa7aaefe5d7d03e781000","Acceptance":"8accd085cbece1e8cdbb6099a596ec21361bb407845bf79147da7a4786b79dc9","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"4b6e7b2c327753cf0d43deef94f3b389bfbb1da50fed605606a1f908067dcb97","structure":"2416956a80b8d935107f884250632b7c82c01b7195b972222d6f9fe05a8e09bf","Triage":"7aa4e590f9f3ec34e0040706571eca3ba846dac5621b6642feb3fff6d1b080af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"9e768749ebf73006877d91e516d7f060edc58e1ba75aa7aaefe5d7d03e781000","Acceptance":"a34060a83009c2f7e429278322ab9a51b09e8cc03d1872a4ae62af3dcbf97362","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Compare frozen histories by prefix
 
@@ -41,6 +42,12 @@ Ship the read-only comparison tool and mise task with two SHA inputs and one fro
 
 - Both inventories and all prefixes match. Missing state or rows cause nonzero exit with ID and position. Report SHAs, digest and counts without modifying the checkout.
 - Complete t-7a910d582707fc4346cbd0b34d8a2710 before comparing prefixes so the comparison exercises the shipped verdict fold.
+- Ship tool/compare_workflow_replay.dart and a mise task taking baseline SHA, candidate SHA and frozen store path. Operator and independent reviewer use the same command and reviewed mapping outside the suite. Pin the integrated baseline and inventory every tracked record by full ID and blob ID. Keep real records out of tests.
+- Use isolated processes from both Git snapshots in private scratch directories, identical bytes and policy sources and one read-only inventory. Never write or repair the checkout or store. Verify inputs unchanged and clean up after child exit.
+- Keep revision adapters in the tool. Map review, proposalPolicy and every other replay key explicitly to module and logical field. Reject unknown, duplicate or omitted values on either side. No catch-all serialization.
+- Decode and check each whole record with its actual owner chain. Compare replayRecordHistory at every nonempty prefix by truncating only in-memory events. Retain final fields and compare final-state diagnostics without treating prefixes as saved documents. Never reseal.
+- Sort by ID and event position. Compare canonical status, positions, author pairs, previous blocked status, active and last-pass locks and review, decisions, advice, open findings, pins, release evidence and all other state. Compare ordered diagnostics by rule, path and field, plus full revisions, seals, history, policy digests and graph outcomes.
+- Count records and prefixes independently from inventory. Report differences down to the field. Fail on any difference, unsupported state, decode failure on valid inputs or incomplete run. Repeat on a changed baseline.
 
 ## Notes
 

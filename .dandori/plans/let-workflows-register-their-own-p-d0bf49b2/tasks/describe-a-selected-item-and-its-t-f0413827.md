@@ -9,8 +9,9 @@ depends: ["t-6afb2baa072be09e47194bd3ba12d33e"]
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#context","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#decisions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#interactions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#state","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#limits","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#guidance","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#coverage"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:39Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:24Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"3922ddd83128a3a38dabe05f99c9991a54f5c4d8a55f95f7dcd9f198d1acb639","structure":"bdc968cb8e56a81695c6d82c4c4b83f939dffbb0952dab4bfd9395ba851f4b84","Triage":"44ab34b610588733f99ba5ff8503411694f970a555b1cbe87afaa49e7b8508af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"5c2c3ae96d5a92f070d934bcf9e949ccc80311e26912b21a4458e7f61e2c4c7e","Acceptance":"c0a4e96dbf8c04d5ab2e1e4d5b95860c5ded6fd49a03d87cd940d4d8735cab13","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"63e55e71989fff5278782c86b03c2d50c8287d7933ad4ed275cec5e45fb4fe68","structure":"bdc968cb8e56a81695c6d82c4c4b83f939dffbb0952dab4bfd9395ba851f4b84","Triage":"44ab34b610588733f99ba5ff8503411694f970a555b1cbe87afaa49e7b8508af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"5c2c3ae96d5a92f070d934bcf9e949ccc80311e26912b21a4458e7f61e2c4c7e","Acceptance":"0faad797aadc7638e916dd4d144680828729b529ad0e4fb21af4f055ff7c2020","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Describe a selected item and its next action
 
@@ -39,6 +40,9 @@ Invoke pure descriptions on show and next using the existing graph. Register def
 ## Acceptance
 
 - A ready editorial child shows the desk on both reads without risk data. Default field order and omission match the integrated baseline.
+- Apply every bound description once per target and item in declaration order. Reuse graph replay. No transition preparation, provider calls, extra store scans, Git commands, per-record workflow copies or replay to describe an item.
+- Use buildItemPayload for show and selected next, and _projectLiveItem for prime next. Shipped describe registrations alone own tier, risk and triage with original JSON types and omission. Wrap existing policy readers without a separate compatibility callback.
+- Demonstrate both a top-level desk field and a namespaced field with the public editorial module. Check labeled, escaped plain values and preserve existing default formatting.
 
 ## Notes
 

@@ -10,8 +10,9 @@ design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:36Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:53Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:20Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"3af6e6d273a8520c2e701b5f7544c678923a8661f51451d782230a6b5ced4a68","structure":"ef1d1303b0258cc3b470c265a414aff00dcbb22db964f168913f7c79c26a8010","Triage":"3f2da9237e9d9f7c080946949a28157494b0757fa4a7664a1d0c507b6e73655f","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"260515cf0b7f0ecdf5a89025b16b1316d2ce04c3e94079ce61972ab5c051055f","Acceptance":"b3b2bdb102df260a24bd4d11f401dcf8edf620db3f5d425ab08054b1092d043a","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"aef16b9313cb111449e320eccc352c23ad329d88c111e939c2d913c50cad5cbc","structure":"ef1d1303b0258cc3b470c265a414aff00dcbb22db964f168913f7c79c26a8010","Triage":"3f2da9237e9d9f7c080946949a28157494b0757fa4a7664a1d0c507b6e73655f","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"260515cf0b7f0ecdf5a89025b16b1316d2ce04c3e94079ce61972ab5c051055f","Acceptance":"e822038f5f056f3170f0b9bd23a033ca155c2085431a5257b12b3aeb6629113e","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Validate output slots before execution
 
@@ -41,6 +42,10 @@ Compile target-local top-level and namespaced claims, core reservations and stab
 
 - Collisions fail without live items. A failing hook produces no partial briefing and cannot overwrite a command or actor.
 - ModuleDescription.target takes ModuleTarget, an enum limited to show, next, waiting and prime. Strings and misspelled targets are compile-time errors (item 607).
+- Allow pure hooks on checks, reads and the workflow. Declare targets and slots. Supply immutable target, binding, selected item or parent, current replay, chosen read or transition and computed guidance as applicable. A workflow prime rule needs no item.
+- At load reserve every top-level core key per target, even absent optional keys and extensions itself. Permit custom top-level keys and extensions.<moduleId> children. Reject duplicate claims across all possible projections, even disjoint predicates. Identify both declarations and the conflicting path. Keep target namespaces independent.
+- Use one producer per slot. Aggregate repeated inputs without another write. Reject undeclared or repeated writes, invalid JSON and exceptions with module and target diagnostics. Preserve the session fallback. Core chooses readiness, grouping, permissions and command before projection.
+- Use one ordered plain and JSON interface. Reject unknown field anchors. Keep anchor position even when its value is absent. Break ties in registration order. Omit empty extension maps.
 
 ## Notes
 

@@ -9,8 +9,9 @@ depends: ["t-1bc3506a89e1d92a4a5049127d9e8286"]
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#context","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#decisions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#interactions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#state","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#limits","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#review","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#coverage"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:21Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:12Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"42d42ec7c3075512efe83a398c0e3417fdf0545184e1e9a531cde3a369809481","structure":"3fc868e7a6a3e130e906b4c7f8a257fbe13d0020259d46e581e52dbe5e5b6af8","Triage":"b7b0a96ea0dc7ce9266f717f697376bcdefd4fd77d69145415911e6c49be0b8c","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"5ed852827596f5ec589cde8d3c56d269e76d09d44d288db66c55f90c6a259608","Acceptance":"cc91ba3b43691aeb10c0bca65715658f24d5e5f084fce25d7f732433bddf5290","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"c8ac9a6f439331b77a20825f46f39cd1fb499f79fd89ae3dc9dd92b94d4994ed","structure":"3fc868e7a6a3e130e906b4c7f8a257fbe13d0020259d46e581e52dbe5e5b6af8","Triage":"b7b0a96ea0dc7ce9266f717f697376bcdefd4fd77d69145415911e6c49be0b8c","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"5ed852827596f5ec589cde8d3c56d269e76d09d44d288db66c55f90c6a259608","Acceptance":"47604f595731663684a07652518fc7772172943572a8cdf3f8d8e6cf6fa877aa","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Move open questions and locked validation
 
@@ -39,6 +40,8 @@ Give the shipped module the questions grammar, section lookup and locked-phase v
 ## Acceptance
 
 - Blocking questions prevent a pass and invalidate locked history under their distinct rules. Nonblocking rows and None. still work.
+- Register openQuestions in the shipped module. Remove its codec switch, locked rule in generic replay and KindSpec.openQuestionsSection. Use a private first-match lookup in section order for both packet and check. Other reviewers need not use questions.
+- Run locked validation after replay only at the old final-state check. Preserve states.blocking_questions at the pass gate and digests.blocking_questions on locked history, including failure order and location.
 
 ## Notes
 

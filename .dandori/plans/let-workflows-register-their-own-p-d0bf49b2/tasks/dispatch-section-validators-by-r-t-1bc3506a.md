@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:18Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:36Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:24Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:08Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"6a17f7f9baf787cda653b05ec8a12ece06c15b373637ed4ad02ca1d7d3ddd5bd","structure":"360ca923c28bb4df2bf626e99495f9cd98a4bf33e89571ceab367459eecd68d8","Triage":"a5b46cbff96acc6bd6b4a527d0d588357a70c58b11f03fa398ba910d05d91f7f","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"3a93510641bce95c5005e5c02ec958fa1803376a4415535bfa7b732f84531405","Acceptance":"e30a7529f7bc21757f52fb5627eabc8ea08b199342a6f05792513b37d5e57383","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"1e30ee14b8be26d7ab99dc7c7c0bf769116ee1f4803fecd79128091dcc9adee3","structure":"360ca923c28bb4df2bf626e99495f9cd98a4bf33e89571ceab367459eecd68d8","Triage":"a5b46cbff96acc6bd6b4a527d0d588357a70c58b11f03fa398ba910d05d91f7f","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"3a93510641bce95c5005e5c02ec958fa1803376a4415535bfa7b732f84531405","Acceptance":"3a05a22e3d1c860727f4f0dddbd8bbe7bc9f6dd23c95d4c55a44a94e39df70c0","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Dispatch section validators by registered ID
 
@@ -43,6 +44,8 @@ Use a registered parser for custom shapes on every record path. Keep framing and
 - A malformed desk code fails create, edit, import and decode. Valid bodies round trip with their original bytes and revision.
 - Return a Diagnostic for an invalid body, not a thrown rule string. Carry the rule, location, field, reason and repair through to the caller (item 607).
 - Create runs the registered shape validator. If it throws, create fails with a located diagnostic and writes no record. Never fall back to prose.
+- A pure validator takes the compiled section, normalized body and relevant item context. Return a parsed value or located diagnostic. Apply one grammar on create, replace, import, decode and encode. Preserve draft recovery restrictions.
+- Only core handles Markdown framing, required sections, normalization, hashes and seals. Never rewrite a body in a module. Unknown shapes fail at load. Resolve legacy SectionShape inputs to the same string-ID bindings as YAML. An alias cannot install a missing validator. New shapes require neither an enum case nor a KindSpec getter. Retain the other existing shape implementations.
 
 ## Notes
 

@@ -12,8 +12,10 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:13Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:05Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:06:06Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:39:13Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:32Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"4136d9a2b464b6ea4f48fb867b32b3022bc0d5866f6677c09709fb135e9066ee","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"3fc918cc292d6871d52b9539a6cb7f8ddb444ba8673135f5e17e017b4106614b","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"da9144c213ebc89e2b7bae06671da8099b2c0f6984c92f5c2809fd51636efd27","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Document selection and verify integrated parity
 
@@ -46,6 +48,14 @@ Explain trusted installation, legacy omission, explicit selection and diagnostic
 - PR gate: Core has no branch on module id. The default workflow's checks, read steps and shapes live in the shipped module and merge like any other module; no private default tables remain in core.
 - PR gate: By merge, implement every registration type used by a selected module or refuse it at load, naming the module and unsupported registration. No registration may load silently unused.
 - The frozen graph view is built once per GraphSnapshot and reused by every module check and read step; a test counts builds (no timing limits).
+- PR #19 does not merge until all six scopes (workflow, kind, format, section, step and transition) are declared, compiled and patch-validated through one mechanism.
+- Document the in-process trust boundary, installed IDs, explicit selection for new workflows, omitted v1 versus empty lists, diagnostic paths and a minimal public example in docs/workflow-reference.md. Stock CLI users cannot install code through YAML. Explain that external plugins still run out of process.
+- Verify the public editorial workflow with no shipped module, a required desk, typed shape, mismatched live and replay checks, editor role, ready child and waiting parent. Assert event order, no write on failure, command identity, diagnostic type, rule and path, unchanged bytes and no extra provider calls. Also exercise explicit empty and omitted legacy selection without review.
+- Compare deterministic before-change JSON from the merged baseline with the candidate: paths, order, choices, omissions and values, including waiting and session views. Preserve shipped output; only remove unearned review guidance and correct non-review labels. Use self-contained fixtures, in-memory stores and event barriers, never source, prose or elapsed-time assertions.
+- Check RR-N1 through RR-N4 and retain the locked replay budget of 21. Run named_cycles, cycle_verdict and cycle_handoff alongside existing replay and code-review fixtures. Do not revive retired suites. Reconcile shipped declarations and regenerate the bundle only if needed.
+- Preserve the readable-store table, JSON, workflow-derived index columns, index exclusion and legacy layout fixtures. Do not change guarded repair, path allocation, checkout checks or pending releases. Do not expand any deferred audit exception.
+- Check bundle churn and migration separately against the part I estimates. Stop for the owner at 50% growth or any plan limit. Format before locking and require planner review and owner grants for protected corrections. Run targeted files locally and the full Windows, macOS and Linux suites only in CI.
+- PR gate (review 6451280379): synchronous, asynchronous and setup compilation must each reject unsupported selected registrations at load before any provider starts. A selected section validator must run on its bound paths or be refused if unsupported.
 
 ## Notes
 

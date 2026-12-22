@@ -9,8 +9,9 @@ depends: ["t-990d2dbed89c4c89635f2038cd38029f","t-7a910d582707fc4346cbd0b34d8a27
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#interactions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:28:19Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:43Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"75c216684d60c80d12817d92227e8045cda13aeba2563d9021d14958fd5bc7fc","structure":"1ca5f6add96c3864d7d446271faa8092fa76bc47dc8906c801976ea13db40192","Triage":"b249fc583aec04a87c41d66e08369d69eed2eaf74e1b11bb1845f6ab39f99f13","Design detail":"e74e9e607831531963a0b9da031373f0b28696486432dae1c2e7161bd6a8aef6","Work":"02423d6f3ff7ee0697acc583c739166ae7329667f9bcf449fefc807cd3160d8c","Acceptance":"429fea384c366403b7b6fc83ac8891cd5988810e697d926af0f3587a8a5c7446","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"8a86fd376df4de97ac28757a255b95bded2a86d6bdba304d47706f7f8614359e","structure":"1ca5f6add96c3864d7d446271faa8092fa76bc47dc8906c801976ea13db40192","Triage":"b249fc583aec04a87c41d66e08369d69eed2eaf74e1b11bb1845f6ab39f99f13","Design detail":"e74e9e607831531963a0b9da031373f0b28696486432dae1c2e7161bd6a8aef6","Work":"02423d6f3ff7ee0697acc583c739166ae7329667f9bcf449fefc807cd3160d8c","Acceptance":"69b22d2611c232c1e846c8441802981a460f801ec130c6d2004505f61bcbf636","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Close remaining resource imports and enforce the dependency guard
 
@@ -40,6 +41,8 @@ Finish resource injection into the compiler and skill resolver. Fix remaining in
 
 - Each execution root resolves and none reaches a host entry point, bundled default data or the shipped module.
 - The synthetic conditional and part paths are detected. Bundled and replacement workflows retain their skill digests.
+- Inject bundled schema and skills from the host into the compiler and resolveWorkflowSkills. Follow Dart directives, not text matches: relative and package:dandori imports, exports, parts and every conditional branch. Include a self-contained indirect export fixture.
+- Traverse actual generic engine, model, compiler, checks, codec, graph, replay, discovery and prime libraries including extracted implementations. Report the full forbidden path. Review that each root still contains the execution logic and no host move bypasses the guard.
 
 ## Notes
 

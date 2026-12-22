@@ -9,8 +9,9 @@ depends: ["t-22f61cdbda41c16de0ace2e7db65ece8"]
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#review","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#state","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:28:15Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:19Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"2b702c369d199c7899dcdc5580c3205d016526be7152957993c6feee431937fd","structure":"fb2c8eac7ff0a2e08bc6d46c718ff61d101b187ca6ac0045d31ed11b4e66c8a4","Triage":"346b0452e39d4ff7969fe38bc4399f149a211fedb7b351b5120e0812014f6e1d","Design detail":"49e932b680dd0536418e5e9ee12cbfe76fccfe0b679a583a74ea3b73a17037f6","Work":"ec22fc9630356c942b01712a66bda25233379ba18d607e5cefbbace63f8a564d","Acceptance":"fd549bc40079c679622d81ea037eb7d3ba1c64100bf00c22c72e77d964123d1f","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"69e62b785c1f2e777adc76022afb34870f265f0392524c17d30e1fa3b9f02290","structure":"fb2c8eac7ff0a2e08bc6d46c718ff61d101b187ca6ac0045d31ed11b4e66c8a4","Triage":"346b0452e39d4ff7969fe38bc4399f149a211fedb7b351b5120e0812014f6e1d","Design detail":"49e932b680dd0536418e5e9ee12cbfe76fccfe0b679a583a74ea3b73a17037f6","Work":"ec22fc9630356c942b01712a66bda25233379ba18d607e5cefbbace63f8a564d","Acceptance":"0dfa4b0a4fcae330fd36cfb22e9af6329edc2f6066a707d7bac11a8c3acb77aa","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Validate and fold plan verdicts in the shipped module
 
@@ -40,6 +41,9 @@ Move verdictRole parsing and source-status uniqueness, report validation and bot
 
 - Both report validation and the verdict fold live under lib/src/modules/default/ and are unreachable from core imports.
 - Self-review, invalid citations and unresolved blockers refuse without a write. Valid legacy and renamed evidence replays with the original lock maps and positions.
+- Register reviewVerdict once. The transition fragment parses verdictRole and checks uniqueness by source status for both consumers. Use one blocking matrix and decision fold for legacy unstructured and all structured plan formats, renamed evidence and shared change review.
+- Use fresh private module state per record replay, never per registration. Preserve event sequence, transition matching, bound check order, refusal codes and failure locations. Preview, live preparation, replay, graph inspection and approval prompts use the same definitions. Never synthesize a pass or invoke a provider during replay.
+- Exercise submit, request, revise, resubmit, pass, advice, changed evidence and the merged cap. Compare each live result with offline replay for exact event keys, lock effects, hashes, positions, pins and verdict state. Keep histories and digest inputs unchanged.
 
 ## Notes
 
