@@ -1168,22 +1168,13 @@ class _WorkflowCompiler {
         decoded = owner.decoder(schemaNode);
       } catch (error) {
         final msg = error is FormatException ? error.message : '$error';
-        final hasFile = msg.contains(schemaNode.sourceName);
-        final hasField = msg.contains(key);
-        final prefix = [
-          if (!hasFile) location,
-          if (!hasField) 'field "$key"',
-        ].join(': ');
-        throw FormatException(prefix.isEmpty ? msg : '$prefix: $msg');
+        throw FormatException(
+          '$location: module "${owner.moduleId}" field "$key": $msg',
+        );
       }
       if (decoded is Diagnostic) {
-        final diagLocation = decoded.location.contains(schemaNode.sourceName)
-            ? decoded.location
-            : '$location (${decoded.location})';
-        final diagField = decoded.field ?? key;
-        final fieldSuffix = diagField == key ? diagField : '$diagField ($key)';
         throw FormatException(
-          '[${decoded.rule}] $diagLocation: $fieldSuffix: ${decoded.reason}',
+          '[${decoded.rule}] $location: module "${owner.moduleId}" field "$key": ${decoded.reason}',
         );
       }
       if (decoded != null) {

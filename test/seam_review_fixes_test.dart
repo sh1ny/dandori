@@ -372,9 +372,20 @@ transitions:
     expect(decoded.item.fields['status'], 'editing');
   });
 
-  test('--session is refused on non-prime commands', () async {
-    final s = Project(await loadPress());
-    final e = await create(s, 'CITY');
-    refused(await s.run(['show', e, '--session'], code: 2), 'cli.usage');
-  });
+  test(
+    '--session is refused on non-prime write commands without writing',
+    () async {
+      final s = Project(await loadPress());
+      final e = await create(s, 'CITY');
+      final a = await create(s, 'CITY', parent: e);
+      final writesBefore = s.store.writes;
+      final snapshotBefore = s.snapshot();
+      refused(
+        await s.write('take', a, agent: author, args: ['--session'], code: 2),
+        'cli.usage',
+      );
+      expect(s.store.writes, writesBefore);
+      expect(s.snapshot(), snapshotBefore);
+    },
+  );
 }

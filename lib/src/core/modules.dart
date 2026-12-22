@@ -11,6 +11,9 @@ enum ModuleTarget { show, next, waiting, prime }
 /// Narrow, read-only view of a compiled workflow exposed to module callbacks.
 abstract interface class ModuleWorkflowView {
   String get id;
+
+  /// Returns the decoded plain JSON-like value for [key] under [moduleId], or
+  /// `null` when absent.
   Object? extension(String moduleId, String key);
 }
 

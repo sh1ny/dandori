@@ -797,6 +797,8 @@ class Workflow {
   final Map<String, Map<String, Object?>> extensions;
   final bool fromYaml;
 
+  /// Returns the decoded plain JSON-like value for [key] under [moduleId], or
+  /// `null` when absent.
   Object? extension(String moduleId, String key) => extensions[moduleId]?[key];
 
   ReviewerSpec? reviewerById(String id) {
