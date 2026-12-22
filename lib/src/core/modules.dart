@@ -175,6 +175,9 @@ class ModuleDescribeContext {
 typedef ModuleDescriptionOutput = ({Fields topLevel, Fields namespaced});
 
 /// A module-registered workflow check.
+///
+/// Gates execute [snapshot] only and are not replayed; transition guards may
+/// use [snapshot], [replay], or both. At least one callback must be supplied.
 class ModuleCheck {
   const ModuleCheck({
     this.snapshot,

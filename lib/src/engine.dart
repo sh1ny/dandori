@@ -4522,7 +4522,10 @@ class DandoriEngine {
     if (args.json) {
       return _okJson(result.data!);
     }
-    return (code: 0, out: result.plain!, err: '');
+    final plain =
+        result.plain ??
+        '${const JsonEncoder.withIndent('  ').convert(result.data)}\n';
+    return (code: 0, out: plain, err: '');
   }
 
   ({ParsedBody? body, Diagnostic? error}) _tryParseBody(

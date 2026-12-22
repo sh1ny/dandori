@@ -3,6 +3,9 @@ import 'package:dandori/src/core/checks.dart'
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
+import 'support/editorial.dart' show EditorialHost, grants;
+import 'support/seam_internal.dart'
+    show compileWorkflowNodeForSetup, composeEffectiveWorkflow;
 import 'support/seam_press.dart';
 
 void main() {
@@ -547,6 +550,286 @@ transitions:
           ),
         ),
       ),
+    );
+  });
+
+  test('invalid ModuleCheck callbacks and snapshot-less gate checks fail at load', () async {
+    final emptyCheckMod = WorkflowModule(
+      id: 'empty-mod',
+      checks: const {'noop': ModuleCheck()},
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source('${chapter}modules: [empty-mod]\n'),
+        modules: [emptyCheckMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'empty check',
+          allOf(
+            contains('modules.invalid_check'),
+            contains('empty-mod'),
+            contains('noop'),
+          ),
+        ),
+      ),
+    );
+
+    final invariantNoSnap = WorkflowModule(
+      id: 'inv-mod',
+      checks: {
+        'badInv': ModuleCheck(stateInvariant: true, replay: (_) => null),
+      },
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source('${chapter}modules: [inv-mod]\n'),
+        modules: [invariantNoSnap],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'stateInvariant without snapshot',
+          allOf(
+            contains('modules.invalid_check'),
+            contains('inv-mod'),
+            contains('badInv'),
+          ),
+        ),
+      ),
+    );
+
+    final replayOnlyMod = WorkflowModule(
+      id: 'replay-mod',
+      checks: {'replayOnly': ModuleCheck(replay: (_) => null)},
+    );
+    final gatedYaml =
+        '${chapter.replaceFirst('to: checking}', 'to: checking, gates: [g1]}')}modules: [replay-mod]\ngates:\n  - id: g1\n    checks: [{id: c1, name: replayOnly}]\n';
+    await expectLater(
+      loadWorkflow(project: source(gatedYaml), modules: [replayOnlyMod]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'gate check without snapshot',
+          allOf(
+            contains('modules.invalid_gate_check'),
+            contains('replay-mod'),
+            contains('replayOnly'),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('module read step returning plain: null prints formatted JSON without --json', () async {
+    final s = Project(await loadPress());
+    final e = await create(s, 'CITY');
+    final plainResult = await s.run(['inspect', e], json: false);
+    expect(jsonDecode(plainResult.out), {'assigned': 'CITY'});
+  });
+
+  test('throwing module checks, throwing read steps and non-JSON read data return diagnostics without writing', () async {
+    var failReplay = false;
+    final faulty = WorkflowModule(
+      id: 'faulty',
+      checks: {
+        'boomSnap': ModuleCheck(
+          snapshot: (_) => throw StateError('snap exploded'),
+        ),
+        'boomReplay': ModuleCheck(
+          replay: (_) {
+            if (failReplay) throw StateError('replay exploded');
+            return null;
+          },
+        ),
+      },
+      readSteps: {
+        'boomRead': ModuleReadStep(
+          run: (_) => throw StateError('read exploded'),
+        ),
+        'badJsonRead': ModuleReadStep(
+          run: (_) => (
+            data: {'when': DateTime.utc(2026)},
+            plain: null,
+            diagnostics: const [],
+          ),
+        ),
+      },
+    );
+    final yaml = '''schema: 1
+type: workflow
+id: faulty-flow
+modules: [faulty]
+roles: [editor]
+readCommands:
+  - {id: r1, command: boom-read, step: boomRead, actorRole: editor}
+  - {id: r2, command: bad-read, step: badJsonRead, actorRole: editor}
+kinds:
+  - id: doc
+    prefix: d
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: doc-v1
+        format: 1
+        initial: open
+        readSteps:
+          - {id: rs1, step: boomRead, steps: [open]}
+          - {id: rs2, step: badJsonRead, steps: [open]}
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: doc-v1, status: open}
+  - {id: closed, formatRef: doc-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: fail-snap
+    command: fail-snap
+    actor: owner
+    guards: [{id: g1, name: boomSnap}]
+    edges: [{id: e1, from: open, to: closed}]
+  - id: pass-then-fail-replay
+    command: close
+    actor: owner
+    guards: [{id: g2, name: boomReplay}]
+    edges: [{id: e2, from: open, to: closed}]
+''';
+    final s = Project(
+      await loadWorkflow(project: source(yaml), modules: [faulty]),
+    );
+    final created = await s.run([
+      'create',
+      '--kind',
+      'doc',
+      '--summary',
+      'Doc',
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--text-file',
+      '-',
+    ], text: '# Doc\n\n## Body\n\nText.\n');
+    final id = data(created)['id'] as String;
+    final writesBefore = s.store.writes;
+    final snapBefore = s.snapshot();
+
+    final snapFail = await s.write('fail-snap', id, code: 1);
+    final snapErr =
+        ((jsonDecode(snapFail.out) as Fields)['errors'] as List).single
+            as Fields;
+    expect(snapErr['rule'], 'modules.check_failed');
+    expect(snapErr['location'], id);
+    expect(snapErr['reason'], allOf(contains('faulty'), contains('boomSnap')));
+    expect(s.store.writes, writesBefore);
+    expect(s.snapshot(), snapBefore);
+
+    final readFail = await s.run(['boom-read', id], code: 1);
+    final readErr =
+        ((jsonDecode(readFail.out) as Fields)['errors'] as List).single
+            as Fields;
+    expect(readErr['rule'], 'modules.read_failed');
+    expect(readErr['location'], id);
+    expect(readErr['reason'], allOf(contains('faulty'), contains('boomRead')));
+
+    final badJsonFail = await s.run(['bad-read', id], code: 1);
+    final badJsonErr =
+        ((jsonDecode(badJsonFail.out) as Fields)['errors'] as List).single
+            as Fields;
+    expect(badJsonErr['rule'], 'modules.invalid_read_data');
+    expect(badJsonErr['location'], id);
+    expect(
+      badJsonErr['reason'],
+      allOf(contains('faulty'), contains('badJsonRead')),
+    );
+
+    await s.write('close', id);
+    failReplay = true;
+    final checkFail = await s.run(['check'], code: 1);
+    final checkErrs = (jsonDecode(checkFail.out) as Fields)['errors'] as List;
+    expect(
+      checkErrs,
+      contains(
+        allOf(
+          containsPair('rule', 'modules.check_failed'),
+          containsPair('location', id),
+          containsPair(
+            'reason',
+            allOf(contains('faulty'), contains('boomReplay')),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('setup and live load refuse invalid local bindings before starting any provider', () async {
+    final host = EditorialHost();
+    final cases = [
+      // params on reviewVerdict guard
+      '${newsroom.replaceFirst('guards: [{id: matching, name: reviewVerdict}]', 'guards: [{id: matching, name: reviewVerdict, params: {k: v}}]')}'
+          'providers:\n  - {id: editorial}\n',
+      // structuralValid in a gate
+      '${newsroom.replaceFirst('to: editing}', 'to: editing, gates: [g1]')}'
+          'gates:\n  - id: g1\n    checks: [{id: c1, name: structuralValid}]\n'
+          'providers:\n  - {id: editorial}\n',
+      // reviewCycleVerdict on a step with no cycle
+      '${chapter.replaceFirst('    command: return', '    command: return\n    guards: [{id: cv, name: reviewCycleVerdict}]')}'
+          'modules: [cycles]\nproviders:\n  - {id: editorial}\n',
+    ];
+    for (final (i, badYaml) in cases.indexed) {
+      final mods = i == 2 ? const <WorkflowModule>[] : [press()];
+      expect(
+        () => compileWorkflowNodeForSetup(
+          composeEffectiveWorkflow(project: source(badYaml)).document,
+          modules: i == 2 ? const [] : mods,
+        ),
+        throwsFormatException,
+        reason: 'setup case $i',
+      );
+      await expectLater(
+        loadWorkflow(
+          project: source(badYaml),
+          modules: mods,
+          plugins: grants,
+          host: host,
+        ),
+        throwsFormatException,
+        reason: 'live case $i',
+      );
+      expect(host.launches, isEmpty, reason: 'no provider launch on case $i');
+    }
+  });
+
+  test('mutating ModuleDescription slot lists after load cannot unlock undeclared keys', () async {
+    final slots = <String>['badge'];
+    var emitExtra = false;
+    final mod = WorkflowModule(
+      id: 'mut',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: slots,
+          describe: (_) => (
+            topLevel: {'badge': 'ok', if (emitExtra) 'injected': 'bad'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final s = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, mut]'),
+        catalog: [press(), mod],
+      ),
+    );
+    slots.add('injected');
+    emitExtra = true;
+    final e = await create(s, 'CITY');
+    final failed = await s.run(['show', e], code: 1);
+    expect(
+      (jsonDecode(failed.out) as Fields)['errors'],
+      contains(containsPair('rule', 'modules.undeclared_slot')),
     );
   });
 }

@@ -310,6 +310,11 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   );
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  compiler.validateLocalBindings(
+    resolvedSkills.workflow,
+    parsed,
+    effectiveBaseRegistry,
+  );
 
   final allHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
@@ -366,6 +371,11 @@ compileWorkflowNodeAsync(
   );
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  compiler.validateLocalBindings(
+    resolvedSkills.workflow,
+    parsed,
+    effectiveBaseRegistry,
+  );
 
   final localHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
@@ -417,7 +427,13 @@ compileWorkflowNodeForSetup(
     selectedModules: selectedModules,
   );
   final parsed = compiler.compile();
-  return resolveWorkflowSkills(parsed.workflow, resources);
+  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  compiler.validateLocalBindings(
+    resolvedSkills.workflow,
+    parsed,
+    effectiveBaseRegistry,
+  );
+  return resolvedSkills;
 }
 
 HandlerSpec parseWorkflowHandlerSpec(WorkflowHandler handler) {
@@ -4178,6 +4194,98 @@ class _WorkflowCompiler {
     color[start] = 2;
   }
 
+  /// Validates all local bindings that depend only on [workflow] and
+  /// [baseRegistry] (core + selected modules), without requiring external
+  /// providers. Runs in setup and before provider resolution in live load.
+  void validateLocalBindings(
+    Workflow workflow,
+    _CompiledIntermediate parsed,
+    CheckRegistry baseRegistry,
+  ) {
+    for (final entry in workflow.gates.entries) {
+      final gate = entry.value;
+      final gnode = parsed.gateNodesById[entry.key]!;
+      for (final check in gate.checks) {
+        final core = baseRegistry[check.name];
+        if (core == null) continue;
+        if (core.nonNegatable && check.negated) {
+          _fail(
+            gnode,
+            'Safety check "${check.name}" in gate "${gate.id}" cannot be negated.',
+          );
+        }
+        if (core.nonNegatable) {
+          _fail(
+            gnode,
+            'Safety check "${check.name}" belongs in transition guards, not gate "${gate.id}".',
+          );
+        }
+        if (core.snapshot == null) {
+          final ownerText = core.moduleId == null
+              ? ''
+              : ' (module "${core.moduleId}")';
+          _fail(
+            gnode,
+            '[modules.invalid_gate_check] Gate "${gate.id}" check "${check.id}" uses "${check.name}"$ownerText which has no snapshot callback.',
+          );
+        }
+        if (check.params.isNotEmpty) {
+          _fail(
+            gnode,
+            'Core check "${check.name}" in gate "${gate.id}" accepts no parameters.',
+          );
+        }
+      }
+    }
+
+    for (final pt in parsed.transitions) {
+      for (var i = 0; i < pt.spec.guards.length; i++) {
+        final guard = pt.spec.guards[i];
+        final gnode = pt.guardNodes[i];
+        final core = baseRegistry[guard.name];
+        if (core == null) {
+          _fail(
+            gnode,
+            '[modules.unknown_check] Transition "${pt.id}" guards entry "${guard.id}" references unknown check "${guard.name}".',
+          );
+        }
+        if (guard.params.isNotEmpty) {
+          _fail(
+            gnode,
+            'Guard "${guard.id}" ("${guard.name}") accepts no parameters.',
+          );
+        }
+        if (core.requiresCycleOnSourceStep) {
+          for (final edge in pt.spec.edges) {
+            final fromStep = parsed.stepsById[edge.fromStep];
+            if (fromStep != null && fromStep.spec.cycle == null) {
+              _fail(
+                fromStep.node,
+                'Step "${fromStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
+              );
+            }
+          }
+        }
+        if (core.requiresCycleOnTargetStep) {
+          for (final edge in pt.spec.edges) {
+            final toStepId = edge.toStep;
+            if (toStepId != null) {
+              final toStep = parsed.stepsById[toStepId];
+              if (toStep != null && toStep.spec.cycle == null) {
+                _fail(
+                  toStep.node,
+                  'Step "${toStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    baseRegistry.validateWorkflow(workflow);
+  }
+
   void validateHandlersAndContracts(
     Workflow workflow,
     _CompiledIntermediate parsed,
@@ -4201,6 +4309,15 @@ class _WorkflowCompiler {
             _fail(
               gnode,
               'Safety check "${check.name}" belongs in transition guards, not gate "${gate.id}".',
+            );
+          }
+          if (core.snapshot == null) {
+            final ownerText = core.moduleId == null
+                ? ''
+                : ' (module "${core.moduleId}")';
+            _fail(
+              gnode,
+              '[modules.invalid_gate_check] Gate "${gate.id}" check "${check.id}" uses "${check.name}"$ownerText which has no snapshot callback.',
             );
           }
           if (check.params.isNotEmpty) {

@@ -243,6 +243,7 @@ class RegisteredCheck {
     this.requiresCycleOnSourceStep = false,
     this.requiresCycleOnTargetStep = false,
     this.requiresOptionalStructuredField = false,
+    this.moduleId,
   });
 
   final ReplayCheckFn? replay;
@@ -257,6 +258,7 @@ class RegisteredCheck {
   final bool requiresCycleOnSourceStep;
   final bool requiresCycleOnTargetStep;
   final bool requiresOptionalStructuredField;
+  final String? moduleId;
 }
 
 class ReadStepContext {
@@ -991,53 +993,133 @@ ModuleGraphView moduleGraphViewFor(GraphSnapshot graph) {
   return created;
 }
 
-RegisteredCheck _adaptModuleCheck(ModuleCheck check) => RegisteredCheck(
+bool isValidModuleJsonValue(Object? value) {
+  if (value == null || value is bool || value is String) return true;
+  if (value is num) return value.isFinite;
+  if (value is List) return value.every(isValidModuleJsonValue);
+  if (value is Map) {
+    return value.entries.every(
+      (e) => e.key is String && isValidModuleJsonValue(e.value),
+    );
+  }
+  return false;
+}
+
+RegisteredCheck _adaptModuleCheck(
+  String moduleId,
+  String checkName,
+  ModuleCheck check,
+) => RegisteredCheck(
+  moduleId: moduleId,
   stateInvariant: check.stateInvariant,
   nonNegatable: check.nonNegatable,
   snapshot: check.snapshot == null
       ? null
-      : (ctx) => check.snapshot!(
-          ModuleSnapshotContext(
-            graph: moduleGraphViewFor(ctx.graph),
-            id: ctx.id,
-            action: ctx.action,
-            actor: ctx.actor,
-          ),
-        ),
+      : (ctx) {
+          try {
+            return check.snapshot!(
+              ModuleSnapshotContext(
+                graph: moduleGraphViewFor(ctx.graph),
+                id: ctx.id,
+                action: ctx.action,
+                actor: ctx.actor,
+              ),
+            );
+          } catch (error) {
+            return Diagnostic(
+              location: ctx.id,
+              field: checkName,
+              rule: 'modules.check_failed',
+              reason:
+                  'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
+              repair: 'Fix the module check implementation.',
+            );
+          }
+        },
   replay: check.replay == null
       ? null
-      : (ctx) => check.replay!(
-          ModuleReplayContext(
-            id: ctx.id,
-            position: ctx.position,
-            action: ctx.action,
-            actor: ctx.actor,
-            event: _freezeFields(ctx.event),
-            item: freezeItemForModule(ctx.item),
-            workflow: _ImmutableWorkflowView(ctx.workflow),
-          ),
-        ),
+      : (ctx) {
+          try {
+            return check.replay!(
+              ModuleReplayContext(
+                id: ctx.id,
+                position: ctx.position,
+                action: ctx.action,
+                actor: ctx.actor,
+                event: _freezeFields(ctx.event),
+                item: freezeItemForModule(ctx.item),
+                workflow: _ImmutableWorkflowView(ctx.workflow),
+              ),
+            );
+          } catch (error) {
+            return Diagnostic(
+              location: ctx.id,
+              field: ctx.fieldLabel,
+              rule: 'modules.check_failed',
+              reason:
+                  'Module "$moduleId" check "$checkName" threw during replay of "${ctx.id}" at event ${ctx.position}: $error',
+              repair: 'Fix the module check implementation.',
+            );
+          }
+        },
 );
 
-RegisteredReadStep _adaptModuleReadStep(ModuleReadStep step) =>
-    RegisteredReadStep(
-      description: step.description,
-      run: (ctx) {
-        final output = step.run(
-          ModuleReadContext(
-            graph: moduleGraphViewFor(ctx.graph),
-            id: ctx.id,
-            command: ctx.command,
-            options: Map<String, String>.unmodifiable(ctx.options),
+RegisteredReadStep _adaptModuleReadStep(
+  String moduleId,
+  String stepName,
+  ModuleReadStep step,
+) => RegisteredReadStep(
+  description: step.description,
+  run: (ctx) {
+    final ModuleReadOutput output;
+    try {
+      output = step.run(
+        ModuleReadContext(
+          graph: moduleGraphViewFor(ctx.graph),
+          id: ctx.id,
+          command: ctx.command,
+          options: Map<String, String>.unmodifiable(ctx.options),
+        ),
+      );
+    } catch (error) {
+      return (
+        data: null,
+        plain: null,
+        diagnostics: [
+          Diagnostic(
+            location: ctx.id,
+            field: stepName,
+            rule: 'modules.read_failed',
+            reason:
+                'Module "$moduleId" read step "$stepName" threw on "${ctx.id}": $error',
+            repair: 'Fix the module read step implementation.',
           ),
-        );
-        return (
-          data: output.data,
-          plain: output.plain,
-          diagnostics: output.diagnostics,
-        );
-      },
+        ],
+      );
+    }
+    if (!isValidModuleJsonValue(output.data)) {
+      return (
+        data: null,
+        plain: null,
+        diagnostics: [
+          Diagnostic(
+            location: ctx.id,
+            field: stepName,
+            rule: 'modules.invalid_read_data',
+            reason:
+                'Module "$moduleId" read step "$stepName" returned non-JSON data on "${ctx.id}".',
+            repair: 'Return JSON-compatible values from ModuleReadStep.',
+          ),
+        ],
+      );
+    }
+    return (
+      data: output.data,
+      plain: output.plain,
+      diagnostics: output.diagnostics,
     );
+  },
+);
 
 ModuleWorkflowView workflowViewForModule(Workflow workflow) =>
     _ImmutableWorkflowView(workflow);
@@ -1168,15 +1250,27 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       addShapes(module.id, module.internalSectionShapes);
     }
     if (module.checks.isNotEmpty) {
-      addChecks(module.id, {
-        for (final entry in module.checks.entries)
-          entry.key: _adaptModuleCheck(entry.value),
-      });
+      final adapted = <String, RegisteredCheck>{};
+      for (final entry in module.checks.entries) {
+        final check = entry.value;
+        if (check.snapshot == null && check.replay == null) {
+          throw FormatException(
+            '[modules.invalid_check] Module "${module.id}" check "${entry.key}" must declare at least one callback (snapshot or replay).',
+          );
+        }
+        if (check.stateInvariant && check.snapshot == null) {
+          throw FormatException(
+            '[modules.invalid_check] Module "${module.id}" check "${entry.key}" declares stateInvariant: true without a snapshot callback.',
+          );
+        }
+        adapted[entry.key] = _adaptModuleCheck(module.id, entry.key, check);
+      }
+      addChecks(module.id, adapted);
     }
     if (module.readSteps.isNotEmpty) {
       addReadSteps(module.id, {
         for (final entry in module.readSteps.entries)
-          entry.key: _adaptModuleReadStep(entry.value),
+          entry.key: _adaptModuleReadStep(module.id, entry.key, entry.value),
       });
     }
     if (module.sectionValidators.isNotEmpty) {
@@ -1184,12 +1278,14 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       validators.addAll(module.sectionValidators);
     }
     for (final desc in module.descriptions) {
+      final topLevelCopy = List<String>.unmodifiable(desc.topLevel);
+      final namespacedCopy = List<String>.unmodifiable(desc.namespaced);
       final reserved = reservedSlotsForTarget(desc.target);
       final claimedTop = seenTopLevelSlots.putIfAbsent(
         desc.target,
         () => <String>{},
       );
-      for (final slot in desc.topLevel) {
+      for (final slot in topLevelCopy) {
         if (reserved.contains(slot)) {
           throw FormatException(
             '[modules.reserved_slot] Module "${module.id}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
@@ -1205,14 +1301,22 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         desc.target,
         () => <(String, String)>{},
       );
-      for (final slot in desc.namespaced) {
+      for (final slot in namespacedCopy) {
         if (!claimedNs.add((module.id, slot))) {
           throw FormatException(
             '[modules.duplicate_slot] Duplicate namespaced slot "$slot" for target "${desc.target.name}" registered by module "${module.id}".',
           );
         }
       }
-      descriptions.add((moduleId: module.id, description: desc));
+      descriptions.add((
+        moduleId: module.id,
+        description: ModuleDescription(
+          target: desc.target,
+          topLevel: topLevelCopy,
+          namespaced: namespacedCopy,
+          describe: desc.describe,
+        ),
+      ));
     }
     for (final rule in module.primeRules) {
       if (!seenRuleIds.add(rule.id)) {
