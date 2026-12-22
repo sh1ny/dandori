@@ -381,6 +381,8 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     kinds: workflow.kinds,
     readCommands: workflow.readCommands,
     readCommandOptions: workflow.readCommandOptions,
+    readCommandActorRoles: workflow.readCommandActorRoles,
+    roles: workflow.roles,
     gates: workflow.gates,
     loops: workflow.loops,
     steps: workflow.steps,
@@ -394,6 +396,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     designProfiles: workflow.designProfiles,
     ratingScales: workflow.ratingScales,
     policySources: workflow.policySources,
+    extensions: workflow.extensions,
     fromYaml: workflow.fromYaml,
   );
   return (

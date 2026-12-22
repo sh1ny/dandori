@@ -4,7 +4,7 @@ library;
 import 'dart:async';
 
 import '../codec.dart';
-import '../configuration.dart';
+import 'configuration_types.dart';
 import '../graph.dart';
 import '../integrity.dart';
 import '../release.dart';
@@ -623,6 +623,7 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
         stored.item,
         ctx.graph.codec,
         planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
+        registry: ctx.graph.registry,
       );
       return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
     },
@@ -893,21 +894,23 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
   ),
 });
 
-Object? _freezeValue(Object? value) {
+Object? freezeModuleValue(Object? value) {
   if (value is Map) {
     return Map<String, Object?>.unmodifiable({
       for (final entry in value.entries)
-        entry.key.toString(): _freezeValue(entry.value),
+        entry.key.toString(): freezeModuleValue(entry.value),
     });
   }
   if (value is List) {
-    return List<Object?>.unmodifiable([for (final v in value) _freezeValue(v)]);
+    return List<Object?>.unmodifiable([
+      for (final v in value) freezeModuleValue(v),
+    ]);
   }
   return value;
 }
 
 Fields _freezeFields(Fields map) => Map<String, Object?>.unmodifiable({
-  for (final entry in map.entries) entry.key: _freezeValue(entry.value),
+  for (final entry in map.entries) entry.key: freezeModuleValue(entry.value),
 });
 
 Item freezeItemForModule(Item item) => (
@@ -946,6 +949,25 @@ class _ImmutableGraphView implements ModuleGraphView {
   final ModuleWorkflowView workflow;
 }
 
+final Expando<_ImmutableGraphView> _frozenGraphViews =
+    Expando<_ImmutableGraphView>('frozenModuleGraphView');
+
+int _moduleGraphViewBuildCount = 0;
+
+/// Number of frozen [ModuleGraphView] snapshots constructed in this isolate.
+int get debugModuleGraphViewBuildCount => _moduleGraphViewBuildCount;
+
+/// Returns the frozen [ModuleGraphView] for [graph], building it at most once
+/// per [GraphSnapshot] instance.
+ModuleGraphView moduleGraphViewFor(GraphSnapshot graph) {
+  final cached = _frozenGraphViews[graph];
+  if (cached != null) return cached;
+  _moduleGraphViewBuildCount++;
+  final created = _ImmutableGraphView.from(graph);
+  _frozenGraphViews[graph] = created;
+  return created;
+}
+
 RegisteredCheck _adaptModuleCheck(ModuleCheck check) => RegisteredCheck(
   stateInvariant: check.stateInvariant,
   nonNegatable: check.nonNegatable,
@@ -953,7 +975,7 @@ RegisteredCheck _adaptModuleCheck(ModuleCheck check) => RegisteredCheck(
       ? null
       : (ctx) => check.snapshot!(
           ModuleSnapshotContext(
-            graph: _ImmutableGraphView.from(ctx.graph),
+            graph: moduleGraphViewFor(ctx.graph),
             id: ctx.id,
             action: ctx.action,
             actor: ctx.actor,
@@ -980,7 +1002,7 @@ RegisteredReadStep _adaptModuleReadStep(ModuleReadStep step) =>
       run: (ctx) {
         final output = step.run(
           ModuleReadContext(
-            graph: _ImmutableGraphView.from(ctx.graph),
+            graph: moduleGraphViewFor(ctx.graph),
             id: ctx.id,
             command: ctx.command,
             options: Map<String, String>.unmodifiable(ctx.options),
@@ -997,6 +1019,80 @@ RegisteredReadStep _adaptModuleReadStep(ModuleReadStep step) =>
 ModuleWorkflowView workflowViewForModule(Workflow workflow) =>
     _ImmutableWorkflowView(workflow);
 
+const Set<String> corePrimeRuleAnchors = {
+  'cli_only_writes',
+  'text_via_file_or_stdin',
+  'no_manual_edits_or_seals',
+  'identify_delegated_writes',
+  'follow_skill_and_checks',
+  'stop_on_refusal',
+  'never_act_for_person_only',
+  'reads_are_not_approval',
+  'revision_is_snapshot',
+};
+
+const Set<String> _commonReservedSlots = {'extensions'};
+
+const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
+  ModuleTarget.show: {
+    ..._commonReservedSlots,
+    'id',
+    'revision',
+    'fields',
+    'skill',
+    'text',
+    'context',
+    'next',
+    'command',
+  },
+  ModuleTarget.next: {
+    ..._commonReservedSlots,
+    'id',
+    'revision',
+    'fields',
+    'skill',
+    'text',
+    'context',
+    'next',
+    'command',
+  },
+  ModuleTarget.waiting: {
+    ..._commonReservedSlots,
+    'id',
+    'kind',
+    'status',
+    'title',
+    'summary',
+    'revision',
+    'skill',
+    'command',
+    'next',
+    'actorRole',
+    'argv',
+    'options',
+    'requiredInputs',
+  },
+  ModuleTarget.prime: {
+    ..._commonReservedSlots,
+    'id',
+    'kind',
+    'status',
+    'title',
+    'summary',
+    'revision',
+    'skill',
+    'command',
+    'next',
+    'actorRole',
+    'argv',
+    'options',
+    'requiredInputs',
+  },
+};
+
+Set<String> reservedSlotsForTarget(ModuleTarget target) =>
+    _reservedSlotsByTarget[target] ?? _commonReservedSlots;
+
 /// Builds a frozen [CheckRegistry] from [coreCheckRegistry] plus [selected]
 /// workflow modules in selection order, rejecting collisions within each
 /// namespace without branching on module identity.
@@ -1009,6 +1105,9 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
   final validators = <String, Object? Function(ModuleSectionContext)>{};
   final descriptions = <({String moduleId, ModuleDescription description})>[];
   final primeRules = <({String moduleId, ModuleRule rule})>[];
+  final seenTopLevelSlots = <ModuleTarget, Set<String>>{};
+  final seenNamespacedSlots = <ModuleTarget, Set<(String, String)>>{};
+  final seenRuleIds = Set<String>.from(corePrimeRuleAnchors);
 
   void addChecks(String moduleId, Map<String, RegisteredCheck> entries) {
     for (final entry in entries.entries) {
@@ -1065,9 +1164,47 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       validators.addAll(module.sectionValidators);
     }
     for (final desc in module.descriptions) {
+      final reserved = reservedSlotsForTarget(desc.target);
+      final claimedTop = seenTopLevelSlots.putIfAbsent(
+        desc.target,
+        () => <String>{},
+      );
+      for (final slot in desc.topLevel) {
+        if (reserved.contains(slot)) {
+          throw FormatException(
+            '[modules.reserved_slot] Module "${module.id}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
+          );
+        }
+        if (!claimedTop.add(slot)) {
+          throw FormatException(
+            '[modules.duplicate_slot] Duplicate top-level slot "$slot" for target "${desc.target.name}" registered by module "${module.id}".',
+          );
+        }
+      }
+      final claimedNs = seenNamespacedSlots.putIfAbsent(
+        desc.target,
+        () => <(String, String)>{},
+      );
+      for (final slot in desc.namespaced) {
+        if (!claimedNs.add((module.id, slot))) {
+          throw FormatException(
+            '[modules.duplicate_slot] Duplicate namespaced slot "$slot" for target "${desc.target.name}" registered by module "${module.id}".',
+          );
+        }
+      }
       descriptions.add((moduleId: module.id, description: desc));
     }
     for (final rule in module.primeRules) {
+      if (!seenRuleIds.add(rule.id)) {
+        throw FormatException(
+          '[modules.duplicate_rule] Duplicate prime rule "${rule.id}" registered by module "${module.id}".',
+        );
+      }
+      if (!corePrimeRuleAnchors.contains(rule.after)) {
+        throw FormatException(
+          '[modules.unknown_anchor] Prime rule "${rule.id}" in module "${module.id}" references unknown anchor "${rule.after}".',
+        );
+      }
       primeRules.add((moduleId: module.id, rule: rule));
     }
   }

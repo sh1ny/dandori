@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'checks.dart';
 import 'codec.dart';
+import 'core/checks.dart';
 import 'discovery.dart'
     show
         ActiveReadOption,
@@ -89,11 +89,14 @@ Future<Result> runPrime({
     'rootKinds': rootKinds,
   };
 
+  final effectiveRules = _resolvePrimeRules(workflow, registry);
+
   if (store == null) {
     return _formatPrimeResult(
       storeState: 'absent',
       person: person,
       personSource: personSource,
+      rules: effectiveRules,
       restrictedActions: restrictedActions,
       createGuidance: createGuidance,
       warnings: warnings,
@@ -188,6 +191,7 @@ Future<Result> runPrime({
     storeState: 'present',
     person: person,
     personSource: personSource,
+    rules: effectiveRules,
     restrictedActions: restrictedActions,
     createGuidance: createGuidance,
     warnings: warnings,
@@ -742,10 +746,41 @@ bool _transitionRequiresTerminal(TransitionSpec transition, Workflow workflow) {
   return false;
 }
 
+List<({String id, String text})> _resolvePrimeRules(
+  Workflow workflow,
+  CheckRegistry registry,
+) {
+  final result = <({String id, String text})>[
+    for (final id in primeRuleIds) (id: id, text: _primeRuleDescriptions[id]!),
+  ];
+  if (registry.primeRules.isEmpty) return result;
+  final view = workflowViewForModule(workflow);
+  final byAnchor = <String, List<({String id, String text})>>{};
+  for (final entry in registry.primeRules) {
+    final rule = entry.rule;
+    if (!rule.applies(view)) continue;
+    byAnchor.putIfAbsent(rule.after, () => <({String id, String text})>[]).add((
+      id: rule.id,
+      text: rule.text,
+    ));
+  }
+  if (byAnchor.isEmpty) return result;
+  final ordered = <({String id, String text})>[];
+  for (final base in result) {
+    ordered.add(base);
+    final added = byAnchor[base.id];
+    if (added != null) {
+      ordered.addAll(added);
+    }
+  }
+  return ordered;
+}
+
 Result _formatPrimeResult({
   required String storeState,
   required String? person,
   required String personSource,
+  required List<({String id, String text})> rules,
   required List<Map<String, Object?>> restrictedActions,
   required Map<String, Object?> createGuidance,
   required List<Diagnostic> warnings,
@@ -755,11 +790,12 @@ Result _formatPrimeResult({
   required bool json,
   required bool session,
 }) {
+  final ruleIds = [for (final r in rules) r.id];
   final data = <String, Object?>{
     'store': storeState,
     'person': person,
     'personSource': personSource,
-    'rules': primeRuleIds,
+    'rules': ruleIds,
     'restrictedActions': restrictedActions,
     'createGuidance': createGuidance,
     if (warnings.isNotEmpty) 'warnings': [for (final w in warnings) w.toJson()],
@@ -784,6 +820,7 @@ Result _formatPrimeResult({
         storeState: storeState,
         person: person,
         personSource: personSource,
+        ruleIds: ruleIds,
         createGuidance: createGuidance,
         agent: agent,
         personOnly: personOnly,
@@ -810,8 +847,8 @@ Result _formatPrimeResult({
   }
 
   buffer.writeln('Rules:');
-  for (final id in primeRuleIds) {
-    buffer.writeln('- [$id] ${_primeRuleDescriptions[id]}');
+  for (final rule in rules) {
+    buffer.writeln('- [${rule.id}] ${rule.text}');
   }
 
   if (restrictedActions.isNotEmpty) {
@@ -925,6 +962,7 @@ String _renderSessionBrief({
   required String storeState,
   required String? person,
   required String personSource,
+  required List<String> ruleIds,
   required Map<String, Object?> createGuidance,
   required List<Map<String, Object?>> agent,
   required List<Map<String, Object?>> personOnly,
@@ -937,7 +975,7 @@ String _renderSessionBrief({
     'Dandori session briefing',
     'Store: $storeState',
     personLine,
-    'Rules: ${primeRuleIds.join(', ')}',
+    'Rules: ${ruleIds.join(', ')}',
     'Counts: agent=${agent.length} personOnly=${personOnly.length} waiting=${waiting.length}',
   ];
 

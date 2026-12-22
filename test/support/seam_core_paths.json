@@ -1,3 +1,4 @@
 [
+  "src/core/configuration_types.dart",
   "src/core/modules.dart"
 ]

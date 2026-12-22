@@ -211,6 +211,40 @@ class WorkflowModule {
 /// Strict module identifier pattern (lowercase kebab-case).
 final RegExp validModuleIdPattern = RegExp(r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$');
 
+/// Validates the syntax and uniqueness of [baseDocument]'s optional `modules`
+/// list without resolving against a catalog. Returns null when omitted.
+List<String>? validateModuleSelectionSyntax(YamlMapNode baseDocument) {
+  final modulesNode = baseDocument['modules'];
+  if (modulesNode == null) return null;
+  if (modulesNode is! YamlListNode) {
+    throw FormatException(
+      '${modulesNode.sourceName}:${modulesNode.line}: [modules.type] Field "modules" must be a list of module IDs.',
+    );
+  }
+  final ids = <String>[];
+  final seen = <String>{};
+  for (final item in modulesNode.items) {
+    if (item is! YamlScalarNode || item.value is! String) {
+      throw FormatException(
+        '${item.sourceName}:${item.line}: [modules.type] Entry in "modules" must be a string module ID.',
+      );
+    }
+    final id = item.value as String;
+    if (!validModuleIdPattern.hasMatch(id)) {
+      throw FormatException(
+        '${item.sourceName}:${item.line}: [modules.invalid_id] Invalid module ID "$id" in "modules".',
+      );
+    }
+    if (!seen.add(id)) {
+      throw FormatException(
+        '${item.sourceName}:${item.line}: [modules.duplicate] Duplicate module ID "$id" in "modules".',
+      );
+    }
+    ids.add(id);
+  }
+  return List<String>.unmodifiable(ids);
+}
+
 /// Resolves the closed, ordered module selection from [baseDocument]'s
 /// top-level `modules` list against [catalog].
 ///

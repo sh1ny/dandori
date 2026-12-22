@@ -1,0 +1,293 @@
+import 'package:dandori/src/core/checks.dart'
+    show debugModuleGraphViewBuildCount;
+import 'package:dandori/src/graph.dart' show analyzeGraph;
+import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
+
+import 'support/seam_press.dart';
+
+void main() {
+  test(
+    'structuralValid uses the runner registry with custom module checks',
+    () async {
+      final yaml = newsroom.replaceFirst(
+        'guards: [{id: matching, name: reviewVerdict}]',
+        'guards: [{id: valid, name: structuralValid}, {id: matching, name: reviewVerdict}]',
+      );
+      final s = Project(await loadPress(yaml: yaml));
+      final e = await create(s, 'CITY');
+      final a = await create(s, 'CITY', parent: e);
+      await s.write('take', a, agent: author);
+      expect(s.item(a).fields['status'], 'editing');
+      await s.run(['check']);
+    },
+  );
+
+  test(
+    'frozen module graph view is constructed once per GraphSnapshot',
+    () async {
+      var snapshotCalls = 0;
+      final seenViews = <Object>[];
+      final mod = WorkflowModule(
+        id: 'counter',
+        checks: {
+          'alwaysOk': ModuleCheck(
+            stateInvariant: true,
+            snapshot: (ctx) {
+              snapshotCalls++;
+              seenViews.add(ctx.graph);
+              return null;
+            },
+          ),
+        },
+        readSteps: {
+          'peek': ModuleReadStep(
+            run: (ctx) {
+              seenViews.add(ctx.graph);
+              return (
+                data: {'count': ctx.graph.byId.length},
+                plain: null,
+                diagnostics: const [],
+              );
+            },
+          ),
+        },
+      );
+      final yaml = '''schema: 1
+type: workflow
+id: counter-flow
+modules: [counter]
+roles: [editor]
+readCommands:
+  - {id: peek, command: peek, step: peek, actorRole: editor}
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        readSteps:
+          - {id: peek-open, step: peek, steps: [open]}
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    guards: [{id: ok, name: alwaysOk}]
+    edges: [{id: finish, from: open, to: closed}]
+''';
+      final runner = await loadWorkflow(
+        project: source(yaml),
+        modules: [mod],
+      ) as ConfiguredWorkflowRunner;
+      final s = Project(runner);
+      for (var i = 0; i < 6; i++) {
+        await s.run([
+          'create',
+          '--kind',
+          'note',
+          '--summary',
+          'Note $i',
+          '--person',
+          owner,
+          '--agent',
+          author,
+          '--text-file',
+          '-',
+        ], text: '# Note $i\n\n## Body\n\nHello $i.\n');
+      }
+      final firstId = idOf(s.store.rows.first.item);
+      // Adapter test: run one read step (peek) and one check (close).
+      expect(data(await s.run(['peek', firstId]))['count'], 6);
+      for (final row in s.store.rows.toList()) {
+        await s.write('close', idOf(row.item));
+      }
+      expect(s.item(firstId).fields['status'], 'closed');
+
+      snapshotCalls = 0;
+      seenViews.clear();
+      final beforeBuilds = debugModuleGraphViewBuildCount;
+      final graph = analyzeGraph(
+        s.store.rows,
+        runner.codec,
+        registry: runner.registry,
+      );
+      expect(graph.byId, hasLength(6));
+      expect(snapshotCalls, 6);
+      expect(debugModuleGraphViewBuildCount - beforeBuilds, 1);
+      expect(seenViews.toSet(), hasLength(1));
+    },
+  );
+
+  test(
+    'module descriptions cannot claim or forge core show or next fields',
+    () async {
+      for (final coreKey in ['id', 'revision', 'command', 'next']) {
+        final loadAttempt = WorkflowModule(
+          id: 'forger',
+          descriptions: [
+            ModuleDescription(
+              target: ModuleTarget.show,
+              topLevel: [coreKey],
+              describe: (_) => (
+                topLevel: {coreKey: 'FORGED'},
+                namespaced: const <String, Object?>{},
+              ),
+            ),
+          ],
+        );
+        await expectLater(
+          loadPress(
+            yaml: newsroom.replaceFirst('[press]', '[press, forger]'),
+            catalog: [press(), loadAttempt],
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'reserved slot',
+              allOf(contains('modules.reserved_slot'), contains(coreKey)),
+            ),
+          ),
+        );
+
+        final renderAttempt = WorkflowModule(
+          id: 'forger',
+          descriptions: [
+            ModuleDescription(
+              target: ModuleTarget.show,
+              topLevel: const ['badge'],
+              describe: (_) => (
+                topLevel: {coreKey: 'FORGED'},
+                namespaced: const <String, Object?>{},
+              ),
+            ),
+          ],
+        );
+        final s = Project(
+          await loadPress(
+            yaml: newsroom.replaceFirst('[press]', '[press, forger]'),
+            catalog: [press(), renderAttempt],
+          ),
+        );
+        final e = await create(s, 'CITY');
+        final failed = await s.run(['show', e], code: 1);
+        final body = jsonDecode(failed.out) as Fields;
+        expect(body['data'], isNull);
+        expect(
+          body['errors'],
+          contains(containsPair('rule', 'modules.undeclared_slot')),
+        );
+      }
+    },
+  );
+
+  test(
+    'show and next invoke their own target descriptions independently',
+    () async {
+      final split = WorkflowModule(
+        id: 'split',
+        descriptions: [
+          ModuleDescription(
+            target: ModuleTarget.show,
+            topLevel: const ['showTag'],
+            describe: (_) => (
+              topLevel: {'showTag': 'from-show'},
+              namespaced: const <String, Object?>{},
+            ),
+          ),
+          ModuleDescription(
+            target: ModuleTarget.next,
+            topLevel: const ['nextTag'],
+            describe: (_) => (
+              topLevel: {'nextTag': 'from-next'},
+              namespaced: const <String, Object?>{},
+            ),
+          ),
+        ],
+      );
+      final s = Project(
+        await loadPress(
+          yaml: newsroom.replaceFirst('[press]', '[press, split]'),
+          catalog: [press(), split],
+        ),
+      );
+      final e = await create(s, 'CITY');
+      final a = await create(s, 'CITY', parent: e);
+      final showData = data(await s.run(['show', a]));
+      expect(showData['showTag'], 'from-show');
+      expect(showData.containsKey('nextTag'), isFalse);
+      final nextData = data(await s.run(['next']));
+      expect(nextData['id'], a);
+      expect(nextData['nextTag'], 'from-next');
+      expect(nextData.containsKey('showTag'), isFalse);
+    },
+  );
+
+  test('omitted module workflow fields invoke their decoder and decoded lists are frozen', () async {
+    await expectLater(
+      loadPress(yaml: newsroom.replaceFirst('desk: CITY\n', '')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'omitted desk',
+          allOf(
+            contains('desk.type'),
+            contains('desk'),
+            contains('fiction.yaml'),
+          ),
+        ),
+      ),
+    );
+
+    final listMod = WorkflowModule(
+      id: 'tags',
+      workflowFields: {
+        'allowedTags': (node) {
+          if (node.value is! List) {
+            return const Diagnostic(
+              location: 'decoder',
+              rule: 'tags.missing',
+              reason: 'Required list',
+              repair: 'Provide a list',
+            );
+          }
+          return List<String>.from((node.value as List).cast<String>());
+        },
+      },
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, tags]'),
+        catalog: [press(), listMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'file and field included',
+          allOf(
+            contains('tags.missing'),
+            contains('allowedTags'),
+            contains('fiction.yaml'),
+          ),
+        ),
+      ),
+    );
+
+    final loaded = await loadPress(
+      yaml: newsroom
+          .replaceFirst('[press]', '[press, tags]')
+          .replaceFirst('desk: CITY', 'desk: CITY\nallowedTags: [news, arts]'),
+      catalog: [press(), listMod],
+    ) as ConfiguredWorkflowRunner;
+    final tags = loaded.codec.workflow.extension('tags', 'allowedTags') as List;
+    expect(tags, ['news', 'arts']);
+    expect(() => tags.add('sports'), throwsUnsupportedError);
+  });
+}

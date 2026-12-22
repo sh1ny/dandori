@@ -533,6 +533,30 @@ Map<String, Object?> buildItemPayload(
   return payload;
 }
 
+class ModuleProjectionException implements Exception {
+  const ModuleProjectionException(this.diagnostic);
+
+  final Diagnostic diagnostic;
+}
+
+bool _isValidJsonValue(Object? value) {
+  if (value == null || value is bool || value is String) return true;
+  if (value is num) return value.isFinite;
+  if (value is List) {
+    for (final item in value) {
+      if (!_isValidJsonValue(item)) return false;
+    }
+    return true;
+  }
+  if (value is Map) {
+    for (final entry in value.entries) {
+      if (entry.key is! String || !_isValidJsonValue(entry.value)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 void applyModuleDescriptions({
   required Map<String, Object?> payload,
   required GraphSnapshot graph,
@@ -543,22 +567,93 @@ void applyModuleDescriptions({
   if (registered.isEmpty) return;
   final frozenItem = freezeItemForModule(item);
   final workflowView = workflowViewForModule(graph.workflow);
+  final reserved = reservedSlotsForTarget(target);
   final extensions = <String, Map<String, Object?>>{};
   for (final entry in registered) {
-    final output = entry.description.describe(
-      ModuleDescribeContext(
-        target: target,
-        item: frozenItem,
-        workflow: workflowView,
-      ),
-    );
+    final ModuleDescriptionOutput output;
+    try {
+      output = entry.description.describe(
+        ModuleDescribeContext(
+          target: target,
+          item: frozenItem,
+          workflow: workflowView,
+        ),
+      );
+    } catch (error) {
+      throw ModuleProjectionException(
+        Diagnostic(
+          location: target.name,
+          field: entry.moduleId,
+          rule: 'modules.projection_failed',
+          reason:
+              'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
+          repair: 'Fix the module description hook.',
+        ),
+      );
+    }
+    final allowedTop = entry.description.topLevel.toSet();
+    final allowedNs = entry.description.namespaced.toSet();
     for (final kv in output.topLevel.entries) {
+      if (reserved.contains(kv.key) ||
+          !allowedTop.contains(kv.key) ||
+          payload.containsKey(kv.key)) {
+        throw ModuleProjectionException(
+          Diagnostic(
+            location: target.name,
+            field: kv.key,
+            rule: 'modules.undeclared_slot',
+            reason:
+                'Module "${entry.moduleId}" emitted undeclared or reserved top-level key "${kv.key}" for target "${target.name}".',
+            repair: 'Declare top-level slots on ModuleDescription and never overwrite core fields.',
+          ),
+        );
+      }
+      if (!_isValidJsonValue(kv.value)) {
+        throw ModuleProjectionException(
+          Diagnostic(
+            location: target.name,
+            field: kv.key,
+            rule: 'modules.invalid_projection',
+            reason:
+                'Module "${entry.moduleId}" emitted non-JSON value for key "${kv.key}" on target "${target.name}".',
+            repair: 'Return JSON-compatible values from ModuleDescription.',
+          ),
+        );
+      }
       payload[kv.key] = kv.value;
     }
     if (output.namespaced.isNotEmpty) {
-      extensions
-          .putIfAbsent(entry.moduleId, () => <String, Object?>{})
-          .addAll(output.namespaced);
+      final nsMap = extensions.putIfAbsent(
+        entry.moduleId,
+        () => <String, Object?>{},
+      );
+      for (final kv in output.namespaced.entries) {
+        if (!allowedNs.contains(kv.key) || nsMap.containsKey(kv.key)) {
+          throw ModuleProjectionException(
+            Diagnostic(
+              location: target.name,
+              field: kv.key,
+              rule: 'modules.undeclared_slot',
+              reason:
+                  'Module "${entry.moduleId}" emitted undeclared or duplicate namespaced key "${kv.key}" for target "${target.name}".',
+              repair: 'Declare namespaced slots on ModuleDescription.',
+            ),
+          );
+        }
+        if (!_isValidJsonValue(kv.value)) {
+          throw ModuleProjectionException(
+            Diagnostic(
+              location: target.name,
+              field: kv.key,
+              rule: 'modules.invalid_projection',
+              reason:
+                  'Module "${entry.moduleId}" emitted non-JSON value for namespaced key "${kv.key}" on target "${target.name}".',
+              repair: 'Return JSON-compatible values from ModuleDescription.',
+            ),
+          );
+        }
+        nsMap[kv.key] = kv.value;
+      }
     }
   }
   if (extensions.isNotEmpty) {

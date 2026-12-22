@@ -5,7 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
 import 'codec.dart';
-import 'configuration.dart' show ConfiguredWorkflow, WorkflowSource;
+import 'core/configuration_types.dart' show ConfiguredWorkflow, WorkflowSource;
 import 'discovery.dart';
 import 'engine.dart' show DandoriEngine;
 import 'graph.dart';

@@ -9,7 +9,7 @@ import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
 import 'comparison_scope.dart' show diffTextLines, lockBaseline;
-import 'configuration.dart';
+import 'core/configuration_types.dart';
 import 'discovery.dart';
 import 'graph.dart';
 import 'integrity.dart';

@@ -4,13 +4,15 @@ import 'dart:math';
 import 'approval.dart';
 import 'checks.dart';
 import 'codec.dart';
-import 'configuration.dart' show ComparisonSource, WorkflowSource;
+import 'core/configuration_types.dart' show ComparisonSource, WorkflowSource;
+import 'core/modules.dart' show ModuleTarget;
 import 'discovery.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'guarded_commit.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
+import 'prime.dart' show runPrime;
 import 'release.dart';
 import 'store.dart';
 import 'triage.dart';
@@ -420,6 +422,18 @@ class DandoriEngine {
       if (cmd == 'next') {
         return await _runNext(parsed, dispatchStore);
       }
+      if (cmd == 'prime') {
+        final person = parsed.options['person']?.trim();
+        return await runPrime(
+          codec: codec,
+          registry: registry,
+          store: dispatchStore,
+          person: (person == null || person.isEmpty) ? null : person,
+          personSource: (person == null || person.isEmpty) ? 'ask' : 'flag',
+          json: parsed.json,
+          session: parsed.flags.contains('session'),
+        );
+      }
       if (cmd == workflow.createAction) {
         return await _runCreate(parsed, writeSession, now, readText);
       }
@@ -463,6 +477,12 @@ class DandoriEngine {
             repair: 'Use a supported dandori command.',
           ),
         ],
+      );
+    } on ModuleProjectionException catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [error.diagnostic],
       );
     } on StaleRevisionException catch (error) {
       return _errorResult(
@@ -1182,7 +1202,11 @@ class DandoriEngine {
     }
     final selected = ready.id;
     if (selected != null) {
-      final payload = buildItemPayload(graph, selected);
+      final payload = buildItemPayload(
+        graph,
+        selected,
+        target: ModuleTarget.next,
+      );
       if (args.json) {
         return _okJson(payload);
       }
@@ -4744,7 +4768,7 @@ class DandoriEngine {
       throw const _UsageError('Missing command.');
     }
 
-    const booleanFlags = {'json', 'dry-run'};
+    const booleanFlags = {'json', 'dry-run', 'session'};
     final singleValueOptions = <String>{
       ...engineSingleValueOptions,
       for (final spec in workflow.evidenceFields.values)

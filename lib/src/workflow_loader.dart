@@ -6,8 +6,8 @@ library;
 import 'dart:typed_data';
 
 import 'codec.dart';
-import 'configuration.dart';
 import 'core/checks.dart';
+import 'core/configuration_types.dart';
 import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
@@ -1155,21 +1155,29 @@ class _WorkflowCompiler {
       final key = entry.key;
       final owner = entry.value;
       final node = root[key];
-      if (node == null) continue;
+      final location = node?.location ?? '${root.sourceName}:${root.line}';
       final schemaNode = ModuleSchemaNode(
-        value: node.toPlain(),
-        location: node.location,
+        value: node?.toPlain(),
+        location: location,
         path: key,
-        sourceName: node.sourceName,
-        line: node.line,
+        sourceName: node?.sourceName ?? root.sourceName,
+        line: node?.line ?? root.line,
       );
       final decoded = owner.decoder(schemaNode);
       if (decoded is Diagnostic) {
+        final diagLocation = decoded.location.contains(schemaNode.sourceName)
+            ? decoded.location
+            : '$location (${decoded.location})';
+        final diagField = decoded.field ?? key;
+        final fieldSuffix = diagField == key ? diagField : '$diagField ($key)';
         throw FormatException(
-          '[${decoded.rule}] ${decoded.location}: ${decoded.field ?? key}: ${decoded.reason}',
+          '[${decoded.rule}] $diagLocation: $fieldSuffix: ${decoded.reason}',
         );
       }
-      extensionsByModule.putIfAbsent(owner.moduleId, () => {})[key] = decoded;
+      if (decoded != null) {
+        extensionsByModule.putIfAbsent(owner.moduleId, () => {})[key] =
+            freezeModuleValue(decoded);
+      }
     }
     final workflowExtensions = Map<String, Map<String, Object?>>.unmodifiable({
       for (final entry in extensionsByModule.entries)
