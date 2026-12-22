@@ -1544,7 +1544,7 @@ transitions:
       String? check,
       String? second,
       bool parent = false,
-      bool dependency = false,
+      String guard = 'reviewVerdict',
       bool park = false,
       String? editionStep,
       String desk = 'CITY',
@@ -1588,10 +1588,9 @@ transitions:
           ),
         },
       );
-      var yaml = newsroom.replaceFirst('[press]', '[press, routing]');
-      if (dependency) {
-        yaml = yaml.replaceFirst('name: reviewVerdict', 'name: dependency');
-      }
+      var yaml = newsroom
+          .replaceFirst('[press]', '[press, routing]')
+          .replaceFirst('name: reviewVerdict', 'name: $guard');
       if (park) {
         yaml = yaml.replaceFirst(
           'transitions:',
@@ -1761,6 +1760,26 @@ transitions:
     });
 
     test(
+      'a blocked edition takes priority over its ancestor guard refusal',
+      () async {
+        final (:s, :article, edition: _) = await open(
+          editionStep: 'held',
+          guard: 'noBlockedAncestor',
+        );
+        refused(
+          await s.write('take', article, agent: author, code: 1),
+          'states.blocked_ancestor',
+        );
+        final scan = data(await s.run(['next']));
+        final filtered = data(await s.run(['next', '--person', 'zed']));
+        for (final result in [scan, filtered]) {
+          expect(result['item'], isNull);
+          expect(result['reason'], 'Remaining live work is blocked.');
+        }
+      },
+    );
+
+    test(
       'a blocked edition can still have work ready for another person',
       () async {
         final (:s, :article, edition: _) = await open(editionStep: 'held');
@@ -1829,7 +1848,7 @@ transitions:
       test(
         'dependency reason survives the ${filtered ? 'person filter' : 'scan'}',
         () async {
-          final (:s, :article, edition: _) = await open(dependency: true);
+          final (:s, :article, edition: _) = await open(guard: 'dependency');
           final waiting = await hint(s, article, 'waiting');
           expect(
             waiting['diagnosticCodes'],
