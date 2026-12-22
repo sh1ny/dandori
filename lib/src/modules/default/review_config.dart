@@ -22,7 +22,6 @@ const Set<String> _attachmentKeys = {'id', 'step', 'when', 'rank'};
 /// Decoder for the shipped `reviewers` workflow extension field.
 Object? parseReviewersWorkflowField(ModuleSchemaNode node) {
   final raw = node.value;
-  if (raw == null) return null;
   if (raw is! List) {
     return Diagnostic(
       location: node.location,

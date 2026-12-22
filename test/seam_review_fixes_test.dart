@@ -3523,4 +3523,240 @@ history:
       ),
     );
   });
+
+  test('reviewers: null is refused at workflow load', () async {
+    final nullReviewersYaml = utf8
+        .decode(bundledWorkflowBytes)
+        .replaceFirst(
+          RegExp(r'^reviewers:\r?\n(?:  .*\r?\n)+', multiLine: true),
+          'reviewers: null\n',
+        );
+    await expectLater(
+      loadWorkflow(project: source(nullReviewersYaml, 'null_reviewers.yaml')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'null reviewers',
+          allOf(
+            contains('modules.type'),
+            contains('reviewers'),
+            contains('null_reviewers.yaml'),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('replay refuses one verdict beyond pinned roundLimit with review.round_limit', () async {
+    // Use a minimal cycles-only workflow with a self-loop verdict transition so
+    // replay reaches replayReviewCycleVerdict with completedVerdicts > pinnedRoundLimit
+    // without replayReviewCycleSubmit refusing first.
+    final custom =
+        '${chapter.replaceFirst('id: publishing\n', 'id: publishing\nevidenceFields:\n  - {id: cyclePolicy, kind: structuredJson}\n').replaceFirst('status: checking}', 'status: checking, cycle: copy}').replaceFirst('  - id: submit-chapter\n    command: submit\n    actor: author\n', '  - id: submit-chapter\n    command: submit\n    actor: author\n    optionalFields: [cyclePolicy]\n    guards:\n      - {id: cycle-submit, name: reviewCycleSubmit}\n').replaceFirst('  - id: return-chapter\n', '  - id: verdict-chapter\n    command: verdict\n    actor: author\n    guards:\n      - {id: cycle-verdict, name: reviewCycleVerdict}\n    edges:\n      - {id: stay, from: checking, to: checking, loop: revisions}\n  - id: return-chapter\n')}modules: [cycles]\nreviewCycles:\n  copy: {rounds: 1, legacyRounds: 1}\n';
+    final runner =
+        (await compileBook(yaml: custom)) as ConfiguredWorkflowRunner;
+    final b = Book(runner);
+    await b.run(createChapter());
+    await b.move('submit', agent: planning.author);
+    await b.move('verdict', agent: planning.author);
+
+    final encoded = runner.codec.encode(b.item);
+    final decoded = runner.codec.decode(encoded).item;
+    final events = (decoded.fields['history'] as List)
+        .cast<Map<String, Object?>>();
+    // Append one extra verdict event beyond the pinned roundLimit of 1.
+    events.add(Map<String, Object?>.from(events.last));
+
+    final replay = replayRecordHistory(
+      decoded,
+      runner.codec,
+      registry: runner.registry,
+    );
+    expect(
+      replay.diagnostics.map((d) => d.rule),
+      contains('review.round_limit'),
+    );
+  });
+
+  test(
+    'replay refuses a stored self-reviewed pass with evidence.self_review',
+    () async {
+      final runner = (await loadWorkflow()) as ConfiguredWorkflowRunner;
+      final s = Project(runner, [planning.proposal()]);
+      await planning.resubmit(s);
+      await planning.verdict(s);
+
+      final encoded = runner.codec.encode(s.item(planning.planId));
+      final decoded = runner.codec.decode(encoded).item;
+      final events = (decoded.fields['history'] as List)
+          .cast<Map<String, Object?>>();
+      // Rewrite the stored pass event's reviewer agent to match the latest author.
+      events.last['agent'] = planning.author;
+
+      final replay = replayRecordHistory(
+        decoded,
+        runner.codec,
+        planOwner: planning.owner,
+        registry: runner.registry,
+      );
+      expect(
+        replay.diagnostics.map((d) => d.rule),
+        contains('evidence.self_review'),
+      );
+    },
+  );
+
+  test('compare_workflow_replay CLI compiles and runs the generated probe on a synthetic store (exit 0 on parity, exit 1 on real diff)', () async {
+    final tmp = await Directory.systemTemp.createTemp('dandori-compare-e2e-');
+    addTearDown(() async {
+      if (tmp.existsSync()) {
+        await tmp.delete(recursive: true);
+      }
+    });
+
+    // Build a synthetic store with one passed plan that carries a resolved
+    // blocker and an advice finding (exercising position and adviceReason).
+    final runner = (await loadWorkflow()) as ConfiguredWorkflowRunner;
+    final s = Project(runner, [planning.proposal()]);
+    await planning.resubmit(s);
+    await planning.verdict(
+      s,
+      request: true,
+      findings: [
+        planning.finding(),
+        {
+          'severity': 'major',
+          'class': 'behavior',
+          'likelihood': 'low',
+          'trigger': 'Long scope text',
+          'effect': 'Consider splitting into two paragraphs.',
+          'at': {'side': 'new', 'unit': 'What', 'line': 1},
+        },
+      ],
+    );
+    await planning.resubmit(s, {'What': 'Keep each parcel receipt sealed.'});
+    await planning.verdict(
+      s,
+      decisions: [
+        planning.decision('1.1', 'resolved'),
+        planning.decision('1.2', 'advice'),
+      ],
+    );
+    final encoded = runner.codec.encode(s.item(planning.planId));
+    final storeDir = Directory('${tmp.path}/store');
+    final planDir = await Directory('${storeDir.path}/plans/${planning.planId}')
+        .create(recursive: true);
+    await File('${planDir.path}/plan.md').writeAsString(encoded);
+
+    // Export HEAD into an isolated temp Git repo so the test works in
+    // shallow CI clones without mutating the workspace.
+    final repoDir = await Directory('${tmp.path}/repo').create();
+    final archive = await Process.start('git', [
+      'archive',
+      '--format=tar',
+      'HEAD',
+    ], workingDirectory: Directory.current.path);
+    final extract = await Process.start('tar', [
+      '-xf',
+      '-',
+      '-C',
+      repoDir.path,
+    ], workingDirectory: Directory.current.path);
+    await archive.stdout.pipe(extract.stdin);
+    expect(await archive.exitCode, 0);
+    expect(await extract.exitCode, 0);
+
+    Future<void> gitInRepo(List<String> args) async {
+      final r = await Process.run('git', args, workingDirectory: repoDir.path);
+      expect(r.exitCode, 0, reason: '${args.join(' ')}: ${r.stderr}');
+    }
+
+    await gitInRepo(['init']);
+    await gitInRepo(['config', 'user.name', 'Test']);
+    await gitInRepo(['config', 'user.email', 'test@example.com']);
+    await gitInRepo(['add', '.']);
+    await gitInRepo(['commit', '-m', 'base']);
+    final baseSha =
+        ((await Process.run('git', [
+                  'rev-parse',
+                  'HEAD',
+                ], workingDirectory: repoDir.path)).stdout
+                as String)
+            .trim();
+
+    // 1. Exact parity exits 0 with 1 record, 6 prefixes, 0 diffs.
+    final parity = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'tool/compare_workflow_replay.dart',
+      baseSha,
+      baseSha,
+      storeDir.path,
+      '--repo',
+      repoDir.path,
+      '--json',
+    ], workingDirectory: Directory.current.path);
+    expect(parity.exitCode, 0, reason: '${parity.stdout}\n${parity.stderr}');
+    final parityJson =
+        jsonDecode(parity.stdout as String) as Map<String, Object?>;
+    expect(parityJson['ok'], isTrue);
+    expect(parityJson['records'], 1);
+    expect(parityJson['prefixes'], 6);
+    expect(parityJson['differences'], isEmpty);
+
+    // 2. Introduce a real replay difference in the candidate snapshot and
+    // confirm exit code 1 with the divergent field reported.
+    final verdictFile = File(
+      '${repoDir.path}/lib/src/modules/default/plan_review_verdict.dart',
+    );
+    final origVerdict = await verdictFile.readAsString();
+    expect(origVerdict, contains('existing.adviceReason = decision.reason;'));
+    await verdictFile.writeAsString(
+      origVerdict.replaceFirst(
+        'existing.adviceReason = decision.reason;',
+        "existing.adviceReason = '\${decision.reason} (changed)';",
+      ),
+    );
+    await gitInRepo([
+      'add',
+      'lib/src/modules/default/plan_review_verdict.dart',
+    ]);
+    await gitInRepo(['commit', '-m', 'diverge']);
+    final candSha =
+        ((await Process.run('git', [
+                  'rev-parse',
+                  'HEAD',
+                ], workingDirectory: repoDir.path)).stdout
+                as String)
+            .trim();
+
+    final divergent = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'tool/compare_workflow_replay.dart',
+      baseSha,
+      candSha,
+      storeDir.path,
+      '--repo',
+      repoDir.path,
+      '--json',
+    ], workingDirectory: Directory.current.path);
+    expect(
+      divergent.exitCode,
+      1,
+      reason: '${divergent.stdout}\n${divergent.stderr}',
+    );
+    final diffJson =
+        jsonDecode(divergent.stdout as String) as Map<String, Object?>;
+    expect(diffJson['ok'], isFalse);
+    final diffs = (diffJson['differences'] as List)
+        .cast<Map<String, Object?>>();
+    expect(
+      diffs,
+      contains(
+        allOf(
+          containsPair('id', planning.planId),
+          containsPair('field', contains('adviceReason')),
+        ),
+      ),
+    );
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
