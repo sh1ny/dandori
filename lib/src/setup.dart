@@ -8,6 +8,7 @@ import 'configuration.dart';
 import 'integrity.dart';
 import 'json_splice.dart';
 import 'json_strict.dart';
+import 'modules/default/shipped_modules.dart';
 import 'skills.dart';
 import 'types.dart';
 import 'workflow.dart';
@@ -514,6 +515,8 @@ Future<Result> runSetupCommand({
       effective.document,
       resources: resourceMap,
       policySources: effective.policySources,
+      modules: shippedModuleCatalog,
+      defaultSelection: v1DefaultModuleIds,
     ).workflow;
   } on FormatException catch (error) {
     return _setupError(

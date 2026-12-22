@@ -3,12 +3,13 @@ import 'dart:io' show File;
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
 import 'codec.dart';
+import 'core/checks.dart';
 import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'git_comparison.dart';
 import 'integrity.dart';
+import 'modules/default/shipped_modules.dart';
 import 'plugin_transport.dart';
 import 'skills.dart';
 import 'types.dart';
@@ -233,7 +234,8 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
       handlers: handlers,
       resources: resourceBytes,
       policySources: effective.policySources,
-      modules: modules,
+      modules: [...shippedModuleCatalog, ...modules],
+      defaultSelection: v1DefaultModuleIds,
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,

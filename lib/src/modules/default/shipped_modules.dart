@@ -1,0 +1,197 @@
+/// Shipped `cycles` and `default` workflow module registrations.
+library;
+
+import '../../code_review.dart';
+import '../../codec.dart';
+import '../../core/checks.dart';
+import '../../core/modules.dart';
+import '../../integrity.dart';
+import '../../release.dart';
+import '../../review.dart';
+import '../../test_lock.dart';
+
+const List<String> v1DefaultModuleIds = ['cycles', 'default'];
+
+final InternalWorkflowModule shippedCyclesModule = InternalWorkflowModule(
+  id: 'cycles',
+  internalChecks: {
+    'reviewCycleSubmit': RegisteredCheck(
+      nonNegatable: true,
+      requiresCycleOnTargetStep: true,
+      requiresOptionalStructuredField: true,
+      replay: replayReviewCycleSubmit,
+      prepare: prepareReviewCycleSubmit,
+    ),
+    'reviewCycleVerdict': RegisteredCheck(
+      nonNegatable: true,
+      requiresCycleOnSourceStep: true,
+      replay: replayReviewCycleVerdict,
+    ),
+  },
+);
+
+final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
+  id: 'default',
+  internalSectionShapes: const {'openQuestions'},
+  internalChecks: {
+    'distinctReviewer': RegisteredCheck(
+      nonNegatable: true,
+      replay: (ctx) {
+        if (ctx.lastAuthor != null && ctx.actor == ctx.lastAuthor) {
+          return Diagnostic(
+            location: ctx.id,
+            field: ctx.fieldLabel,
+            rule: 'evidence.self_review',
+            reason:
+                'Reviewer (${ctx.actor.person}, ${ctx.actor.agent}) matches latest author at event ${ctx.position}.',
+            repair:
+                'Have a distinct person or agent review and pass the proposal.',
+          );
+        }
+        return null;
+      },
+      snapshot: (ctx) {
+        final replay = ctx.graph.replays[ctx.id];
+        if (ctx.actor != null &&
+            replay?.lastAuthor != null &&
+            ctx.actor == replay!.lastAuthor) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'person',
+            rule: 'evidence.self_review',
+            reason:
+                'Self-review refused: actor (${ctx.actor!.person}, ${ctx.actor!.agent}) authored or submitted the latest revision.',
+            repair:
+                'Have another person or agent review and pass the proposal.',
+          );
+        }
+        return null;
+      },
+    ),
+    'noBlockingQuestions': RegisteredCheck(
+      stateInvariant: true,
+      snapshot: (ctx) {
+        final kindSpec = ctx.graph.kindOf(ctx.id);
+        final qSpec = kindSpec.openQuestionsSection;
+        if (qSpec == null) return null;
+        final body = ctx.graph.byId[ctx.id]!.item.sections[qSpec.name];
+        if (body == null) return null;
+        if (validateOpenQuestions(body)) {
+          return Diagnostic(
+            location: ctx.id,
+            field: qSpec.name,
+            rule: 'states.blocking_questions',
+            reason:
+                'Cannot run "${ctx.action}" on "${ctx.id}" while blocking open questions remain.',
+            repair: 'Resolve and remove all [blocking] questions before continuing.',
+          );
+        }
+        return null;
+      },
+    ),
+    'reviewVerdict': RegisteredCheck(
+      nonNegatable: true,
+      requiresCycleOnSourceStep: true,
+      replay: replayReviewVerdict,
+      prepare: prepareReviewVerdict,
+    ),
+    'reviewAdvice': RegisteredCheck(
+      nonNegatable: true,
+      augmentPrompt: augmentAcceptWithReviewAdvice,
+    ),
+    'proposalPolicy': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayProposalPolicy,
+      prepare: prepareProposalPolicy,
+    ),
+    'belowAcceptanceMinimum': RegisteredCheck(
+      snapshot: checkBelowAcceptanceMinimum,
+    ),
+    'proposalAcceptancePolicy': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayProposalAcceptancePolicy,
+      augmentPrompt: augmentAcceptWithProposalPolicy,
+    ),
+    'needsCodeAcceptance': RegisteredCheck(snapshot: checkNeedsCodeAcceptance),
+    'codeReviewAcceptance': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewAcceptance,
+      prepareApprovalAsync: prepareCodeReviewAcceptanceAsync,
+    ),
+    'codeReviewSubmit': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewSubmit,
+      prepareAsync: prepareCodeReviewSubmitAsync,
+    ),
+    'codeReviewVerdict': RegisteredCheck(
+      nonNegatable: true,
+      requiresCycleOnSourceStep: true,
+      replay: replayCodeReviewVerdict,
+      prepareAsync: prepareCodeReviewVerdictAsync,
+    ),
+    'codeReviewReassign': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewReassign,
+      prepare: prepareCodeReviewReassign,
+    ),
+    'codeReviewAuthorize': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewAuthorize,
+    ),
+    'codeReviewRevise': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewRevise,
+    ),
+    'codeReviewFinish': RegisteredCheck(
+      nonNegatable: true,
+      replay: replayCodeReviewFinish,
+      prepareAsync: prepareCodeReviewFinishAsync,
+    ),
+    'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
+    'testLockManifest': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockManifestSnapshot,
+      replay: replayTestLockManifest,
+      prepareAsync: prepareTestLockManifestAsync,
+    ),
+    'testLockGrant': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockGrantSnapshot,
+      replay: replayTestLockGrant,
+      prepareApprovalAsync: prepareTestLockGrantAsync,
+    ),
+    'testLockUpgrade': RegisteredCheck(
+      nonNegatable: true,
+      snapshot: checkTestLockUpgradeSnapshot,
+      replay: replayTestLockUpgrade,
+      prepareAsync: prepareTestLockUpgradeAsync,
+    ),
+    'ancestorTestLocked': RegisteredCheck(
+      nonNegatable: true,
+      stateInvariant: true,
+      snapshot: checkAncestorTestLocked,
+    ),
+    'testLocked': RegisteredCheck(
+      nonNegatable: true,
+      stateInvariant: true,
+      snapshot: checkTestLocked,
+    ),
+  },
+  internalReadSteps: {
+    'reviewPacket': RegisteredReadStep(
+      run: runReviewPacketReadStep,
+      description: 'Generate the review packet for a submitted item.',
+    ),
+    'codeReviewPacket': RegisteredReadStep(
+      run: runCodeReviewPacketReadStep,
+      description: 'Generate the code review packet for a submitted item.',
+      reviewerOption: 'reviewer',
+    ),
+  },
+);
+
+final List<WorkflowModule> shippedModuleCatalog =
+    List<WorkflowModule>.unmodifiable([
+      shippedCyclesModule,
+      shippedDefaultModule,
+    ]);

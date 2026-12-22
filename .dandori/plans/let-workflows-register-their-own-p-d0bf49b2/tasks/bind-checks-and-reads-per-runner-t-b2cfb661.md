@@ -2,7 +2,7 @@
 format: 2
 id: "t-b2cfb6618d8968b53b0ece4f41381030"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Bind checks and reads per runner"
 parent: "s-849e27852ef5ab24478c2f2c06f82a86"
 depends: ["t-4c32e7b7baba92e4c801873782a984a7"]
@@ -12,8 +12,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:42Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:30Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:04Z","section":"Acceptance"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T00:47:44Z"}
 complexity: "involved"
-seal: {"metadata":"0d42f6e5d73ee07bb30ef6a9ccc4011c44257808f9058dc645037fa2faf06a62","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"4e1ff139b2be1f2210483f4e941d716843ce0274624166054dbf447db2263daf","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind checks and reads per runner
 

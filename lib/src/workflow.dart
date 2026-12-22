@@ -740,6 +740,8 @@ class Workflow {
     required this.kinds,
     this.readCommands = const {},
     this.readCommandOptions = const {},
+    this.readCommandActorRoles = const {},
+    this.roles = const [],
     this.gates = const {},
     this.loops = const {},
     this.steps = const {},
@@ -777,6 +779,8 @@ class Workflow {
   final Map<String, KindSpec> kinds;
   final Map<String, String> readCommands;
   final Map<String, List<String>> readCommandOptions;
+  final Map<String, String> readCommandActorRoles;
+  final List<String> roles;
   final Map<String, GateSpec> gates;
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
@@ -954,6 +958,8 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       kinds: workflow.kinds,
       readCommands: Map<String, String>.unmodifiable(commands),
       readCommandOptions: workflow.readCommandOptions,
+      readCommandActorRoles: workflow.readCommandActorRoles,
+      roles: workflow.roles,
       gates: workflow.gates,
       loops: workflow.loops,
       steps: workflow.steps,

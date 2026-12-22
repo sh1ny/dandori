@@ -5,9 +5,9 @@ library;
 
 import 'dart:typed_data';
 
-import 'checks.dart';
 import 'codec.dart';
 import 'configuration.dart';
+import 'core/checks.dart';
 import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
@@ -75,6 +75,7 @@ const Set<String> _workflowTopLevelKeys = {
   'titleLockKey',
   'identityLockKey',
   'identityLockFields',
+  'roles',
   'readCommands',
   'evidenceFields',
   'providers',
@@ -235,7 +236,13 @@ const Set<String> _evidenceFieldKeys = {
   'cliOption',
   'placeholder',
 };
-const Set<String> _readCommandKeys = {'id', 'command', 'step', 'options'};
+const Set<String> _readCommandKeys = {
+  'id',
+  'command',
+  'step',
+  'options',
+  'actorRole',
+};
 const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
 const Set<String> _reviewCycleKeys = {'rounds', 'legacyRounds'};
 const Set<String> _reviewerAttachmentKeys = {'id', 'step', 'when', 'rank'};
@@ -274,12 +281,13 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   List<HandlerSpec> extraHandlers = const [],
   Map<String, List<int>> resources = const {},
   List<WorkflowModule> modules = const [],
+  List<String> defaultSelection = const [],
   CheckRegistry? baseRegistry,
 }) {
   final selectedModules = resolveModuleSelection(
     baseDocument: root,
-    catalog: [...shippedModuleCatalog, ...modules],
-    defaultSelection: v1DefaultModuleIds,
+    catalog: modules,
+    defaultSelection: defaultSelection,
   );
   final effectiveBaseRegistry =
       baseRegistry ?? buildRegistryForModules(selectedModules);
@@ -325,14 +333,15 @@ compileWorkflowNodeAsync(
   Map<String, List<int>> resources = const {},
   List<({String name, String sha256})> policySources = const [],
   List<WorkflowModule> modules = const [],
+  List<String> defaultSelection = const [],
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
   final selectedModules = resolveModuleSelection(
     baseDocument: root,
-    catalog: [...shippedModuleCatalog, ...modules],
-    defaultSelection: v1DefaultModuleIds,
+    catalog: modules,
+    defaultSelection: defaultSelection,
   );
   final effectiveBaseRegistry =
       baseRegistry ?? buildRegistryForModules(selectedModules);
@@ -380,11 +389,12 @@ compileWorkflowNodeForSetup(
   Map<String, List<int>> resources = const {},
   List<({String name, String sha256})> policySources = const [],
   List<WorkflowModule> modules = const [],
+  List<String> defaultSelection = const [],
 }) {
   final selectedModules = resolveModuleSelection(
     baseDocument: root,
-    catalog: [...shippedModuleCatalog, ...modules],
-    defaultSelection: v1DefaultModuleIds,
+    catalog: modules,
+    defaultSelection: defaultSelection,
   );
   final effectiveBaseRegistry = buildRegistryForModules(selectedModules);
   final compiler = _WorkflowCompiler(
@@ -1207,9 +1217,24 @@ class _WorkflowCompiler {
             _stringList(identityLockNode, 'identityLockFields', unique: true),
           );
 
+    // Parse declared workflow roles.
+    final rolesNode = _optList(root, 'roles');
+    final roles = rolesNode == null
+        ? const <String>[]
+        : List<String>.unmodifiable(
+            _stringList(rolesNode, 'roles', unique: true),
+          );
+    for (final role in roles) {
+      if (!validWorkflowIdPattern.hasMatch(role)) {
+        _fail(rolesNode!, 'Invalid role ID "$role" in "roles".');
+      }
+    }
+    final declaredRoles = roles.toSet();
+
     // Parse readCommands.
     final readCommands = <String, String>{};
     final readCommandOptions = <String, List<String>>{};
+    final readCommandActorRoles = <String, String>{};
     final seenReadCmdIds = <String>{};
     final readCommandsNode = _optList(root, 'readCommands');
     if (readCommandsNode != null) {
@@ -1231,6 +1256,22 @@ class _WorkflowCompiler {
         }
         if (readCommands.containsKey(command)) {
           _fail(map, 'Duplicate readCommand "$command".');
+        }
+        if (knownChecks != null && knownChecks!.readStep(step) == null) {
+          _fail(
+            map['step'] ?? map,
+            '[modules.unknown_read_step] readCommands entry "$id" references unknown read step "$step".',
+          );
+        }
+        final actorRole = _optString(map, 'actorRole');
+        if (actorRole != null) {
+          if (!declaredRoles.contains(actorRole)) {
+            _fail(
+              map['actorRole'] ?? map,
+              '[modules.unknown_role] readCommands entry "$id" references undeclared actorRole "$actorRole".',
+            );
+          }
+          readCommandActorRoles[command] = actorRole;
         }
         readCommands[command] = step;
         final optsNode = _optList(map, 'options');
@@ -3842,6 +3883,10 @@ class _WorkflowCompiler {
       readCommandOptions: Map<String, List<String>>.unmodifiable(
         readCommandOptions,
       ),
+      readCommandActorRoles: Map<String, String>.unmodifiable(
+        readCommandActorRoles,
+      ),
+      roles: roles,
       gates: Map<String, GateSpec>.unmodifiable(gates),
       loops: Map<String, LoopSpec>.unmodifiable(loops),
       steps: Map<String, StepSpec>.unmodifiable({
