@@ -8,7 +8,6 @@ import 'integrity.dart';
 import 'release.dart' show releasedChildIdsOf;
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
-import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -490,14 +489,6 @@ Map<String, Object?> buildItemPayload(
   };
 
   final guidance = computeNextGuidanceDetails(graph, id);
-  final triage = evaluateItemTriage(item, graph.codec);
-  final policyState = proposalPolicyStateOf(graph, id);
-  final effectiveRisk =
-      (triage != null &&
-          policyState != null &&
-          policyState.maxRank > triage.effectiveLevel.rank)
-      ? policyState.maxLevel!
-      : triage?.effectiveLevel.id;
   final skill = buildStepSkillPayload(graph, id);
 
   final payload = <String, Object?>{
@@ -505,20 +496,6 @@ Map<String, Object?> buildItemPayload(
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
     if (graph.workflow.skills.isNotEmpty) 'skill': skill,
-    if (triage != null) ...{
-      'tier': triage.tier,
-      'risk': effectiveRisk,
-      'triage': [
-        for (final row in triage.entries)
-          {
-            'trigger': row.triggerId,
-            'answer': row.answer,
-            'location': row.location,
-            'reason': row.reason,
-            'minimum': row.minimumLevel,
-          },
-      ],
-    },
     'text': text,
     'context': context,
     'next': guidance.text,
@@ -533,6 +510,7 @@ Map<String, Object?> buildItemPayload(
     payload: payload,
     graph: graph,
     item: item,
+    id: id,
     target: target,
   );
   return payload;
@@ -566,12 +544,11 @@ void applyModuleDescriptions({
   required Map<String, Object?> payload,
   required GraphSnapshot graph,
   required Item item,
+  required String id,
   required ModuleTarget target,
 }) {
   final registered = graph.registry.descriptionsFor(target);
   if (registered.isEmpty) return;
-  final frozenItem = freezeItemForModule(item);
-  final workflowView = workflowViewForModule(graph.workflow);
   final reserved = reservedSlotsForTarget(target);
   final extensions = <String, Map<String, Object?>>{};
   final anchoredTopLevel = <String, List<MapEntry<String, Object?>>>{};
@@ -581,13 +558,7 @@ void applyModuleDescriptions({
   for (final entry in registered) {
     final ModuleDescriptionOutput output;
     try {
-      output = entry.description.describe(
-        ModuleDescribeContext(
-          target: target,
-          item: frozenItem,
-          workflow: workflowView,
-        ),
-      );
+      output = entry.describe(graph, item, id, target);
     } catch (error) {
       throw ModuleProjectionException(
         Diagnostic(
@@ -600,8 +571,8 @@ void applyModuleDescriptions({
         ),
       );
     }
-    final allowedTop = entry.description.topLevel.toSet();
-    final allowedNs = entry.description.namespaced.toSet();
+    final allowedTop = entry.topLevel.toSet();
+    final allowedNs = entry.namespaced.toSet();
     for (final kv in output.topLevel.entries) {
       if (reserved.contains(kv.key) ||
           !allowedTop.contains(kv.key) ||
@@ -630,7 +601,7 @@ void applyModuleDescriptions({
           ),
         );
       }
-      final anchor = entry.description.after;
+      final anchor = entry.after;
       if (anchor != null) {
         anchoredTopLevel.putIfAbsent(anchor, () => []).add(kv);
       } else {
@@ -714,7 +685,9 @@ String escapePlainModuleValue(Object? value) {
   final raw = value is String ? value : '$value';
   final buf = StringBuffer();
   for (final code in raw.codeUnits) {
-    if (code == 0x0A) {
+    if (code == 0x5C) {
+      buf.write(r'\\');
+    } else if (code == 0x0A) {
       buf.write(r'\n');
     } else if (code == 0x0D) {
       buf.write(r'\r');
@@ -1297,6 +1270,7 @@ String renderItemPlain(
   Map<String, Object?> payload,
   GraphSnapshot graph, {
   bool includeDesignBodies = true,
+  ModuleTarget target = ModuleTarget.show,
 }) {
   final id = payload['id'] as String;
   final item = graph.byId[id]!.item;
@@ -1309,11 +1283,23 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
-  if (payload['tier'] != null) {
-    buffer.writeln('Tier: ${payload['tier']}');
-  }
-  if (payload['risk'] != null) {
-    buffer.writeln('Risk: ${payload['risk']}');
+  for (final desc in graph.registry.descriptionsFor(target)) {
+    final labels = desc.plainLabels;
+    for (final key in desc.topLevel) {
+      final value = payload[key];
+      if (value == null) continue;
+      if (labels != null) {
+        final label = labels[key];
+        if (label == null) continue;
+        buffer.writeln(
+          '${escapePlainModuleValue(label)}: ${escapePlainModuleValue(value)}',
+        );
+      } else {
+        buffer.writeln(
+          '${escapePlainModuleValue(key)}: ${escapePlainModuleValue(value)}',
+        );
+      }
+    }
   }
   if (payload.containsKey('skill')) {
     final skill = payload['skill'] as Map<String, Object?>?;

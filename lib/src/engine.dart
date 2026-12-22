@@ -1273,7 +1273,12 @@ class DandoriEngine {
       }
       return (
         code: 0,
-        out: renderItemPlain(payload, graph, includeDesignBodies: false),
+        out: renderItemPlain(
+          payload,
+          graph,
+          includeDesignBodies: false,
+          target: ModuleTarget.next,
+        ),
         err: '',
       );
     }

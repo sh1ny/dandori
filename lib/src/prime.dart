@@ -2,13 +2,16 @@ import 'dart:convert';
 
 import 'codec.dart';
 import 'core/checks.dart';
+import 'core/modules.dart';
 import 'discovery.dart'
     show
         ActiveReadOption,
+        ModuleProjectionException,
         NextTransitionCandidate,
         RequiredInputSpec,
         actorRoleAllowsAgent,
         actorRoleLabel,
+        applyModuleDescriptions,
         buildStepSkillPayload,
         selectNextGuidanceChoice;
 import 'graph.dart';
@@ -176,6 +179,17 @@ Future<Result> runPrime({
     }
 
     final routed = _projectLiveItem(graph: graph, id: id, person: person);
+    try {
+      applyModuleDescriptions(
+        payload: routed.next,
+        graph: graph,
+        item: stored.item,
+        id: id,
+        target: ModuleTarget.prime,
+      );
+    } on ModuleProjectionException catch (error) {
+      return _primeErrors(code: 1, json: json, diagnostics: [error.diagnostic]);
+    }
     final fullRow = {...baseRow, 'next': routed.next};
     switch (routed.group) {
       case _PrimeGroup.agent:

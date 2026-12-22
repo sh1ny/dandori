@@ -4,9 +4,12 @@ library;
 import '../../code_review.dart';
 import '../../core/checks.dart';
 import '../../core/modules.dart';
+import '../../graph.dart';
 import '../../integrity.dart';
 import '../../release.dart';
 import '../../test_lock.dart';
+import '../../triage.dart';
+import '../../types.dart';
 import 'cycles.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';
@@ -34,6 +37,55 @@ final InternalWorkflowModule shippedCyclesModule = InternalWorkflowModule(
   },
 );
 
+ModuleDescriptionOutput _describeDefaultItemTriage(
+  GraphSnapshot graph,
+  Item item,
+  String id,
+  ModuleTarget target,
+) {
+  final triage = evaluateItemTriage(item, graph.codec);
+  if (triage == null) {
+    return (
+      topLevel: const <String, Object?>{},
+      namespaced: const <String, Object?>{},
+    );
+  }
+  final policyState = proposalPolicyStateOf(graph, id);
+  final effectiveRisk =
+      (policyState != null && policyState.maxRank > triage.effectiveLevel.rank)
+      ? policyState.maxLevel!
+      : triage.effectiveLevel.id;
+  return (
+    topLevel: <String, Object?>{
+      'tier': triage.tier,
+      'risk': effectiveRisk,
+      'triage': [
+        for (final row in triage.entries)
+          <String, Object?>{
+            'trigger': row.triggerId,
+            'answer': row.answer,
+            'location': row.location,
+            'reason': row.reason,
+            'minimum': row.minimumLevel,
+          },
+      ],
+    },
+    namespaced: const <String, Object?>{},
+  );
+}
+
+final List<RegisteredDescription> _shippedDefaultDescriptions = [
+  for (final target in const [ModuleTarget.show, ModuleTarget.next])
+    RegisteredDescription(
+      moduleId: 'default',
+      target: target,
+      topLevel: const ['tier', 'risk', 'triage'],
+      after: 'skill',
+      plainLabels: const {'tier': 'Tier', 'risk': 'Risk'},
+      describe: _describeDefaultItemTriage,
+    ),
+];
+
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
   workflowFields: const {'reviewers': parseReviewersWorkflowField},
@@ -44,6 +96,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     validateReviewersAndPolicy,
     validateVerdictRoleUniqueness,
   ],
+  internalDescriptions: _shippedDefaultDescriptions,
   internalChecks: {
     'distinctReviewer': RegisteredCheck(
       nonNegatable: true,

@@ -2,7 +2,7 @@
 format: 2
 id: "t-6afb2baa072be09e47194bd3ba12d33e"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Validate output slots before execution"
 parent: "s-81e0d4c17d4d15335a1025d8e6d7544a"
 depends: ["t-18fdc814ed97385ef35772f008bfbba0"]
@@ -12,8 +12,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:53Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:20Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T07:19:57Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T08:01:42Z","reason":"Commits 63ca556 and 2dd66f9: output slot and anchor validation complete, PR review clean, CI 51002283320 green on all three OSes."}
 complexity: "involved"
-seal: {"metadata":"fcefd69506ad554e8529b72402c8f12436a5bffe3f761e5d49089378b88928d3","structure":"ef1d1303b0258cc3b470c265a414aff00dcbb22db964f168913f7c79c26a8010","Triage":"3f2da9237e9d9f7c080946949a28157494b0757fa4a7664a1d0c507b6e73655f","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"260515cf0b7f0ecdf5a89025b16b1316d2ce04c3e94079ce61972ab5c051055f","Acceptance":"e822038f5f056f3170f0b9bd23a033ca155c2085431a5257b12b3aeb6629113e","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"a740783875d1de5cbe8d151ca7dc9688f6ec0ff3bbdbe98ee629f4c511b8eda9","structure":"ef1d1303b0258cc3b470c265a414aff00dcbb22db964f168913f7c79c26a8010","Triage":"3f2da9237e9d9f7c080946949a28157494b0757fa4a7664a1d0c507b6e73655f","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"260515cf0b7f0ecdf5a89025b16b1316d2ce04c3e94079ce61972ab5c051055f","Acceptance":"e822038f5f056f3170f0b9bd23a033ca155c2085431a5257b12b3aeb6629113e","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Validate output slots before execution
 

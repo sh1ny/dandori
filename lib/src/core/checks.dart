@@ -322,6 +322,35 @@ typedef LockedRecordCheckFn = Diagnostic? Function(
   LockedRecordCheckContext ctx,
 );
 
+typedef InternalDescribeFn = ModuleDescriptionOutput Function(
+  GraphSnapshot graph,
+  Item item,
+  String id,
+  ModuleTarget target,
+);
+
+/// Registered item or guidance description backed by either a public
+/// [ModuleDescription] or an internal engine-aware description callback.
+class RegisteredDescription {
+  const RegisteredDescription({
+    required this.moduleId,
+    required this.target,
+    this.topLevel = const [],
+    this.namespaced = const [],
+    this.after,
+    this.plainLabels,
+    required this.describe,
+  });
+
+  final String moduleId;
+  final ModuleTarget target;
+  final List<String> topLevel;
+  final List<String> namespaced;
+  final String? after;
+  final Map<String, String>? plainLabels;
+  final InternalDescribeFn describe;
+}
+
 /// Internal [WorkflowModule] subclass used by shipped modules to register
 /// engine-level checks, read steps, and section shapes without exposing
 /// internal engine types on the public [WorkflowModule] API.
@@ -341,6 +370,7 @@ class InternalWorkflowModule extends WorkflowModule {
     this.internalSectionShapes = const {},
     this.internalLockedRecordChecks = const [],
     this.internalWorkflowValidators = const [],
+    this.internalDescriptions = const [],
   });
 
   final Map<String, RegisteredCheck> internalChecks;
@@ -349,6 +379,7 @@ class InternalWorkflowModule extends WorkflowModule {
   final List<LockedRecordCheckFn> internalLockedRecordChecks;
   final List<Diagnostic? Function(Workflow workflow)>
   internalWorkflowValidators;
+  final List<RegisteredDescription> internalDescriptions;
 }
 
 class CheckRegistry {
@@ -361,8 +392,7 @@ class CheckRegistry {
         const {},
     List<LockedRecordCheckFn> lockedRecordChecks = const [],
     List<Diagnostic? Function(Workflow workflow)> workflowValidators = const [],
-    List<({String moduleId, ModuleDescription description})> descriptions =
-        const [],
+    List<RegisteredDescription> descriptions = const [],
     List<({String moduleId, ModuleRule rule})> primeRules = const [],
   }) : _readSteps = readSteps,
        _handlers = handlers,
@@ -380,7 +410,7 @@ class CheckRegistry {
   final Map<String, Object? Function(ModuleSectionContext)> _sectionValidators;
   final List<LockedRecordCheckFn> _lockedRecordChecks;
   final List<Diagnostic? Function(Workflow workflow)> _workflowValidators;
-  final List<({String moduleId, ModuleDescription description})> _descriptions;
+  final List<RegisteredDescription> _descriptions;
   final List<({String moduleId, ModuleRule rule})> _primeRules;
 
   Set<String> get sectionShapes => _sectionShapes;
@@ -398,11 +428,9 @@ class CheckRegistry {
   Object? Function(ModuleSectionContext)? sectionValidator(String shape) =>
       _sectionValidators[shape];
 
-  List<({String moduleId, ModuleDescription description})> descriptionsFor(
-    ModuleTarget target,
-  ) => [
+  List<RegisteredDescription> descriptionsFor(ModuleTarget target) => [
     for (final entry in _descriptions)
-      if (entry.description.target == target) entry,
+      if (entry.target == target) entry,
   ];
 
   List<({String moduleId, ModuleRule rule})> get primeRules => _primeRules;
@@ -1239,9 +1267,6 @@ const Set<String> coreItemPayloadKeys = {
   'revision',
   'fields',
   'skill',
-  'tier',
-  'risk',
-  'triage',
   'text',
   'context',
   'next',
@@ -1291,9 +1316,6 @@ const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
     'revision',
     'fields',
     'skill',
-    'tier',
-    'risk',
-    'triage',
     'text',
     'context',
     'next',
@@ -1304,9 +1326,6 @@ const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
     'revision',
     'fields',
     'skill',
-    'tier',
-    'risk',
-    'triage',
     'text',
     'context',
     'next',
@@ -1362,13 +1381,70 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
   );
   final shapes = Set<String>.from(coreCheckRegistry._sectionShapes);
   final validators = <String, Object? Function(ModuleSectionContext)>{};
-  final descriptions = <({String moduleId, ModuleDescription description})>[];
+  final descriptions = <RegisteredDescription>[];
   final primeRules = <({String moduleId, ModuleRule rule})>[];
   final seenTopLevelSlots = <ModuleTarget, Map<String, String>>{};
   final seenNamespacedSlots = <ModuleTarget, Map<(String, String), String>>{};
   final seenRuleIds = <String, String>{
     for (final id in corePrimeRuleAnchors) id: 'core',
   };
+
+  void addDescription(RegisteredDescription desc) {
+    final topLevelCopy = List<String>.unmodifiable(desc.topLevel);
+    final namespacedCopy = List<String>.unmodifiable(desc.namespaced);
+    final reserved = reservedSlotsForTarget(desc.target);
+    final validAnchors = orderedCoreKeysForTarget(desc.target);
+    if (desc.after != null && !validAnchors.contains(desc.after)) {
+      throw FormatException(
+        '[modules.unknown_anchor] Module "${desc.moduleId}" description for target "${desc.target.name}" references unknown field anchor "${desc.after}".',
+      );
+    }
+    final claimedTop = seenTopLevelSlots.putIfAbsent(
+      desc.target,
+      () => <String, String>{},
+    );
+    for (final slot in topLevelCopy) {
+      if (reserved.contains(slot)) {
+        throw FormatException(
+          '[modules.reserved_slot] Module "${desc.moduleId}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
+        );
+      }
+      final existingOwner = claimedTop[slot];
+      if (existingOwner != null) {
+        throw FormatException(
+          '[modules.duplicate_slot] Duplicate top-level slot "$slot" for target "${desc.target.name}": already claimed by module "$existingOwner", conflicting declaration in module "${desc.moduleId}".',
+        );
+      }
+      claimedTop[slot] = desc.moduleId;
+    }
+    final claimedNs = seenNamespacedSlots.putIfAbsent(
+      desc.target,
+      () => <(String, String), String>{},
+    );
+    for (final slot in namespacedCopy) {
+      final key = (desc.moduleId, slot);
+      final existingOwner = claimedNs[key];
+      if (existingOwner != null) {
+        throw FormatException(
+          '[modules.duplicate_slot] Duplicate namespaced slot "extensions.${desc.moduleId}.$slot" for target "${desc.target.name}": declared twice in module "${desc.moduleId}".',
+        );
+      }
+      claimedNs[key] = desc.moduleId;
+    }
+    descriptions.add(
+      RegisteredDescription(
+        moduleId: desc.moduleId,
+        target: desc.target,
+        topLevel: topLevelCopy,
+        namespaced: namespacedCopy,
+        after: desc.after,
+        plainLabels: desc.plainLabels == null
+            ? null
+            : Map<String, String>.unmodifiable(desc.plainLabels!),
+        describe: desc.describe,
+      ),
+    );
+  }
 
   void addChecks(String moduleId, Map<String, RegisteredCheck> entries) {
     for (final entry in entries.entries) {
@@ -1412,6 +1488,9 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       addShapes(module.id, module.internalSectionShapes);
       lockedChecks.addAll(module.internalLockedRecordChecks);
       workflowValidators.addAll(module.internalWorkflowValidators);
+      for (final desc in module.internalDescriptions) {
+        addDescription(desc);
+      }
     }
     if (module.checks.isNotEmpty) {
       final adapted = <String, RegisteredCheck>{};
@@ -1442,57 +1521,23 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       validators.addAll(module.sectionValidators);
     }
     for (final desc in module.descriptions) {
-      final topLevelCopy = List<String>.unmodifiable(desc.topLevel);
-      final namespacedCopy = List<String>.unmodifiable(desc.namespaced);
-      final reserved = reservedSlotsForTarget(desc.target);
-      final validAnchors = orderedCoreKeysForTarget(desc.target);
-      if (desc.after != null && !validAnchors.contains(desc.after)) {
-        throw FormatException(
-          '[modules.unknown_anchor] Module "${module.id}" description for target "${desc.target.name}" references unknown field anchor "${desc.after}".',
-        );
-      }
-      final claimedTop = seenTopLevelSlots.putIfAbsent(
-        desc.target,
-        () => <String, String>{},
-      );
-      for (final slot in topLevelCopy) {
-        if (reserved.contains(slot)) {
-          throw FormatException(
-            '[modules.reserved_slot] Module "${module.id}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
-          );
-        }
-        final existingOwner = claimedTop[slot];
-        if (existingOwner != null) {
-          throw FormatException(
-            '[modules.duplicate_slot] Duplicate top-level slot "$slot" for target "${desc.target.name}": already claimed by module "$existingOwner", conflicting declaration in module "${module.id}".',
-          );
-        }
-        claimedTop[slot] = module.id;
-      }
-      final claimedNs = seenNamespacedSlots.putIfAbsent(
-        desc.target,
-        () => <(String, String), String>{},
-      );
-      for (final slot in namespacedCopy) {
-        final key = (module.id, slot);
-        final existingOwner = claimedNs[key];
-        if (existingOwner != null) {
-          throw FormatException(
-            '[modules.duplicate_slot] Duplicate namespaced slot "extensions.${module.id}.$slot" for target "${desc.target.name}": declared twice in module "${module.id}".',
-          );
-        }
-        claimedNs[key] = module.id;
-      }
-      descriptions.add((
-        moduleId: module.id,
-        description: ModuleDescription(
+      final fn = desc.describe;
+      addDescription(
+        RegisteredDescription(
+          moduleId: module.id,
           target: desc.target,
-          topLevel: topLevelCopy,
-          namespaced: namespacedCopy,
+          topLevel: desc.topLevel,
+          namespaced: desc.namespaced,
           after: desc.after,
-          describe: desc.describe,
+          describe: (graph, item, id, target) => fn(
+            ModuleDescribeContext(
+              target: target,
+              item: freezeItemForModule(item),
+              workflow: workflowViewForModule(graph.workflow),
+            ),
+          ),
         ),
-      ));
+      );
     }
     for (final rule in module.primeRules) {
       if (!_safeRuleIdPattern.hasMatch(rule.id)) {
@@ -1529,10 +1574,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         List<Diagnostic? Function(Workflow workflow)>.unmodifiable(
           workflowValidators,
         ),
-    descriptions:
-        List<({String moduleId, ModuleDescription description})>.unmodifiable(
-          descriptions,
-        ),
+    descriptions: List<RegisteredDescription>.unmodifiable(descriptions),
     primeRules: List<({String moduleId, ModuleRule rule})>.unmodifiable(
       primeRules,
     ),

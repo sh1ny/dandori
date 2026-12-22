@@ -172,15 +172,7 @@ transitions:
   test(
     'module descriptions cannot claim or forge core show or next fields',
     () async {
-      for (final coreKey in [
-        'id',
-        'revision',
-        'command',
-        'next',
-        'tier',
-        'risk',
-        'triage',
-      ]) {
+      for (final coreKey in ['id', 'revision', 'command', 'next']) {
         final loadAttempt = WorkflowModule(
           id: 'forger',
           descriptions: [
@@ -3758,7 +3750,7 @@ history:
         ),
       ),
     );
-  }, timeout: const Timeout(Duration(minutes: 3)));
+  });
 
   test('output slot validation names both conflicting declarations, keeps target namespaces independent, validates field anchors, and isolates runtime projection errors', () async {
     // 1. Duplicate top-level slot names both modules and slot.
@@ -4006,4 +3998,91 @@ history:
       contains('modules.invalid_projection'),
     );
   });
+
+  test(
+    'triage fields are owned by default module, not core reserved slots',
+    () async {
+      final tierClaimer = WorkflowModule(
+        id: 'custom-tier',
+        descriptions: [
+          ModuleDescription(
+            target: ModuleTarget.show,
+            topLevel: const ['tier', 'risk', 'triage'],
+            describe: (_) => (
+              topLevel: const {
+                'tier': 'custom\\value\nline\u001b[31m',
+                'risk': 'low',
+                'triage': [],
+              },
+              namespaced: const <String, Object?>{},
+            ),
+          ),
+        ],
+      );
+      // Succeeds when default module is not selected.
+      final sCustom = Project(
+        await loadPress(
+          yaml: newsroom.replaceFirst('[press]', '[press, custom-tier]'),
+          catalog: [press(), tierClaimer],
+        ),
+      );
+      final id = await create(sCustom, 'CITY');
+      final shown = data(await sCustom.run(['show', id]));
+      expect(shown['tier'], 'custom\\value\nline\u001b[31m');
+      expect(shown['risk'], 'low');
+      expect(shown['triage'], isEmpty);
+      final plain = (await sCustom.run(['show', id], json: false)).out;
+      expect(plain, contains(r'tier: custom\\value\nline\u001b[31m'));
+      expect(plain, contains('risk: low'));
+
+      // Collides with default module when both are selected.
+      await expectLater(
+        loadWorkflow(
+          project: source(
+            '${chapter}modules: [cycles, default, custom-tier]\n',
+          ),
+          modules: [tierClaimer],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'duplicate slot',
+            allOf(
+              contains('modules.duplicate_slot'),
+              contains('tier'),
+              contains('default'),
+              contains('custom-tier'),
+            ),
+          ),
+        ),
+      );
+
+      // Broken prime description fails prime cleanly without publishing data.
+      final brokenPrime = WorkflowModule(
+        id: 'broken-prime',
+        descriptions: [
+          ModuleDescription(
+            target: ModuleTarget.prime,
+            topLevel: const ['flag'],
+            describe: (_) => throw StateError('boom in prime'),
+          ),
+        ],
+      );
+      final sBroken = Project(
+        await loadPress(
+          yaml: newsroom.replaceFirst('[press]', '[press, broken-prime]'),
+          catalog: [press(), brokenPrime],
+        ),
+      );
+      await create(sBroken, 'CITY');
+      final pResp = jsonDecode(
+        (await sBroken.run(['prime', '--person', owner], code: 1)).out,
+      ) as Fields;
+      expect(pResp['data'], isNull);
+      expect(
+        (pResp['errors'] as List).map((e) => (e as Map)['rule']),
+        contains('modules.projection_failed'),
+      );
+    },
+  );
 }
