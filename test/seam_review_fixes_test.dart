@@ -38,6 +38,7 @@ import '../tool/compare_workflow_replay.dart'
     show
         compareReplayPrefixes,
         defaultReplayStateMapping,
+        evaluateReplayComparison,
         inventoryFrozenStore,
         runReplayComparison,
         verifyInventoryCounts;
@@ -3244,8 +3245,9 @@ transitions:
       }
     });
 
-    // 1. Empty store refuses via inventoryFrozenStore and CLI exit code 1.
+    // 1. Empty store root refuses via inventoryFrozenStore and CLI exit code 1.
     final emptyDir = await Directory('${tmp.path}/empty').create();
+    await Directory('${emptyDir.path}/plans').create();
     expect(
       () => inventoryFrozenStore(emptyDir),
       throwsA(
@@ -3314,8 +3316,20 @@ history:
       ),
     );
 
-    // 3. Store with custom workflow.yaml is refused.
+    // 3. Non-store-root path (e.g. passing .../plans) is refused, and a
+    // store root containing custom workflow.yaml is refused.
+    expect(
+      () => inventoryFrozenStore(Directory('${tmp.path}/dup/plans')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'non-store-root',
+          contains('not a store root'),
+        ),
+      ),
+    );
     final customWfDir = await Directory('${tmp.path}/custom_wf').create();
+    await Directory('${customWfDir.path}/plans').create();
     await File('${customWfDir.path}/workflow.yaml').writeAsString('id: x\n');
     expect(
       () => inventoryFrozenStore(customWfDir),
@@ -3434,6 +3448,77 @@ history:
             contains('p-11111111111111111111111111111111'),
             contains('1'),
           ),
+        ),
+      ),
+    );
+
+    // 6. evaluateReplayComparison enforces inventory counts AND drives exitCode (0 vs 1).
+    const invSummary = (
+      files: [
+        {
+          'id': 'p-11111111111111111111111111111111',
+          'path': 'plans/p/p.md',
+          'sha256': 'aaa',
+        },
+      ],
+      recordCount: 1,
+      expectedPrefixes: 1,
+      digest: 'digest123',
+    );
+    Map<String, Object?> probeOut(List<Map<String, Object?>> rows) => {
+      'policySources': [
+        {'name': 'default.yaml', 'sha256': 'p1'},
+      ],
+      'inventory': [
+        {
+          'id': 'p-11111111111111111111111111111111',
+          'path': 'plans/p/p.md',
+          'blobSha256': 'aaa',
+        },
+      ],
+      'rows': rows,
+    };
+    final evalMatch = evaluateReplayComparison(
+      baselineSha: 'base',
+      candidateSha: 'cand',
+      frozenStorePath: '/store',
+      inventory: invSummary,
+      baselineResult: probeOut(okRow),
+      candidateResult: probeOut(okRow),
+    );
+    expect(evalMatch.exitCode, 0);
+    expect(evalMatch.differences, isEmpty);
+
+    final evalDiff = evaluateReplayComparison(
+      baselineSha: 'base',
+      candidateSha: 'cand',
+      frozenStorePath: '/store',
+      inventory: invSummary,
+      baselineResult: probeOut(okRow),
+      candidateResult: probeOut(diffRow),
+    );
+    expect(evalDiff.exitCode, 1);
+    expect(evalDiff.differences, isNotEmpty);
+
+    expect(
+      () => evaluateReplayComparison(
+        baselineSha: 'base',
+        candidateSha: 'cand',
+        frozenStorePath: '/store',
+        inventory: (
+          files: invSummary.files,
+          recordCount: 1,
+          expectedPrefixes: 2,
+          digest: invSummary.digest,
+        ),
+        baselineResult: probeOut(okRow),
+        candidateResult: probeOut(okRow),
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'evaluateReplayComparison count check',
+          contains('Prefix count mismatch'),
         ),
       ),
     );

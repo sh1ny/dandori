@@ -283,7 +283,11 @@ inventoryFrozenStore(Directory storeDir) {
   }
   final absRoot = p.normalize(storeDir.absolute.path);
   final plansDir = Directory(p.join(storeDir.path, 'plans'));
-  final hasPlansDir = plansDir.existsSync();
+  if (!plansDir.existsSync()) {
+    throw FormatException(
+      'Frozen store "${storeDir.path}" is not a store root (missing "plans/" directory).',
+    );
+  }
   final absPlans = p.normalize(plansDir.absolute.path);
 
   final allEntries = <Map<String, String>>[];
@@ -300,7 +304,7 @@ inventoryFrozenStore(Directory storeDir) {
     allEntries.add({'path': rel, 'sha256': blobSha});
 
     final isMd = absFile.toLowerCase().endsWith('.md');
-    final inRecordTree = !hasPlansDir || p.isWithin(absPlans, absFile);
+    final inRecordTree = p.isWithin(absPlans, absFile);
     if (isMd && inRecordTree) {
       final parsed = _scanFrontMatter(utf8.decode(bytes), rel);
       if (pathById.containsKey(parsed.id)) {
@@ -620,6 +624,92 @@ Object? _adaptStateValue(String key, Object? value, String id, int position) {
   }
 }
 
+/// Verifies independent inventory counts against both probe results, compares
+/// policy digests, inventories, and prefix rows, and returns the CLI exit code
+/// (`0` on exact parity, `1` on any difference) plus the structured summary.
+({
+  int exitCode,
+  List<Map<String, Object?>> differences,
+  Map<String, Object?> summary,
+})
+evaluateReplayComparison({
+  required String baselineSha,
+  required String candidateSha,
+  required String frozenStorePath,
+  required ({
+    List<Map<String, String>> files,
+    int recordCount,
+    int expectedPrefixes,
+    String digest,
+  })
+  inventory,
+  required Map<String, Object?> baselineResult,
+  required Map<String, Object?> candidateResult,
+  Map<String, String> stateMapping = defaultReplayStateMapping,
+}) {
+  final baselinePolicy = (baselineResult['policySources'] as List)
+      .cast<Map<String, Object?>>();
+  final candidatePolicy = (candidateResult['policySources'] as List)
+      .cast<Map<String, Object?>>();
+  final baselineInv = (baselineResult['inventory'] as List)
+      .cast<Map<String, Object?>>();
+  final candidateInv = (candidateResult['inventory'] as List)
+      .cast<Map<String, Object?>>();
+  final baselineRows = (baselineResult['rows'] as List)
+      .cast<Map<String, Object?>>();
+  final candidateRows = (candidateResult['rows'] as List)
+      .cast<Map<String, Object?>>();
+
+  verifyInventoryCounts(
+    expectedRecords: inventory.recordCount,
+    expectedPrefixes: inventory.expectedPrefixes,
+    baselineInv: baselineInv,
+    candidateInv: candidateInv,
+    baselineRows: baselineRows,
+    candidateRows: candidateRows,
+  );
+
+  final inventoryDiffs = <Map<String, Object?>>[];
+  _diffValues(
+    id: 'policy',
+    position: 0,
+    path: 'policySources',
+    left: baselinePolicy,
+    right: candidatePolicy,
+    out: inventoryDiffs,
+  );
+  _diffValues(
+    id: 'inventory',
+    position: 0,
+    path: 'inventory',
+    left: baselineInv,
+    right: candidateInv,
+    out: inventoryDiffs,
+  );
+
+  final prefixDiffs = compareReplayPrefixes(
+    baselineRows,
+    candidateRows,
+    stateMapping,
+  );
+  final allDiffs = [...inventoryDiffs, ...prefixDiffs];
+  final summary = <String, Object?>{
+    'baseline': baselineSha,
+    'candidate': candidateSha,
+    'store': frozenStorePath,
+    'storeDigest': inventory.digest,
+    'records': inventory.recordCount,
+    'prefixes': inventory.expectedPrefixes,
+    'differences': allDiffs,
+    'ok': allDiffs.isEmpty,
+  };
+  return (
+    exitCode: allDiffs.isEmpty ? 0 : 1,
+    differences: allDiffs,
+    summary: summary,
+  );
+}
+
 Future<void> main(List<String> args) async {
   if (args.length != 1) {
     stderr.writeln('Usage: probe <frozen-store-path>');
@@ -636,9 +726,13 @@ Future<void> main(List<String> args) async {
   final codec = configured.codec;
 
   final plansDir = Directory(p.join(storeDir.path, 'plans'));
-  final scanDir = plansDir.existsSync() ? plansDir : storeDir;
+  if (!plansDir.existsSync()) {
+    throw FormatException(
+      'Frozen store "\${storeDir.path}" is not a store root (missing "plans/" directory).',
+    );
+  }
   final files = <File>[];
-  for (final entity in scanDir.listSync(recursive: true, followLinks: false)) {
+  for (final entity in plansDir.listSync(recursive: true, followLinks: false)) {
     if (entity is File && entity.path.toLowerCase().endsWith('.md')) {
       files.add(entity);
     }
@@ -842,6 +936,92 @@ Future<Map<String, Object?>> _runSnapshotProbe({
   }
 }
 
+/// Verifies independent inventory counts against both probe results, compares
+/// policy digests, inventories, and prefix rows, and returns the CLI exit code
+/// (`0` on exact parity, `1` on any difference) plus the structured summary.
+({
+  int exitCode,
+  List<Map<String, Object?>> differences,
+  Map<String, Object?> summary,
+})
+evaluateReplayComparison({
+  required String baselineSha,
+  required String candidateSha,
+  required String frozenStorePath,
+  required ({
+    List<Map<String, String>> files,
+    int recordCount,
+    int expectedPrefixes,
+    String digest,
+  })
+  inventory,
+  required Map<String, Object?> baselineResult,
+  required Map<String, Object?> candidateResult,
+  Map<String, String> stateMapping = defaultReplayStateMapping,
+}) {
+  final baselinePolicy = (baselineResult['policySources'] as List)
+      .cast<Map<String, Object?>>();
+  final candidatePolicy = (candidateResult['policySources'] as List)
+      .cast<Map<String, Object?>>();
+  final baselineInv = (baselineResult['inventory'] as List)
+      .cast<Map<String, Object?>>();
+  final candidateInv = (candidateResult['inventory'] as List)
+      .cast<Map<String, Object?>>();
+  final baselineRows = (baselineResult['rows'] as List)
+      .cast<Map<String, Object?>>();
+  final candidateRows = (candidateResult['rows'] as List)
+      .cast<Map<String, Object?>>();
+
+  verifyInventoryCounts(
+    expectedRecords: inventory.recordCount,
+    expectedPrefixes: inventory.expectedPrefixes,
+    baselineInv: baselineInv,
+    candidateInv: candidateInv,
+    baselineRows: baselineRows,
+    candidateRows: candidateRows,
+  );
+
+  final inventoryDiffs = <Map<String, Object?>>[];
+  _diffValues(
+    id: 'policy',
+    position: 0,
+    path: 'policySources',
+    left: baselinePolicy,
+    right: candidatePolicy,
+    out: inventoryDiffs,
+  );
+  _diffValues(
+    id: 'inventory',
+    position: 0,
+    path: 'inventory',
+    left: baselineInv,
+    right: candidateInv,
+    out: inventoryDiffs,
+  );
+
+  final prefixDiffs = compareReplayPrefixes(
+    baselineRows,
+    candidateRows,
+    stateMapping,
+  );
+  final allDiffs = [...inventoryDiffs, ...prefixDiffs];
+  final summary = <String, Object?>{
+    'baseline': baselineSha,
+    'candidate': candidateSha,
+    'store': frozenStorePath,
+    'storeDigest': inventory.digest,
+    'records': inventory.recordCount,
+    'prefixes': inventory.expectedPrefixes,
+    'differences': allDiffs,
+    'ok': allDiffs.isEmpty,
+  };
+  return (
+    exitCode: allDiffs.isEmpty ? 0 : 1,
+    differences: allDiffs,
+    summary: summary,
+  );
+}
+
 Future<void> main(List<String> args) async {
   var jsonOutput = false;
   var repoDir = Directory.current.path;
@@ -901,65 +1081,17 @@ Future<void> main(List<String> args) async {
       exit(1);
     }
 
-    final baselinePolicy = (baselineResult['policySources'] as List)
-        .cast<Map<String, Object?>>();
-    final candidatePolicy = (candidateResult['policySources'] as List)
-        .cast<Map<String, Object?>>();
-    final baselineInv = (baselineResult['inventory'] as List)
-        .cast<Map<String, Object?>>();
-    final candidateInv = (candidateResult['inventory'] as List)
-        .cast<Map<String, Object?>>();
-    final baselineRows = (baselineResult['rows'] as List)
-        .cast<Map<String, Object?>>();
-    final candidateRows = (candidateResult['rows'] as List)
-        .cast<Map<String, Object?>>();
-
-    verifyInventoryCounts(
-      expectedRecords: beforeInventory.recordCount,
-      expectedPrefixes: beforeInventory.expectedPrefixes,
-      baselineInv: baselineInv,
-      candidateInv: candidateInv,
-      baselineRows: baselineRows,
-      candidateRows: candidateRows,
+    final eval = evaluateReplayComparison(
+      baselineSha: baselineSha,
+      candidateSha: candidateSha,
+      frozenStorePath: frozenStorePath,
+      inventory: beforeInventory,
+      baselineResult: baselineResult,
+      candidateResult: candidateResult,
     );
-
-    final inventoryDiffs = <Map<String, Object?>>[];
-    _diffValues(
-      id: 'policy',
-      position: 0,
-      path: 'policySources',
-      left: baselinePolicy,
-      right: candidatePolicy,
-      out: inventoryDiffs,
-    );
-    _diffValues(
-      id: 'inventory',
-      position: 0,
-      path: 'inventory',
-      left: baselineInv,
-      right: candidateInv,
-      out: inventoryDiffs,
-    );
-
-    final prefixDiffs = compareReplayPrefixes(
-      baselineRows,
-      candidateRows,
-      defaultReplayStateMapping,
-    );
-    final allDiffs = [...inventoryDiffs, ...prefixDiffs];
-    final summary = <String, Object?>{
-      'baseline': baselineSha,
-      'candidate': candidateSha,
-      'store': frozenStorePath,
-      'storeDigest': beforeInventory.digest,
-      'records': beforeInventory.recordCount,
-      'prefixes': beforeInventory.expectedPrefixes,
-      'differences': allDiffs,
-      'ok': allDiffs.isEmpty,
-    };
 
     if (jsonOutput) {
-      stdout.writeln(jsonEncode(summary));
+      stdout.writeln(jsonEncode(eval.summary));
     } else {
       stdout
         ..writeln('Baseline:  $baselineSha')
@@ -969,15 +1101,15 @@ Future<void> main(List<String> args) async {
         )
         ..writeln('Records:   ${beforeInventory.recordCount}')
         ..writeln('Prefixes:  ${beforeInventory.expectedPrefixes}')
-        ..writeln('Diffs:     ${allDiffs.length}');
-      for (final d in allDiffs) {
+        ..writeln('Diffs:     ${eval.differences.length}');
+      for (final d in eval.differences) {
         stdout.writeln(
           '  - ${d['id']}@${d['position']} ${d['field']}: '
           'baseline=${d['baseline']} candidate=${d['candidate']}',
         );
       }
     }
-    exit(allDiffs.isEmpty ? 0 : 1);
+    exit(eval.exitCode);
   } on FormatException catch (e) {
     stderr.writeln(e.message);
     exit(1);
