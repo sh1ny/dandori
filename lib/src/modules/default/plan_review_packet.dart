@@ -4,9 +4,9 @@ library;
 
 import '../../core/checks.dart';
 import '../../integrity.dart';
-import '../../review.dart';
 import '../../triage.dart';
 import '../../types.dart';
+import 'plan_review_verdict.dart';
 
 /// Registered read step `reviewPacket` for the default workflow.
 ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {

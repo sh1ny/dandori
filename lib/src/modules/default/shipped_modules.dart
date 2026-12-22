@@ -6,11 +6,11 @@ import '../../core/checks.dart';
 import '../../core/modules.dart';
 import '../../integrity.dart';
 import '../../release.dart';
-import '../../review.dart';
 import '../../test_lock.dart';
 import 'cycles.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';
+import 'plan_review_verdict.dart';
 import 'review_config.dart';
 
 const List<String> v1DefaultModuleIds = ['cycles', 'default'];

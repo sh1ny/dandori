@@ -11,6 +11,12 @@ import 'package:dandori/src/engine.dart' show DandoriEngine;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
 import 'package:dandori/src/integrity.dart' show replayRecordHistory;
+import 'package:dandori/src/modules/default/plan_review_verdict.dart'
+    show
+        ReviewCycleReplayState,
+        ReviewHistoryState,
+        reviewCycleStateKey,
+        reviewStateKey;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 import 'package:dandori/src/workflow.dart'
     show
@@ -29,6 +35,7 @@ import 'package:dandori/src/workflow.dart'
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 import 'support/editorial.dart' show EditorialHost, grants;
+import 'support/planning.dart' as planning;
 import 'support/seam_internal.dart'
     show compileWorkflowNodeForSetup, composeEffectiveWorkflow;
 import 'support/seam_press.dart';
@@ -2817,5 +2824,210 @@ transitions:
         ),
       ),
     );
+  });
+
+  test('plan verdict live and offline replay match across submit, request, revise, resubmit, pass, advice, changed evidence and merged cap', () async {
+    final runner = (await loadWorkflow()) as ConfiguredWorkflowRunner;
+    final s = Project(runner, [planning.proposal()]);
+
+    void verifyReplayParity({
+      required String expectedStatus,
+      required int expectedVerdicts,
+      required int expectedRounds,
+      required int? expectedPinnedLimit,
+      bool expectPassLocks = false,
+    }) {
+      final item = s.item(planning.planId);
+      final raw = runner.codec.encode(item);
+      final decoded = runner.codec.decode(raw);
+      final replay = replayRecordHistory(
+        decoded.item,
+        runner.codec,
+        planOwner: planning.owner,
+        registry: runner.registry,
+      );
+      expect(replay.diagnostics, isEmpty);
+      expect(replay.status, expectedStatus);
+      expect(replay.status, item.fields['status']);
+      expect(replay.activeLocks, item.fields['locks']);
+      final cycleState =
+          replay.state[reviewCycleStateKey] as ReviewCycleReplayState?;
+      expect(cycleState, isNotNull);
+      final planEntry = cycleState!.byCycle['plan'];
+      expect(planEntry, isNotNull);
+      expect(planEntry!.pinnedRoundLimit, expectedPinnedLimit);
+      expect(planEntry.completedVerdicts, expectedVerdicts);
+      final reviewState = replay.state[reviewStateKey] as ReviewHistoryState?;
+      expect(reviewState?.completedRounds ?? 0, expectedRounds);
+      if (expectPassLocks) {
+        expect(replay.latestPassPosition, isNotNull);
+        expect(replay.latestPassLocks, item.fields['locks']);
+        expect(replay.latestPassLocks, isNotNull);
+      }
+    }
+
+    // 1. Submit (round 1): pins roundLimit = 3.
+    await planning.resubmit(s);
+    verifyReplayParity(
+      expectedStatus: 'review',
+      expectedVerdicts: 0,
+      expectedRounds: 0,
+      expectedPinnedLimit: 3,
+    );
+
+    // 2. Self-review refuses without writing or spending a round.
+    final revBeforeRefusal = s.revision(planning.planId);
+    planning.refused(
+      await planning.verdict(s, agent: planning.author, code: 1),
+      'evidence.self_review',
+    );
+    expect(s.revision(planning.planId), revBeforeRefusal);
+
+    // 3. Invalid citation (out-of-bounds line) refuses without writing or spending a round.
+    planning.refused(
+      await planning.verdict(
+        s,
+        request: true,
+        findings: [
+          {
+            ...planning.finding(),
+            'at': {'side': 'new', 'unit': 'What', 'line': 999},
+          },
+        ],
+        code: 1,
+      ),
+      'review.citation_bounds',
+    );
+    expect(s.revision(planning.planId), revBeforeRefusal);
+
+    // 4. Request with 1 blocking finding + 1 nonblocking advice-eligible finding.
+    await planning.verdict(
+      s,
+      request: true,
+      findings: [
+        planning.finding(),
+        {
+          'severity': 'major',
+          'class': 'behavior',
+          'likelihood': 'low',
+          'trigger': 'Long scope text',
+          'effect': 'Consider splitting into two paragraphs.',
+          'at': {'side': 'new', 'unit': 'What', 'line': 1},
+        },
+      ],
+    );
+    verifyReplayParity(
+      expectedStatus: 'draft',
+      expectedVerdicts: 1,
+      expectedRounds: 1,
+      expectedPinnedLimit: 3,
+    );
+
+    // 5. Revise & resubmit (changed evidence -> round 2 packet includes diff & findings).
+    await planning.resubmit(s, {'What': 'Keep each parcel receipt sealed.'});
+    final packet2Run = await s.run(['review', planning.planId, '--json']);
+    final packet2 =
+        (jsonDecode(packet2Run.out) as Map<String, Object?>)['data']
+            as Map<String, Object?>;
+    expect(packet2['round'], 2);
+    expect(packet2['diff'], isNotEmpty);
+    expect((packet2['findings'] as List), hasLength(2));
+    verifyReplayParity(
+      expectedStatus: 'review',
+      expectedVerdicts: 1,
+      expectedRounds: 1,
+      expectedPinnedLimit: 3,
+    );
+
+    // 6. Pass with unresolved blocker refuses without writing or spending a round.
+    final revBeforePassRefusal = s.revision(planning.planId);
+    planning.refused(
+      await planning.verdict(s, code: 1),
+      'review.decision_missing',
+    );
+    expect(s.revision(planning.planId), revBeforePassRefusal);
+
+    // 7. Pass resolving blocker (1.1) and marking 1.2 as advice.
+    await planning.verdict(
+      s,
+      decisions: [
+        planning.decision('1.1', 'resolved'),
+        planning.decision('1.2', 'advice'),
+      ],
+    );
+    verifyReplayParity(
+      expectedStatus: 'passed',
+      expectedVerdicts: 2,
+      expectedRounds: 2,
+      expectedPinnedLimit: 3,
+      expectPassLocks: true,
+    );
+    final passedItem = s.item(planning.planId);
+    final replayPassed = replayRecordHistory(
+      passedItem,
+      runner.codec,
+      planOwner: planning.owner,
+      registry: runner.registry,
+    );
+    final passedState =
+        replayPassed.state[reviewStateKey] as ReviewHistoryState;
+    expect(passedState.findingsById['1.1']?.disposition, 'resolved');
+    expect(passedState.findingsById['1.2']?.disposition, 'advice');
+
+    // 8. Fresh per-record replay state: replaying a fresh proposal with the
+    // same registry never inherits review state from the passed proposal.
+    final freshReplay = replayRecordHistory(
+      planning.proposal(),
+      runner.codec,
+      planOwner: planning.owner,
+      registry: runner.registry,
+    );
+    expect(freshReplay.diagnostics, isEmpty);
+    expect(freshReplay.state[reviewStateKey], isNull);
+    expect(freshReplay.state[reviewCycleStateKey], isNull);
+
+    // 9. Merged cap: patch reviewCycles.plan.rounds to 2, exhaust 2 verdicts,
+    // then verify a 3rd submit refuses with review.round_limit without writing.
+    final cappedRunner = (await loadWorkflow(
+      patches: [
+        layer('  - {op: set, path: "reviewCycles.plan.rounds", value: 2}'),
+      ],
+    )) as ConfiguredWorkflowRunner;
+    final capped = Project(cappedRunner, [planning.proposal()]);
+    await planning.resubmit(capped);
+    await planning.verdict(
+      capped,
+      request: true,
+      findings: [planning.finding()],
+    );
+    await planning.resubmit(capped, {'What': 'Second draft.'});
+    await planning.verdict(
+      capped,
+      request: true,
+      decisions: [planning.decision('1.1', 'open')],
+    );
+    final revAtCap = capped.revision(planning.planId);
+    planning.refused(
+      await capped.write(
+        'submit',
+        planning.planId,
+        agent: planning.author,
+        code: 1,
+      ),
+      'review.round_limit',
+    );
+    expect(capped.revision(planning.planId), revAtCap);
+    final cappedReplay = replayRecordHistory(
+      capped.item(planning.planId),
+      cappedRunner.codec,
+      planOwner: planning.owner,
+      registry: cappedRunner.registry,
+    );
+    expect(cappedReplay.diagnostics, isEmpty);
+    final cappedEntry =
+        (cappedReplay.state[reviewCycleStateKey] as ReviewCycleReplayState)
+            .byCycle['plan']!;
+    expect(cappedEntry.pinnedRoundLimit, 2);
+    expect(cappedEntry.completedVerdicts, 2);
   });
 }

@@ -4,15 +4,15 @@ library;
 
 import 'dart:convert';
 
-import 'checks.dart';
-import 'codec.dart';
-import 'graph.dart';
-import 'integrity.dart';
-import 'modules/default/open_questions.dart';
-import 'json_strict.dart';
-import 'triage.dart';
-import 'types.dart';
-import 'workflow.dart';
+import '../../core/checks.dart';
+import '../../codec.dart';
+import '../../graph.dart';
+import '../../integrity.dart';
+import '../../json_strict.dart';
+import '../../triage.dart';
+import '../../types.dart';
+import '../../workflow.dart';
+import 'open_questions.dart';
 
 const String reviewStateKey = 'review';
 const String reviewCycleStateKey = 'reviewCycle';
