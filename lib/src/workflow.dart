@@ -334,14 +334,6 @@ class RaiseRuleSpec {
   final String level;
 }
 
-class ReviewCycleSpec {
-  const ReviewCycleSpec({required this.id, this.rounds, this.legacyRounds});
-
-  final String id;
-  final int? rounds;
-  final int? legacyRounds;
-}
-
 class StepSpec {
   const StepSpec({
     required this.id,
@@ -352,8 +344,6 @@ class StepSpec {
     this.skill,
     this.selection,
     this.choices = const [],
-    this.cycle,
-    this.roundLimit,
     this.release,
     this.triggers = const [],
   });
@@ -366,8 +356,6 @@ class StepSpec {
   final String? skill;
   final String? selection;
   final List<String> choices;
-  final String? cycle;
-  final int? roundLimit;
   final String? release;
   final List<TriggerSpec> triggers;
 
@@ -380,8 +368,6 @@ class StepSpec {
     String? skill,
     String? selection,
     List<String>? choices,
-    String? cycle,
-    int? roundLimit,
     String? release,
     List<TriggerSpec>? triggers,
   }) => StepSpec(
@@ -393,8 +379,6 @@ class StepSpec {
     skill: skill ?? this.skill,
     selection: selection ?? this.selection,
     choices: choices ?? this.choices,
-    cycle: cycle ?? this.cycle,
-    roundLimit: roundLimit ?? this.roundLimit,
     release: release ?? this.release,
     triggers: triggers ?? this.triggers,
   );
@@ -756,7 +740,6 @@ class Workflow {
     this.gates = const {},
     this.loops = const {},
     this.steps = const {},
-    this.reviewCycles = const {},
     this.providers = const [],
     this.skills = const [],
     this.reviewers = const [],
@@ -796,7 +779,6 @@ class Workflow {
   final Map<String, GateSpec> gates;
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
-  final Map<String, ReviewCycleSpec> reviewCycles;
   final List<String> providers;
   final List<SkillSpec> skills;
   final List<ReviewerSpec> reviewers;
@@ -988,7 +970,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       gates: workflow.gates,
       loops: workflow.loops,
       steps: workflow.steps,
-      reviewCycles: workflow.reviewCycles,
       providers: workflow.providers,
       skills: workflow.skills,
       reviewers: workflow.reviewers,

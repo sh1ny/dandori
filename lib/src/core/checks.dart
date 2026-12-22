@@ -237,11 +237,10 @@ class RegisteredCheck {
     this.prepareAsync,
     this.prepareApprovalAsync,
     this.augmentPrompt,
+    this.validateTransitionBinding,
     this.stateInvariant = false,
     this.requiresInteractiveTerminal = false,
     this.nonNegatable = false,
-    this.requiresCycleOnSourceStep = false,
-    this.requiresCycleOnTargetStep = false,
     this.requiresOptionalStructuredField = false,
     this.moduleId,
   });
@@ -252,11 +251,15 @@ class RegisteredCheck {
   final TransitionAsyncPrepareFn? prepareAsync;
   final TransitionApprovalPrepareFn? prepareApprovalAsync;
   final PromptAugmentFn? augmentPrompt;
+  final Diagnostic? Function(
+    Workflow workflow,
+    TransitionSpec transition,
+    String guardId,
+  )?
+  validateTransitionBinding;
   final bool stateInvariant;
   final bool requiresInteractiveTerminal;
   final bool nonNegatable;
-  final bool requiresCycleOnSourceStep;
-  final bool requiresCycleOnTargetStep;
   final bool requiresOptionalStructuredField;
   final String? moduleId;
 }
@@ -325,7 +328,9 @@ typedef LockedRecordCheckFn = Diagnostic? Function(
 class InternalWorkflowModule extends WorkflowModule {
   const InternalWorkflowModule({
     required super.id,
+    super.depends = const [],
     super.workflowFields = const {},
+    super.fragments = const [],
     super.sectionValidators = const {},
     super.checks = const {},
     super.readSteps = const {},
@@ -335,12 +340,15 @@ class InternalWorkflowModule extends WorkflowModule {
     this.internalReadSteps = const {},
     this.internalSectionShapes = const {},
     this.internalLockedRecordChecks = const [],
+    this.internalWorkflowValidators = const [],
   });
 
   final Map<String, RegisteredCheck> internalChecks;
   final Map<String, RegisteredReadStep> internalReadSteps;
   final Set<String> internalSectionShapes;
   final List<LockedRecordCheckFn> internalLockedRecordChecks;
+  final List<Diagnostic? Function(Workflow workflow)>
+  internalWorkflowValidators;
 }
 
 class CheckRegistry {
@@ -352,6 +360,7 @@ class CheckRegistry {
     Map<String, Object? Function(ModuleSectionContext)> sectionValidators =
         const {},
     List<LockedRecordCheckFn> lockedRecordChecks = const [],
+    List<Diagnostic? Function(Workflow workflow)> workflowValidators = const [],
     List<({String moduleId, ModuleDescription description})> descriptions =
         const [],
     List<({String moduleId, ModuleRule rule})> primeRules = const [],
@@ -360,6 +369,7 @@ class CheckRegistry {
        _sectionShapes = sectionShapes,
        _sectionValidators = sectionValidators,
        _lockedRecordChecks = lockedRecordChecks,
+       _workflowValidators = workflowValidators,
        _descriptions = descriptions,
        _primeRules = primeRules;
 
@@ -369,6 +379,7 @@ class CheckRegistry {
   final Set<String> _sectionShapes;
   final Map<String, Object? Function(ModuleSectionContext)> _sectionValidators;
   final List<LockedRecordCheckFn> _lockedRecordChecks;
+  final List<Diagnostic? Function(Workflow workflow)> _workflowValidators;
   final List<({String moduleId, ModuleDescription description})> _descriptions;
   final List<({String moduleId, ModuleRule rule})> _primeRules;
 
@@ -378,6 +389,9 @@ class CheckRegistry {
       _sectionValidators;
 
   List<LockedRecordCheckFn> get lockedRecordChecks => _lockedRecordChecks;
+
+  List<Diagnostic? Function(Workflow workflow)> get workflowValidators =>
+      _workflowValidators;
 
   bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
 
@@ -425,6 +439,7 @@ class CheckRegistry {
       sectionShapes: _sectionShapes,
       sectionValidators: _sectionValidators,
       lockedRecordChecks: _lockedRecordChecks,
+      workflowValidators: _workflowValidators,
       descriptions: _descriptions,
       primeRules: _primeRules,
     );
@@ -1327,6 +1342,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
   }
 
   final lockedChecks = <LockedRecordCheckFn>[];
+  final workflowValidators = <Diagnostic? Function(Workflow workflow)>[];
 
   for (final module in selected) {
     if (module is InternalWorkflowModule) {
@@ -1334,6 +1350,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       addReadSteps(module.id, module.internalReadSteps);
       addShapes(module.id, module.internalSectionShapes);
       lockedChecks.addAll(module.internalLockedRecordChecks);
+      workflowValidators.addAll(module.internalWorkflowValidators);
     }
     if (module.checks.isNotEmpty) {
       final adapted = <String, RegisteredCheck>{};
@@ -1428,6 +1445,10 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
           validators,
         ),
     lockedRecordChecks: List<LockedRecordCheckFn>.unmodifiable(lockedChecks),
+    workflowValidators:
+        List<Diagnostic? Function(Workflow workflow)>.unmodifiable(
+          workflowValidators,
+        ),
     descriptions:
         List<({String moduleId, ModuleDescription description})>.unmodifiable(
           descriptions,

@@ -2,7 +2,7 @@
 format: 2
 id: "t-7bb777bc4ab4bc2d66c8299da114603f"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Bind named cycles and submission evidence"
 parent: "s-8a0c87cbbe008c31bb98b6a8ade8c8f0"
 depends: ["t-18fdc814ed97385ef35772f008bfbba0"]
@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:24Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:42Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:38:46Z","section":"Acceptance"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T04:16:33Z"}
 complexity: "complex"
-seal: {"metadata":"c6a9103be16f68894a64f554632d3566f80acb85ea852b2ed202fecf35a371dc","structure":"f22bc780bfb80c71e5a741b300f664725502ac936b471f5dec15e24c60d9cb4e","Triage":"12d9ef8b4eb3cccd3f0df5ed4f0523fd629cdc036caa38feaaba0274c020d962","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"fc563c7a208ca27dc2860e2e0efb732357c3ca2692413b76df8750ce8247b933","Acceptance":"0c2966657f590f63526e504804f212f013d059ad128341ed89e89212ccfae531","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"9885053a4b4883d9bd5513e36b9b50519b22e7baa141b5d44954f77597c86f2b","structure":"f22bc780bfb80c71e5a741b300f664725502ac936b471f5dec15e24c60d9cb4e","Triage":"12d9ef8b4eb3cccd3f0df5ed4f0523fd629cdc036caa38feaaba0274c020d962","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"fc563c7a208ca27dc2860e2e0efb732357c3ca2692413b76df8750ce8247b933","Acceptance":"0c2966657f590f63526e504804f212f013d059ad128341ed89e89212ccfae531","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind named cycles and submission evidence
 

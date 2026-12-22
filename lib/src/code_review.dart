@@ -11,6 +11,7 @@ import 'codec.dart';
 import 'comparison_scope.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'modules/default/cycles.dart';
 import 'json_strict.dart';
 import 'release.dart';
 import 'review.dart';
@@ -229,9 +230,9 @@ StepSpec? _codeReviewStepForKind(
 }) {
   final policy = state?.pinnedPolicy;
   final reviewStep = _codeReviewStepForKind(workflow, kindSpec, policy);
-  final cycleLegacy = reviewStep?.cycle == null
+  final cycleLegacy = reviewStep == null
       ? null
-      : workflow.reviewCycles[reviewStep!.cycle!]?.legacyRounds;
+      : stepLegacyRoundsOf(workflow, reviewStep.id);
   final int? roundLimit;
   if (policy != null && policy.containsKey('roundLimit')) {
     final raw = policy['roundLimit'];
@@ -348,6 +349,7 @@ Diagnostic? _validateCodeReleaseRoute({
 }
 
 StepSpec? _reviewStepForTransition(
+  Workflow workflow,
   KindSpec kindSpec,
   TransitionSpec transition,
 ) {
@@ -360,7 +362,7 @@ StepSpec? _reviewStepForTransition(
   for (final st in destStatuses) {
     final step = kindSpec.stepsByStatus[st];
     if (step == null) continue;
-    if (step.roundLimit != null) return step;
+    if (stepEffectiveRoundLimitOf(workflow, step.id) != null) return step;
     fallback ??= step;
   }
   return fallback;
@@ -449,7 +451,11 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
 
   final workflow = ctx.graph.workflow;
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final reviewStep = _reviewStepForTransition(kindSpec, ctx.transition);
+  final reviewStep = _reviewStepForTransition(
+    workflow,
+    kindSpec,
+    ctx.transition,
+  );
   if (reviewStep == null) {
     return fail(
       'code_review.missing_step',
@@ -804,12 +810,12 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
         ],
       };
   final Fields policySnapshot = isFirstSubmission
-      ? buildWorkflowPolicySnapshot(roundLimit: reviewStep.roundLimit)
+      ? buildWorkflowPolicySnapshot(
+          roundLimit: stepEffectiveRoundLimitOf(workflow, reviewStep.id),
+        )
       : (prev.pinnedPolicy ??
             buildWorkflowPolicySnapshot(
-              roundLimit: reviewStep.cycle == null
-                  ? null
-                  : workflow.reviewCycles[reviewStep.cycle!]?.legacyRounds,
+              roundLimit: stepLegacyRoundsOf(workflow, reviewStep.id),
             ));
 
   // Select reviewers in pinned policy declaration order, preserving earlier

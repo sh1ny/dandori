@@ -8,23 +8,25 @@ import '../../integrity.dart';
 import '../../release.dart';
 import '../../review.dart';
 import '../../test_lock.dart';
+import 'cycles.dart';
 import 'open_questions.dart';
 
 const List<String> v1DefaultModuleIds = ['cycles', 'default'];
 
 final InternalWorkflowModule shippedCyclesModule = InternalWorkflowModule(
   id: 'cycles',
+  fragments: shippedCycleFragments,
   internalChecks: {
     'reviewCycleSubmit': RegisteredCheck(
       nonNegatable: true,
-      requiresCycleOnTargetStep: true,
+      validateTransitionBinding: validateCycleOnTargetStep,
       requiresOptionalStructuredField: true,
       replay: replayReviewCycleSubmit,
       prepare: prepareReviewCycleSubmit,
     ),
     'reviewCycleVerdict': RegisteredCheck(
       nonNegatable: true,
-      requiresCycleOnSourceStep: true,
+      validateTransitionBinding: validateCycleOnSourceStep,
       replay: replayReviewCycleVerdict,
     ),
   },
@@ -34,6 +36,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
+  internalWorkflowValidators: const [validateReviewStepCycles],
   internalChecks: {
     'distinctReviewer': RegisteredCheck(
       nonNegatable: true,
@@ -92,7 +95,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     ),
     'reviewVerdict': RegisteredCheck(
       nonNegatable: true,
-      requiresCycleOnSourceStep: true,
+      validateTransitionBinding: validateCycleOnSourceStep,
       replay: replayReviewVerdict,
       prepare: prepareReviewVerdict,
     ),
@@ -126,7 +129,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     ),
     'codeReviewVerdict': RegisteredCheck(
       nonNegatable: true,
-      requiresCycleOnSourceStep: true,
+      validateTransitionBinding: validateCycleOnSourceStep,
       replay: replayCodeReviewVerdict,
       prepareAsync: prepareCodeReviewVerdictAsync,
     ),

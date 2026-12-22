@@ -35,14 +35,17 @@ class ModuleField {
 
 /// Scoped schema fragment contributed by a [WorkflowModule].
 ///
-/// Declare either [fields] for a closed mapping directly under [key], or
-/// [entryFields] for an open map whose entries are closed mappings with those
-/// fields (e.g. `<key>.<entryId>.<field>`), or leave both empty for an opaque
-/// non-patchable fragment.
+/// Declare at most one of:
+/// - [scalar] for a typed scalar leaf directly at [key],
+/// - [fields] for a closed mapping directly under [key], or
+/// - [entryFields] for an open map whose entries are closed mappings with those
+///   fields (e.g. `<key>.<entryId>.<field>`).
+/// Leave all three unset for an opaque non-patchable fragment.
 class ModuleFragment {
   const ModuleFragment({
     required this.scope,
     required this.key,
+    this.scalar,
     this.fields = const {},
     this.entryFields = const {},
     required this.decode,
@@ -51,6 +54,7 @@ class ModuleFragment {
 
   final ModuleScope scope;
   final String key;
+  final ModuleField? scalar;
   final Map<String, ModuleField> fields;
   final Map<String, ModuleField> entryFields;
   final Object? Function(ModuleSchemaNode node) decode;
@@ -290,10 +294,14 @@ Map<ModuleScope, Map<String, ModuleFragmentBinding>> buildModuleFragmentIndex(
     ModuleFragment fragment, {
     required bool invokeWhenAbsent,
   }) {
-    if (fragment.fields.isNotEmpty && fragment.entryFields.isNotEmpty) {
+    final shapeCount =
+        (fragment.scalar != null ? 1 : 0) +
+        (fragment.fields.isNotEmpty ? 1 : 0) +
+        (fragment.entryFields.isNotEmpty ? 1 : 0);
+    if (shapeCount > 1) {
       final prefix = locationPrefix == null ? '' : '$locationPrefix: ';
       throw FormatException(
-        '$prefix[modules.invalid_fragment] Fragment "${fragment.key}" in module "$moduleId" cannot declare both fields and entryFields.',
+        '$prefix[modules.invalid_fragment] Fragment "${fragment.key}" in module "$moduleId" may declare at most one of scalar, fields, or entryFields.',
       );
     }
     final coreKeys = coreKeysByScope[fragment.scope] ?? const <String>{};

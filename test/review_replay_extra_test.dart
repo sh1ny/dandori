@@ -1,3 +1,6 @@
+import 'package:dandori/src/modules/default/cycles.dart'
+    show cycleConfigOf, stepCycleOf, stepEffectiveRoundLimitOf;
+
 import 'support/planning.dart';
 
 Future<Item> _roundTwoRequestFixture() async {
@@ -243,10 +246,13 @@ void main() {
   - {op: set, path: reviewCycles.editorial.legacyRounds, value: 3}'''),
         ],
       );
-      expect(patched.codec.workflow.steps['checking']!.cycle, 'editorial');
-      expect(patched.codec.workflow.steps['checking']!.roundLimit, 4);
-      expect(patched.codec.workflow.reviewCycles['editorial']!.rounds, 5);
-      expect(patched.codec.workflow.reviewCycles['editorial']!.legacyRounds, 3);
+      expect(stepCycleOf(patched.codec.workflow, 'checking'), 'editorial');
+      expect(stepEffectiveRoundLimitOf(patched.codec.workflow, 'checking'), 4);
+      expect(cycleConfigOf(patched.codec.workflow, 'editorial')!.rounds, 5);
+      expect(
+        cycleConfigOf(patched.codec.workflow, 'editorial')!.legacyRounds,
+        3,
+      );
 
       await expectLater(
         compileBook(

@@ -8,6 +8,7 @@ import 'checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'modules/default/cycles.dart';
 import 'modules/default/open_questions.dart';
 import 'json_strict.dart';
 import 'triage.dart';
@@ -43,27 +44,35 @@ ReviewCycleReplayState? reviewCycleStateOf(GraphSnapshot graph, String id) {
   return raw is ReviewCycleReplayState ? raw : null;
 }
 
-StepSpec? _cycleTargetStep(KindSpec kindSpec, TransitionSpec transition) {
+StepSpec? _cycleTargetStep(
+  Workflow workflow,
+  KindSpec kindSpec,
+  TransitionSpec transition,
+) {
   for (final e in transition.edges) {
     if (e.toStatus == null) continue;
     final step = kindSpec.stepsByStatus[e.toStatus!];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   if (transition.to != null) {
     final step = kindSpec.stepsByStatus[transition.to!];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   return null;
 }
 
-StepSpec? _cycleSourceStep(KindSpec kindSpec, TransitionSpec transition) {
+StepSpec? _cycleSourceStep(
+  Workflow workflow,
+  KindSpec kindSpec,
+  TransitionSpec transition,
+) {
   for (final e in transition.edges) {
     final step = kindSpec.stepsByStatus[e.fromStatus];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   for (final from in transition.from) {
     final step = kindSpec.stepsByStatus[from];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   return null;
 }
@@ -104,16 +113,19 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
   final workflow = ctx.graph.workflow;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final stored = ctx.graph.byId[ctx.id]!;
-  final step = _cycleTargetStep(kindSpec, ctx.transition);
-  if (step == null || step.cycle == null || step.roundLimit == null) {
+  final step = _cycleTargetStep(workflow, kindSpec, ctx.transition);
+  final cycleId = step == null ? null : stepCycleOf(workflow, step.id);
+  final stepLimit = step == null
+      ? null
+      : stepEffectiveRoundLimitOf(workflow, step.id);
+  if (step == null || cycleId == null || stepLimit == null) {
     return fail(
       'review.cycle_missing',
       'Transition "${ctx.transition.action}" has no target review step with a cycle binding.',
       'Bind the target review step to a declared review cycle.',
     );
   }
-  final cycleId = step.cycle!;
-  final cycleSpec = workflow.reviewCycles[cycleId];
+  final cycleSpec = cycleConfigOf(workflow, cycleId);
   if (cycleSpec == null || cycleSpec.legacyRounds == null) {
     return fail(
       'review.cycle_missing',
@@ -130,7 +142,7 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
   final completed = prior?.completedVerdicts ?? 0;
   final effectiveLimit =
       prior?.pinnedRoundLimit ??
-      (hasPriorCycleActivity ? cycleSpec.legacyRounds! : step.roundLimit!);
+      (hasPriorCycleActivity ? cycleSpec.legacyRounds! : stepLimit);
 
   if (completed >= effectiveLimit) {
     return fail(
@@ -154,7 +166,7 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
     }
     return (
       eventFields: <String, Object?>{
-        policyField: <String, Object?>{'roundLimit': step.roundLimit!},
+        policyField: <String, Object?>{'roundLimit': stepLimit},
       },
       sectionEdits: const <String, String>{},
       extraResultData: const <String, Object?>{},
@@ -172,8 +184,9 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
 
 /// Offline replay invariant for `reviewCycleSubmit`.
 Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
-  final step = _cycleTargetStep(ctx.kindSpec, ctx.transition);
-  if (step == null || step.cycle == null) {
+  final step = _cycleTargetStep(ctx.workflow, ctx.kindSpec, ctx.transition);
+  final cycleId = step == null ? null : stepCycleOf(ctx.workflow, step.id);
+  if (step == null || cycleId == null) {
     return Diagnostic(
       location: ctx.id,
       field: ctx.fieldLabel,
@@ -183,7 +196,6 @@ Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
       repair: 'Bind the target review step to a declared review cycle.',
     );
   }
-  final cycleId = step.cycle!;
   final st = _reviewCycleStateFor(ctx.state).entryFor(cycleId);
   final isBootstrapReview = _startedInReviewStatus(ctx.item, step.status);
   final hasPriorActivity =
@@ -243,8 +255,9 @@ Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
 /// Offline replay invariant for `reviewCycleVerdict`: counts completed verdicts
 /// and rejects pinned histories that exceed their recorded roundLimit.
 Diagnostic? replayReviewCycleVerdict(ReplayCheckContext ctx) {
-  final step = _cycleSourceStep(ctx.kindSpec, ctx.transition);
-  if (step == null || step.cycle == null) {
+  final step = _cycleSourceStep(ctx.workflow, ctx.kindSpec, ctx.transition);
+  final cycleId = step == null ? null : stepCycleOf(ctx.workflow, step.id);
+  if (step == null || cycleId == null) {
     return Diagnostic(
       location: ctx.id,
       field: ctx.fieldLabel,
@@ -254,7 +267,6 @@ Diagnostic? replayReviewCycleVerdict(ReplayCheckContext ctx) {
       repair: 'Bind the source review step to a declared review cycle.',
     );
   }
-  final cycleId = step.cycle!;
   final st = _reviewCycleStateFor(ctx.state).entryFor(cycleId);
   st.completedVerdicts++;
   if (st.pinnedRoundLimit != null &&
