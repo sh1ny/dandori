@@ -873,7 +873,8 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     );
   }
 
-  if (fromEdges.length > 1) {
+  final hasMultipleEdges = fromEdges.length > 1;
+  if (hasMultipleEdges) {
     conditional = true;
   }
 
@@ -929,6 +930,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         if (checkRef.negated) {
           conditional = true;
         }
+        var readMissingActor = false;
         final Diagnostic? diag;
         try {
           diag = reg.snapshot!(
@@ -937,9 +939,15 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
               id: id,
               action: transition.action,
               edgeDestinationStepId: resolvedToStepId,
+              onMissingActorRead: () => readMissingActor = true,
             ),
           );
         } on ModuleCheckFailure catch (failure) {
+          if (readMissingActor && hasMultipleEdges) {
+            edgeUnknown = true;
+            conditional = true;
+            continue;
+          }
           if (!edgeUnknown) {
             return (
               unmet: failure.diagnostic,
@@ -951,6 +959,11 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
           }
           edgeMiss = failure.diagnostic;
           break;
+        }
+        if (readMissingActor && (checkRef.negated || hasMultipleEdges)) {
+          edgeUnknown = true;
+          conditional = true;
+          continue;
         }
         final rawBool = diag == null;
         final effective = checkRef.negated ? !rawBool : rawBool;
@@ -1545,6 +1558,234 @@ typedef NoReadyScanSummary = ({
   bool hasAnyExecutable,
 });
 
+Diagnostic? _firstSnapshotGuardFailure(
+  GraphSnapshot graph,
+  String id,
+  TransitionSpec transition,
+) {
+  for (final checkName in transition.checks) {
+    final reg = graph.registry.lookup(checkName);
+    if (reg.snapshot != null) {
+      final diag = runSnapshotForRead(
+        reg,
+        SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+      );
+      if (diag != null) return diag;
+    }
+  }
+  return null;
+}
+
+class _NoReadyAccumulator {
+  _NoReadyAccumulator([NoReadyScanSummary? seed])
+    : hasActive = seed?.hasActive ?? false,
+      hasBlocked = seed?.hasBlocked ?? false,
+      hasWaitingOnDeps = seed?.hasWaitingOnDeps ?? false,
+      firstRefusal = seed?.firstRefusal,
+      firstLiveExecutable = seed?.firstLiveExecutable,
+      hasAnyExecutable = seed?.hasAnyExecutable ?? false;
+
+  bool readyForOther = false;
+  bool hasActive;
+  bool hasBlocked;
+  bool hasWaitingOnDeps;
+  ({int index, String reason})? firstRefusal;
+  ({int index, String id})? firstLiveExecutable;
+  bool hasAnyExecutable;
+
+  void _recordRefusal(int index, String reason) {
+    if (firstRefusal == null || index < firstRefusal!.index) {
+      firstRefusal = (index: index, reason: reason);
+    }
+  }
+
+  void _classifyNotStartableOrGuardFailed(
+    GraphSnapshot graph,
+    int index,
+    String id,
+    KindSpec kindSpec,
+    String status,
+    TransitionSpec act,
+    Diagnostic? knownGuardFailure,
+  ) {
+    if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
+      hasActive = true;
+      return;
+    }
+    if ((kindSpec.blockedStatus != null && status == kindSpec.blockedStatus) ||
+        graph.hasBlockedAncestor(id)) {
+      hasBlocked = true;
+      return;
+    }
+    final guardFailure =
+        knownGuardFailure ?? _firstSnapshotGuardFailure(graph, id, act);
+    if (guardFailure != null) {
+      if (guardFailure.rule == 'graph.dependency_incomplete') {
+        hasWaitingOnDeps = true;
+      } else {
+        _recordRefusal(index, guardFailure.reason);
+      }
+    }
+  }
+
+  void recordPreviewed(
+    GraphSnapshot graph,
+    int index,
+    String id,
+    TaskReadinessResult res,
+  ) {
+    final kindSpec = graph.kindOf(id);
+    final act = kindSpec.activationTransition;
+    if (act == null) return;
+    hasAnyExecutable = true;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) return;
+    if (firstLiveExecutable == null || index < firstLiveExecutable!.index) {
+      firstLiveExecutable = (index: index, id: id);
+    }
+
+    if (res.refusal != null) {
+      switch (res.refusalSource!) {
+        case TaskReadinessRefusalSource.gate:
+          _recordRefusal(
+            index,
+            'Open item "$id" is not ready: ${res.refusal!.reason}',
+          );
+          return;
+        case TaskReadinessRefusalSource.nonActiveDestination:
+          _recordRefusal(index, res.refusal!.reason);
+          return;
+        case TaskReadinessRefusalSource.guard:
+          _classifyNotStartableOrGuardFailed(
+            graph,
+            index,
+            id,
+            kindSpec,
+            status,
+            act,
+            res.refusal,
+          );
+          return;
+      }
+    }
+
+    _classifyNotStartableOrGuardFailed(
+      graph,
+      index,
+      id,
+      kindSpec,
+      status,
+      act,
+      null,
+    );
+  }
+
+  void recordSnapshot(
+    GraphSnapshot graph,
+    int index,
+    String id, {
+    String? person,
+  }) {
+    final kindSpec = graph.kindOf(id);
+    final act = kindSpec.activationTransition;
+    if (act == null) return;
+    hasAnyExecutable = true;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) return;
+    if (firstLiveExecutable == null || index < firstLiveExecutable!.index) {
+      firstLiveExecutable = (index: index, id: id);
+    }
+
+    final rootId = graph.rootPlanById[id];
+    final rootReady =
+        rootId != null &&
+        graph.kindOf(rootId).canHaveChildrenIn.contains(graph.statusOf(rootId));
+    final ancestorsLive = graph
+        .ancestorsOf(id)
+        .every((ancId) => graph.kindOf(ancId).isLive(graph.statusOf(ancId)));
+
+    if (rootReady && ancestorsLive && act.from.contains(status)) {
+      final stored = graph.byId[id]!;
+      final loopCounts = countCommittedLoopCrossings(
+        stored.item,
+        graph.workflow,
+        kindSpec,
+      );
+      final eval = _evaluateTransitionSnapshot(graph, id, act, loopCounts);
+      if (eval.unmet == null) {
+        if (eval.definiteTargetStatus != null &&
+            eval.definiteTargetStatus != kindSpec.activeStatus) {
+          _recordRefusal(index, 'Open item "$id" is not ready.');
+        } else if (person != null && graph.effectiveAssigneeOf(id) != person) {
+          readyForOther = true;
+        }
+        return;
+      }
+      if (!eval.guardFailed) {
+        _recordRefusal(
+          index,
+          'Open item "$id" is not ready: ${eval.unmet!.reason}',
+        );
+        return;
+      }
+      _classifyNotStartableOrGuardFailed(
+        graph,
+        index,
+        id,
+        kindSpec,
+        status,
+        act,
+        eval.unmet,
+      );
+      return;
+    }
+
+    _classifyNotStartableOrGuardFailed(
+      graph,
+      index,
+      id,
+      kindSpec,
+      status,
+      act,
+      null,
+    );
+  }
+
+  NoReadyScanSummary toSummary() => (
+    hasActive: hasActive,
+    hasBlocked: hasBlocked,
+    hasWaitingOnDeps: hasWaitingOnDeps,
+    firstRefusal: firstRefusal,
+    firstLiveExecutable: firstLiveExecutable,
+    hasAnyExecutable: hasAnyExecutable,
+  );
+
+  String formatReason(String? person) {
+    if (readyForOther) {
+      return 'Ready work is assigned to another person (not "$person").';
+    }
+    if (hasActive) {
+      return 'Remaining live work is currently active.';
+    }
+    if (hasBlocked) {
+      return 'Remaining live work is blocked.';
+    }
+    if (firstRefusal != null) {
+      return firstRefusal!.reason;
+    }
+    if (hasWaitingOnDeps) {
+      return 'Remaining open work is waiting on unfinished dependencies.';
+    }
+    if (firstLiveExecutable != null) {
+      return 'Open item "${firstLiveExecutable!.id}" is not ready.';
+    }
+    if (!hasAnyExecutable) {
+      return 'No tasks exist in the selected scope; create work first.';
+    }
+    return 'All tasks in the selected scope are closed.';
+  }
+}
+
 /// Selects the first ready executable item in tree order matching optional
 /// [planId] and [person] filters, surfacing any handler evaluation error
 /// instead of skipping the item.
@@ -1554,12 +1795,7 @@ selectNextReadyTaskAsync(
   String? planId,
   String? person,
 }) async {
-  var hasActive = false;
-  var hasBlocked = false;
-  var hasWaitingOnDeps = false;
-  ({int index, String reason})? firstRefusal;
-  ({int index, String id})? firstLiveExecutable;
-  var hasAnyExecutable = false;
+  final acc = _NoReadyAccumulator();
 
   for (var index = 0; index < graph.orderedIds.length; index++) {
     final id = graph.orderedIds[index];
@@ -1572,50 +1808,9 @@ selectNextReadyTaskAsync(
     if (res.ready) {
       return (id: id, error: null, noReadySummary: null);
     }
-
-    final kindSpec = graph.kindOf(id);
-    if (kindSpec.activationTransition == null) continue;
-    hasAnyExecutable = true;
-    final status = graph.statusOf(id);
-    if (!kindSpec.isLive(status)) continue;
-    firstLiveExecutable ??= (index: index, id: id);
-
-    if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
-      hasActive = true;
-    } else if ((kindSpec.blockedStatus != null &&
-            status == kindSpec.blockedStatus) ||
-        graph.hasBlockedAncestor(id)) {
-      hasBlocked = true;
-    } else if (res.refusal != null) {
-      switch (res.refusalSource!) {
-        case TaskReadinessRefusalSource.guard:
-          if (res.refusal!.rule == 'graph.dependency_incomplete') {
-            hasWaitingOnDeps = true;
-          } else {
-            firstRefusal ??= (index: index, reason: res.refusal!.reason);
-          }
-        case TaskReadinessRefusalSource.gate:
-          firstRefusal ??= (
-            index: index,
-            reason: 'Open item "$id" is not ready: ${res.refusal!.reason}',
-          );
-        case TaskReadinessRefusalSource.nonActiveDestination:
-          firstRefusal ??= (index: index, reason: res.refusal!.reason);
-      }
-    }
+    acc.recordPreviewed(graph, index, id, res);
   }
-  return (
-    id: null,
-    error: null,
-    noReadySummary: (
-      hasActive: hasActive,
-      hasBlocked: hasBlocked,
-      hasWaitingOnDeps: hasWaitingOnDeps,
-      firstRefusal: firstRefusal,
-      firstLiveExecutable: firstLiveExecutable,
-      hasAnyExecutable: hasAnyExecutable,
-    ),
-  );
+  return (id: null, error: null, noReadySummary: acc.toSummary());
 }
 
 typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
@@ -1905,13 +2100,7 @@ String _explainNoReadyTask(
   String? person,
   NoReadyScanSummary? previewSummary,
 }) {
-  var readyForOther = false;
-  var hasActive = previewSummary?.hasActive ?? false;
-  var hasBlocked = previewSummary?.hasBlocked ?? false;
-  var hasWaitingOnDeps = previewSummary?.hasWaitingOnDeps ?? false;
-  var firstRefusal = previewSummary?.firstRefusal;
-  var firstLiveExecutable = previewSummary?.firstLiveExecutable;
-  var hasAnyExecutable = previewSummary?.hasAnyExecutable ?? false;
+  final acc = _NoReadyAccumulator(previewSummary);
 
   if (previewSummary == null || person != null) {
     for (var index = 0; index < graph.orderedIds.length; index++) {
@@ -1922,99 +2111,9 @@ String _explainNoReadyTask(
           graph.effectiveAssigneeOf(id) == person) {
         continue;
       }
-
-      final kindSpec = graph.kindOf(id);
-      final act = kindSpec.activationTransition;
-      if (act == null) continue;
-      hasAnyExecutable = true;
-      final status = graph.statusOf(id);
-      if (!kindSpec.isLive(status)) continue;
-      if (firstLiveExecutable == null || index < firstLiveExecutable.index) {
-        firstLiveExecutable = (index: index, id: id);
-      }
-
-      if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
-        hasActive = true;
-        continue;
-      }
-      if ((kindSpec.blockedStatus != null &&
-              status == kindSpec.blockedStatus) ||
-          graph.hasBlockedAncestor(id)) {
-        hasBlocked = true;
-        continue;
-      }
-
-      final rootId = graph.rootPlanById[id];
-      final rootReady =
-          rootId != null &&
-          graph
-              .kindOf(rootId)
-              .canHaveChildrenIn
-              .contains(graph.statusOf(rootId));
-      final ancestorsLive = graph
-          .ancestorsOf(id)
-          .every((ancId) => graph.kindOf(ancId).isLive(graph.statusOf(ancId)));
-      if (!rootReady || !ancestorsLive || !act.from.contains(status)) {
-        continue;
-      }
-
-      final stored = graph.byId[id]!;
-      final loopCounts = countCommittedLoopCrossings(
-        stored.item,
-        graph.workflow,
-        kindSpec,
-      );
-      final eval = _evaluateTransitionSnapshot(graph, id, act, loopCounts);
-      if (eval.unmet == null) {
-        if (eval.definiteTargetStatus != null &&
-            eval.definiteTargetStatus != kindSpec.activeStatus) {
-          if (firstRefusal == null || index < firstRefusal.index) {
-            firstRefusal = (
-              index: index,
-              reason: 'Open item "$id" is not ready.',
-            );
-          }
-        } else if (person != null && graph.effectiveAssigneeOf(id) != person) {
-          readyForOther = true;
-        }
-        continue;
-      }
-
-      if (eval.guardFailed) {
-        if (eval.unmet!.rule == 'graph.dependency_incomplete') {
-          hasWaitingOnDeps = true;
-        } else if (firstRefusal == null || index < firstRefusal.index) {
-          firstRefusal = (index: index, reason: eval.unmet!.reason);
-        }
-      } else if (firstRefusal == null || index < firstRefusal.index) {
-        firstRefusal = (
-          index: index,
-          reason: 'Open item "$id" is not ready: ${eval.unmet!.reason}',
-        );
-      }
+      acc.recordSnapshot(graph, index, id, person: person);
     }
   }
 
-  if (readyForOther) {
-    return 'Ready work is assigned to another person (not "$person").';
-  }
-  if (hasActive) {
-    return 'Remaining live work is currently active.';
-  }
-  if (hasBlocked) {
-    return 'Remaining live work is blocked.';
-  }
-  if (firstRefusal != null) {
-    return firstRefusal.reason;
-  }
-  if (hasWaitingOnDeps) {
-    return 'Remaining open work is waiting on unfinished dependencies.';
-  }
-  if (firstLiveExecutable != null) {
-    return 'Open item "${firstLiveExecutable.id}" is not ready.';
-  }
-  if (!hasAnyExecutable) {
-    return 'No tasks exist in the selected scope; create work first.';
-  }
-  return 'All tasks in the selected scope are closed.';
+  return acc.formatReason(person);
 }

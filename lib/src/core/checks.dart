@@ -57,19 +57,29 @@ class SnapshotCheckContext {
     required this.graph,
     required this.id,
     required this.action,
-    this.actor,
+    ActorPair? actor,
     this.terminal,
     this.edgeDestinationStepId,
     this.inputEvidence = const {},
-  });
+    void Function()? onMissingActorRead,
+  }) : _actor = actor,
+       _onMissingActorRead = onMissingActorRead;
 
   final GraphSnapshot graph;
   final String id;
   final String action;
-  final ActorPair? actor;
+  final ActorPair? _actor;
   final Terminal? terminal;
   final String? edgeDestinationStepId;
   final Map<String, Object?> inputEvidence;
+  final void Function()? _onMissingActorRead;
+
+  ActorPair? get actor {
+    if (_actor == null) {
+      _onMissingActorRead?.call();
+    }
+    return _actor;
+  }
 }
 
 class TransitionPrepareContext {
@@ -1140,6 +1150,26 @@ Diagnostic? runSnapshotForRead(
   }
 }
 
+final class _TrackingModuleSnapshotContext extends ModuleSnapshotContext {
+  const _TrackingModuleSnapshotContext({
+    required super.graph,
+    required super.id,
+    required super.action,
+    super.actor,
+    void Function()? onMissingActorRead,
+  }) : _onMissingActorRead = onMissingActorRead;
+
+  final void Function()? _onMissingActorRead;
+
+  @override
+  ActorPair? get actor {
+    if (super.actor == null) {
+      _onMissingActorRead?.call();
+    }
+    return super.actor;
+  }
+}
+
 RegisteredCheck _adaptModuleCheck(
   String moduleId,
   String checkName,
@@ -1153,11 +1183,12 @@ RegisteredCheck _adaptModuleCheck(
       : (ctx) {
           try {
             return check.snapshot!(
-              ModuleSnapshotContext(
+              _TrackingModuleSnapshotContext(
                 graph: moduleGraphViewFor(ctx.graph),
                 id: ctx.id,
                 action: ctx.action,
-                actor: ctx.actor,
+                actor: ctx._actor,
+                onMissingActorRead: ctx._onMissingActorRead,
               ),
             );
           } catch (error) {
