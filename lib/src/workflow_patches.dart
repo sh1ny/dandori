@@ -166,60 +166,66 @@ void _validatePatchHeader(YamlMapNode doc) {
   }
 }
 
+ModuleScope? _scopeForPrefix(List<_PathSegment> prefix) {
+  if (prefix.isEmpty) return ModuleScope.workflow;
+  if (prefix.length == 1 &&
+      prefix[0].key == 'kinds' &&
+      prefix[0].idSelector != null) {
+    return ModuleScope.kind;
+  }
+  if (prefix.length == 2 &&
+      prefix[0].key == 'kinds' &&
+      prefix[0].idSelector != null &&
+      prefix[1].key == 'formats' &&
+      prefix[1].idSelector != null) {
+    return ModuleScope.format;
+  }
+  if (prefix.length == 3 &&
+      prefix[0].key == 'kinds' &&
+      prefix[0].idSelector != null &&
+      prefix[1].key == 'formats' &&
+      prefix[1].idSelector != null &&
+      prefix[2].key == 'sections' &&
+      prefix[2].idSelector != null) {
+    return ModuleScope.section;
+  }
+  if (prefix.length == 1 &&
+      prefix[0].key == 'steps' &&
+      prefix[0].idSelector != null) {
+    return ModuleScope.step;
+  }
+  if (prefix.length == 1 &&
+      prefix[0].key == 'transitions' &&
+      prefix[0].idSelector != null) {
+    return ModuleScope.transition;
+  }
+  return null;
+}
+
 ({ModuleFragmentBinding binding, String? childLeaf})?
 _resolveModuleFragmentTarget(
   List<_PathSegment> segments,
   Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments,
 ) {
-  if (moduleFragments.isEmpty) return null;
-  if (segments.length == 1 && segments.first.idSelector == null) {
-    final binding = moduleFragments[ModuleScope.workflow]?[segments.first.key];
-    if (binding != null && binding.fragment.fields.isEmpty) {
-      return (binding: binding, childLeaf: null);
+  if (moduleFragments.isEmpty || segments.last.idSelector != null) return null;
+  final directScope = _scopeForPrefix(segments.sublist(0, segments.length - 1));
+  if (directScope != null) {
+    final directBinding = moduleFragments[directScope]?[segments.last.key];
+    if (directBinding != null) {
+      return (binding: directBinding, childLeaf: null);
     }
-    return null;
   }
   if (segments.length >= 2 &&
-      segments.last.idSelector == null &&
       segments[segments.length - 2].idSelector == null) {
-    final prefix = segments.sublist(0, segments.length - 2);
-    final ModuleScope? scope;
-    if (prefix.isEmpty) {
-      scope = ModuleScope.workflow;
-    } else if (prefix.length == 1 &&
-        prefix[0].key == 'kinds' &&
-        prefix[0].idSelector != null) {
-      scope = ModuleScope.kind;
-    } else if (prefix.length == 2 &&
-        prefix[0].key == 'kinds' &&
-        prefix[0].idSelector != null &&
-        prefix[1].key == 'formats' &&
-        prefix[1].idSelector != null) {
-      scope = ModuleScope.format;
-    } else if (prefix.length == 3 &&
-        prefix[0].key == 'kinds' &&
-        prefix[0].idSelector != null &&
-        prefix[1].key == 'formats' &&
-        prefix[1].idSelector != null &&
-        prefix[2].key == 'sections' &&
-        prefix[2].idSelector != null) {
-      scope = ModuleScope.section;
-    } else if (prefix.length == 1 &&
-        prefix[0].key == 'steps' &&
-        prefix[0].idSelector != null) {
-      scope = ModuleScope.step;
-    } else if (prefix.length == 1 &&
-        prefix[0].key == 'transitions' &&
-        prefix[0].idSelector != null) {
-      scope = ModuleScope.transition;
-    } else {
-      scope = null;
-    }
-    if (scope == null) return null;
-    final fragmentKey = segments[segments.length - 2].key;
-    final binding = moduleFragments[scope]?[fragmentKey];
-    if (binding != null && binding.fragment.fields.isNotEmpty) {
-      return (binding: binding, childLeaf: segments.last.key);
+    final childScope = _scopeForPrefix(
+      segments.sublist(0, segments.length - 2),
+    );
+    if (childScope != null) {
+      final fragmentKey = segments[segments.length - 2].key;
+      final binding = moduleFragments[childScope]?[fragmentKey];
+      if (binding != null && binding.fragment.fields.isNotEmpty) {
+        return (binding: binding, childLeaf: segments.last.key);
+      }
     }
   }
   return null;
@@ -321,6 +327,9 @@ void _applyOperation(
       );
       if (fragmentTarget != null) {
         if (fragmentTarget.childLeaf == null) {
+          if (!fragmentTarget.binding.invokeWhenAbsent) {
+            fail('[modules.immutable] Field "$rawPath" is not patchable.');
+          }
           if (existing != null && existing is! YamlScalarNode) {
             fail(
               'Target "$rawPath" is not a scalar and cannot be replaced by "set".',

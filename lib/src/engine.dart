@@ -493,6 +493,12 @@ class DandoriEngine {
           ),
         ],
       );
+    } on ModuleCheckFailure catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [error.diagnostic],
+      );
     } on ModuleProjectionException catch (error) {
       return _errorResult(
         code: 1,

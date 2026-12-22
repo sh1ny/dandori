@@ -4138,15 +4138,23 @@ class _WorkflowCompiler {
     if (_pendingFragmentValidations.isNotEmpty) {
       final workflowView = workflowViewForModule(workflow);
       for (final item in _pendingFragmentValidations) {
-        final diag = item.binding.fragment.validate!(
-          workflowView,
-          item.definitionPath,
-          item.value,
-        );
+        final fullPath = item.definitionPath.isEmpty
+            ? item.binding.fragment.key
+            : '${item.definitionPath}.${item.binding.fragment.key}';
+        final Diagnostic? diag;
+        try {
+          diag = item.binding.fragment.validate!(
+            workflowView,
+            item.definitionPath,
+            item.value,
+          );
+        } catch (error) {
+          final msg = error is FormatException ? error.message : '$error';
+          throw FormatException(
+            '${item.location}: module "${item.binding.moduleId}" field "$fullPath": $msg',
+          );
+        }
         if (diag != null) {
-          final fullPath = item.definitionPath.isEmpty
-              ? item.binding.fragment.key
-              : '${item.definitionPath}.${item.binding.fragment.key}';
           final diagLoc = diag.location == item.location
               ? item.location
               : '${item.location} (${diag.location})';
@@ -4155,7 +4163,7 @@ class _WorkflowCompiler {
               ? 'field "$fullPath"'
               : 'field "$fullPath" (${diag.field})';
           throw FormatException(
-            '[${diag.rule}] $diagLoc: module "${item.binding.moduleId}" $diagField: ${diag.reason}',
+            '[${diag.rule}] $diagLoc: module "${item.binding.moduleId}" $diagField: ${diag.reason} Repair: ${diag.repair}',
           );
         }
       }

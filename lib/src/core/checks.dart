@@ -1005,6 +1005,14 @@ bool isValidModuleJsonValue(Object? value) {
   return false;
 }
 
+/// Thrown when a module snapshot check crashes with an unhandled exception,
+/// distinct from a check returning a refusal [Diagnostic].
+class ModuleCheckFailure implements Exception {
+  const ModuleCheckFailure(this.diagnostic);
+
+  final Diagnostic diagnostic;
+}
+
 RegisteredCheck _adaptModuleCheck(
   String moduleId,
   String checkName,
@@ -1026,13 +1034,15 @@ RegisteredCheck _adaptModuleCheck(
               ),
             );
           } catch (error) {
-            return Diagnostic(
-              location: ctx.id,
-              field: checkName,
-              rule: 'modules.check_failed',
-              reason:
-                  'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
-              repair: 'Fix the module check implementation.',
+            throw ModuleCheckFailure(
+              Diagnostic(
+                location: ctx.id,
+                field: checkName,
+                rule: 'modules.check_failed',
+                reason:
+                    'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
+                repair: 'Fix the module check implementation.',
+              ),
             );
           }
         },

@@ -689,13 +689,18 @@ GraphSnapshot analyzeGraph(
         if (!ranChecks.add(checkName)) continue;
         final reg = effectiveRegistry.lookup(checkName);
         if (reg.stateInvariant && reg.snapshot != null) {
-          final diag = reg.snapshot!(
-            SnapshotCheckContext(
-              graph: provisional,
-              id: id,
-              action: transition.action,
-            ),
-          );
+          Diagnostic? diag;
+          try {
+            diag = reg.snapshot!(
+              SnapshotCheckContext(
+                graph: provisional,
+                id: id,
+                action: transition.action,
+              ),
+            );
+          } on ModuleCheckFailure catch (failure) {
+            diag = failure.diagnostic;
+          }
           if (diag != null) {
             diagnostics.add(diag);
           }

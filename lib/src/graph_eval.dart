@@ -170,17 +170,22 @@ Future<GateEvalResult> evaluateGate({
     if (core != null) {
       if (core.requiresInteractiveTerminal) continue;
       if (core.snapshot != null) {
-        final diag = core.snapshot!(
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: transition.action,
-            actor: actor,
-            terminal: terminal,
-            edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
-            inputEvidence: inputEvidence,
-          ),
-        );
+        final Diagnostic? diag;
+        try {
+          diag = core.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              actor: actor,
+              terminal: terminal,
+              edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
+              inputEvidence: inputEvidence,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          return (passed: false, reason: null, error: failure.diagnostic);
+        }
         final rawBool = diag == null;
         final effective = check.negated ? !rawBool : rawBool;
         if (!effective) {

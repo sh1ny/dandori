@@ -337,8 +337,12 @@ transitions:
       throwsA(
         isA<FormatException>().having(
           (e) => e.message,
-          'absent decoder throw names field and file',
-          allOf(contains('requiredFlag'), contains('fiction.yaml')),
+          'absent decoder throw names field, module and file',
+          allOf(
+            contains('boom'),
+            contains('requiredFlag'),
+            contains('fiction.yaml'),
+          ),
         ),
       ),
     );
@@ -830,6 +834,167 @@ transitions:
     expect(
       (jsonDecode(failed.out) as Fields)['errors'],
       contains(containsPair('rule', 'modules.undeclared_slot')),
+    );
+  });
+
+  test('negated gate check that throws fails the transition without writing', () async {
+    final crashMod = WorkflowModule(
+      id: 'crash-gate',
+      checks: {
+        'blocked': ModuleCheck(
+          snapshot: (_) => throw StateError('blocked check crashed'),
+        ),
+      },
+    );
+    final yaml =
+        '${chapter.replaceFirst('to: checking}', 'to: checking, gates: [g1]}')}modules: [crash-gate]\ngates:\n  - id: g1\n    checks: [{id: c1, name: "!blocked"}]\n';
+    final b = Book(
+      await loadWorkflow(project: source(yaml), modules: [crashMod]),
+    );
+    await b.run(createChapter());
+    final writesBefore = b.s.store.writes;
+    final beforeStatus = b.item.fields['status'];
+    final res = await b.move('submit', agent: author, code: 1);
+    final err =
+        ((jsonDecode(res.out) as Fields)['errors'] as List).single as Fields;
+    expect(err['rule'], 'modules.check_failed');
+    expect(err['reason'], allOf(contains('crash-gate'), contains('blocked')));
+    expect(b.s.store.writes, writesBefore);
+    expect(b.item.fields['status'], beforeStatus);
+  });
+
+  test('ModuleFragment with no declared fields cannot be patched at workflow or step scope', () async {
+    final unpatchable = WorkflowModule(
+      id: 'seal-mod',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'badge',
+          decode: (node) => node.value as String,
+        ),
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'badge',
+          decode: (node) => node.value as String,
+        ),
+      ],
+    );
+    final wfYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\nbadge: GOLD')}modules: [seal-mod]\n';
+    await expectLater(
+      loadWorkflow(
+        project: source(wfYaml),
+        modules: [unpatchable],
+        patches: [layer('  - {op: set, path: badge, value: SILVER}')],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unpatchable workflow fragment',
+          allOf(
+            contains('modules.immutable'),
+            contains('team.yaml'),
+            contains('badge'),
+          ),
+        ),
+      ),
+    );
+
+    final stepYaml =
+        '${chapter.replaceFirst('status: draft}', 'status: draft, badge: GOLD}')}modules: [seal-mod]\n';
+    await expectLater(
+      loadWorkflow(
+        project: source(stepYaml),
+        modules: [unpatchable],
+        patches: [
+          layer(
+            '  - {op: set, path: "steps[id=writing].badge", value: SILVER}',
+          ),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unpatchable step fragment',
+          allOf(
+            contains('modules.immutable'),
+            contains('team.yaml'),
+            contains('badge'),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('fragment validate failures include location, module, field, reason and repair', () async {
+    final diagValidateMod = WorkflowModule(
+      id: 'vdiag',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'ref',
+          fields: const {'target': ModuleField(type: String, required: true)},
+          decode: (node) => (node.value as Map)['target'] as String,
+          validate: (_, path, _) => Diagnostic(
+            location: path.isEmpty ? 'workflow' : path,
+            field: 'target',
+            rule: 'vdiag.bad_ref',
+            reason: 'Missing target step',
+            repair: 'Point target at a declared step.',
+          ),
+        ),
+      ],
+    );
+    final yaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\nref: {target: nope}')}modules: [vdiag]\n';
+    await expectLater(
+      loadWorkflow(project: source(yaml), modules: [diagValidateMod]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'validate diagnostic',
+          allOf(
+            contains('vdiag.bad_ref'),
+            contains('fiction.yaml'),
+            contains('vdiag'),
+            contains('ref'),
+            contains('target'),
+            contains('Missing target step'),
+            contains('Point target at a declared step.'),
+          ),
+        ),
+      ),
+    );
+
+    final throwValidateMod = WorkflowModule(
+      id: 'vthrow',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'ref',
+          fields: const {'target': ModuleField(type: String, required: true)},
+          decode: (node) => (node.value as Map)['target'] as String,
+          validate: (_, _, _) => throw StateError('validator crashed'),
+        ),
+      ],
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source(yaml.replaceFirst('[vdiag]', '[vthrow]')),
+        modules: [throwValidateMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'validate throw',
+          allOf(
+            contains('fiction.yaml'),
+            contains('vthrow'),
+            contains('ref'),
+            contains('validator crashed'),
+          ),
+        ),
+      ),
     );
   });
 }
