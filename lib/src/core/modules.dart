@@ -8,13 +8,51 @@ import '../yaml_subset.dart';
 /// Supported output targets for [ModuleDescription] projections.
 enum ModuleTarget { show, next, waiting, prime }
 
+/// Supported definition scopes for [ModuleFragment] schema declarations.
+enum ModuleScope { workflow, kind, format, section, step, transition }
+
 /// Narrow, read-only view of a compiled workflow exposed to module callbacks.
 abstract interface class ModuleWorkflowView {
   String get id;
 
-  /// Returns the decoded plain JSON-like value for [key] under [moduleId], or
-  /// `null` when absent.
-  Object? extension(String moduleId, String key);
+  /// Returns the decoded plain JSON-like value for [key] under [moduleId] at
+  /// optional definition [path], or `null` when absent.
+  Object? extension(String moduleId, String key, {String? path});
+}
+
+/// Child field schema declaration inside a [ModuleFragment].
+class ModuleField {
+  const ModuleField({
+    required this.type,
+    this.required = false,
+    this.patchable = false,
+  });
+
+  final Type type;
+  final bool required;
+  final bool patchable;
+}
+
+/// Scoped schema fragment contributed by a [WorkflowModule].
+class ModuleFragment {
+  const ModuleFragment({
+    required this.scope,
+    required this.key,
+    this.fields = const {},
+    required this.decode,
+    this.validate,
+  });
+
+  final ModuleScope scope;
+  final String key;
+  final Map<String, ModuleField> fields;
+  final Object? Function(ModuleSchemaNode node) decode;
+  final Diagnostic? Function(
+    ModuleWorkflowView workflow,
+    String path,
+    Object? value,
+  )?
+  validate;
 }
 
 /// Narrow, read-only graph entry exposed to module callbacks.
@@ -193,7 +231,9 @@ class ModuleRule {
 class WorkflowModule {
   const WorkflowModule({
     required this.id,
+    this.depends = const [],
     this.workflowFields = const {},
+    this.fragments = const [],
     this.sectionValidators = const {},
     this.checks = const {},
     this.readSteps = const {},
@@ -202,13 +242,77 @@ class WorkflowModule {
   });
 
   final String id;
+  final List<String> depends;
   final Map<String, Object? Function(ModuleSchemaNode node)> workflowFields;
+  final List<ModuleFragment> fragments;
   final Map<String, Object? Function(ModuleSectionContext context)>
   sectionValidators;
   final Map<String, ModuleCheck> checks;
   final Map<String, ModuleReadStep> readSteps;
   final List<ModuleDescription> descriptions;
   final List<ModuleRule> primeRules;
+}
+
+/// Compiled ownership entry for one scoped module fragment.
+typedef ModuleFragmentBinding = ({
+  String moduleId,
+  ModuleFragment fragment,
+  bool invokeWhenAbsent,
+});
+
+/// Builds a scope-indexed lookup of module fragments (including legacy
+/// [WorkflowModule.workflowFields] mapped to [ModuleScope.workflow]),
+/// rejecting duplicate owners and collisions with [coreKeysByScope].
+Map<ModuleScope, Map<String, ModuleFragmentBinding>> buildModuleFragmentIndex(
+  List<WorkflowModule> selected, {
+  Map<ModuleScope, Set<String>> coreKeysByScope = const {},
+  String? locationPrefix,
+}) {
+  final byScope = <ModuleScope, Map<String, ModuleFragmentBinding>>{
+    for (final scope in ModuleScope.values)
+      scope: <String, ModuleFragmentBinding>{},
+  };
+  void register(
+    String moduleId,
+    ModuleFragment fragment, {
+    required bool invokeWhenAbsent,
+  }) {
+    final coreKeys = coreKeysByScope[fragment.scope] ?? const <String>{};
+    final scopeMap = byScope[fragment.scope]!;
+    if (coreKeys.contains(fragment.key) || scopeMap.containsKey(fragment.key)) {
+      final prefix = locationPrefix == null ? '' : '$locationPrefix: ';
+      throw FormatException(
+        '$prefix[modules.duplicate_owner] Duplicate ${fragment.scope.name} field "${fragment.key}" registered by module "$moduleId".',
+      );
+    }
+    scopeMap[fragment.key] = (
+      moduleId: moduleId,
+      fragment: fragment,
+      invokeWhenAbsent: invokeWhenAbsent,
+    );
+  }
+
+  for (final module in selected) {
+    for (final entry in module.workflowFields.entries) {
+      register(
+        module.id,
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: entry.key,
+          decode: entry.value,
+        ),
+        invokeWhenAbsent: true,
+      );
+    }
+    for (final fragment in module.fragments) {
+      register(module.id, fragment, invokeWhenAbsent: false);
+    }
+  }
+
+  return Map<ModuleScope, Map<String, ModuleFragmentBinding>>.unmodifiable({
+    for (final entry in byScope.entries)
+      entry.key: Map<String, ModuleFragmentBinding>.unmodifiable(entry.value),
+  });
 }
 
 /// Strict module identifier pattern (lowercase kebab-case).
@@ -273,6 +377,19 @@ List<WorkflowModule> resolveModuleSelection({
     byId[module.id] = module;
   }
 
+  void checkDependencies(List<WorkflowModule> selected) {
+    final selectedIds = {for (final m in selected) m.id};
+    for (final module in selected) {
+      for (final dep in module.depends) {
+        if (!selectedIds.contains(dep)) {
+          throw FormatException(
+            '${baseDocument.sourceName}:${baseDocument.line}: [modules.missing_dependency] Module "${module.id}" requires unselected module "$dep" in "modules".',
+          );
+        }
+      }
+    }
+  }
+
   final modulesNode = baseDocument['modules'];
   if (modulesNode == null) {
     final selected = <WorkflowModule>[];
@@ -291,6 +408,7 @@ List<WorkflowModule> resolveModuleSelection({
       }
       selected.add(module);
     }
+    checkDependencies(selected);
     return List<WorkflowModule>.unmodifiable(selected);
   }
 
@@ -328,5 +446,6 @@ List<WorkflowModule> resolveModuleSelection({
     selected.add(module);
   }
 
+  checkDependencies(selected);
   return List<WorkflowModule>.unmodifiable(selected);
 }

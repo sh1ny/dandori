@@ -388,4 +388,165 @@ transitions:
       expect(s.snapshot(), snapshotBefore);
     },
   );
+
+  test('decoder diagnostics keep location, module, field and repair and reject non-plain values', () async {
+    final diagMod = WorkflowModule(
+      id: 'diagmod',
+      workflowFields: {
+        'tag': (node) => const Diagnostic(
+          location: 'custom-loc',
+          field: 'innerTag',
+          rule: 'diag.bad',
+          reason: 'bad stage',
+          repair: 'Use a valid stage name.',
+        ),
+      },
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, diagmod]'),
+        catalog: [press(), diagMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'full diagnostic metadata',
+          allOf(
+            contains('diag.bad'),
+            contains('fiction.yaml'),
+            contains('custom-loc'),
+            contains('diagmod'),
+            contains('tag'),
+            contains('innerTag'),
+            contains('Use a valid stage name.'),
+          ),
+        ),
+      ),
+    );
+
+    for (final badValue in [Future<String>.value('x'), DateTime.utc(2026)]) {
+      final badMod = WorkflowModule(
+        id: 'badval',
+        workflowFields: {'badField': (_) => badValue},
+      );
+      await expectLater(
+        loadPress(
+          yaml: newsroom.replaceFirst('[press]', '[press, badval]'),
+          catalog: [press(), badMod],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'invalid value',
+            allOf(
+              contains('modules.invalid_value'),
+              contains('badval'),
+              contains('badField'),
+            ),
+          ),
+        ),
+      );
+    }
+  });
+
+  test('explicit module dependencies and second-pass fragment reference validation run at load', () async {
+    final base = WorkflowModule(
+      id: 'base',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'slot',
+          fields: const {'name': ModuleField(type: String, required: true)},
+          decode: (node) => (node.value as Map)['name'] as String,
+        ),
+      ],
+    );
+    final consumer = WorkflowModule(
+      id: 'consumer',
+      depends: const ['base'],
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'defaultSlot',
+          fields: const {'target': ModuleField(type: String, required: true)},
+          decode: (node) => (node.value as Map)['target'] as String,
+          validate: (workflow, path, value) {
+            final target = value as String;
+            final found = workflow.extension(
+              'base',
+              'slot',
+              path: 'steps[id=$target]',
+            );
+            if (found == null) {
+              return Diagnostic(
+                location: path,
+                field: 'target',
+                rule: 'consumer.missing_slot',
+                reason: 'Referenced step "$target" has no slot.',
+                repair: 'Add a slot to step "$target".',
+              );
+            }
+            return null;
+          },
+        ),
+      ],
+    );
+
+    // Missing dependency fails without implicit selection.
+    await expectLater(
+      loadWorkflow(
+        project: source('${chapter}modules: [consumer]\n'),
+        modules: [base, consumer],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'missing dependency',
+          allOf(
+            contains('modules.missing_dependency'),
+            contains('consumer'),
+            contains('base'),
+          ),
+        ),
+      ),
+    );
+
+    // Forward reference from workflow to step succeeds when target exists.
+    final goodYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\ndefaultSlot: {target: checking}').replaceFirst('status: checking}', 'status: checking, slot: {name: main}}')}modules: [base, consumer]\n';
+    final loaded = await loadWorkflow(
+      project: source(goodYaml),
+      modules: [base, consumer],
+    );
+    expect(
+      loaded.codec.workflow.extension('consumer', 'defaultSlot'),
+      'checking',
+    );
+    expect(
+      loaded.codec.workflow.extension(
+        'base',
+        'slot',
+        path: 'steps[id=checking]',
+      ),
+      'main',
+    );
+
+    // Missing forward target fails in second pass.
+    final badYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\ndefaultSlot: {target: writing}')}modules: [base, consumer]\n';
+    await expectLater(
+      loadWorkflow(project: source(badYaml), modules: [base, consumer]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'missing reference',
+          allOf(
+            contains('consumer.missing_slot'),
+            contains('consumer'),
+            contains('defaultSlot'),
+          ),
+        ),
+      ),
+    );
+  });
 }

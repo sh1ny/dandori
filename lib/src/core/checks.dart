@@ -951,8 +951,8 @@ class _ImmutableWorkflowView implements ModuleWorkflowView {
   String get id => _workflow.id ?? '';
 
   @override
-  Object? extension(String moduleId, String key) =>
-      _workflow.extension(moduleId, key);
+  Object? extension(String moduleId, String key, {String? path}) =>
+      _workflow.extension(moduleId, key, path: path);
 }
 
 class _ImmutableGraphView implements ModuleGraphView {

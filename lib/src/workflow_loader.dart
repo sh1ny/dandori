@@ -270,6 +270,15 @@ const Set<String> _editRuleKeys = {
 };
 const Set<String> _readStepKeys = {'id', 'step', 'steps'};
 
+const Map<ModuleScope, Set<String>> coreKeysByScope = {
+  ModuleScope.workflow: _workflowTopLevelKeys,
+  ModuleScope.kind: _kindKeys,
+  ModuleScope.format: _formatKeys,
+  ModuleScope.section: _sectionKeys,
+  ModuleScope.step: _stepKeys,
+  ModuleScope.transition: _transitionKeys,
+};
+
 /// Copies [source] bytes defensively so caller mutations cannot affect loading.
 WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     (name: source.name, bytes: Uint8List.fromList(source.bytes));
@@ -1117,75 +1126,156 @@ class _WorkflowCompiler {
     return out;
   }
 
-  _CompiledIntermediate compile() {
-    final moduleFieldOwners =
-        <
-          String,
-          ({String moduleId, Object? Function(ModuleSchemaNode) decoder})
-        >{};
-    for (final module in selectedModules) {
-      for (final entry in module.workflowFields.entries) {
-        final key = entry.key;
-        if (_workflowTopLevelKeys.contains(key) ||
-            moduleFieldOwners.containsKey(key)) {
-          _failAt(
-            root.sourceName,
-            root.lineOf(key),
-            '[modules.duplicate_owner] Duplicate workflow field "$key" registered by module "${module.id}".',
-          );
-        }
-        moduleFieldOwners[key] = (moduleId: module.id, decoder: entry.value);
-      }
+  late final Map<ModuleScope, Map<String, ModuleFragmentBinding>>
+  _fragmentsByScope = buildModuleFragmentIndex(
+    selectedModules,
+    coreKeysByScope: coreKeysByScope,
+    locationPrefix: '${root.sourceName}:${root.line}',
+  );
+  final Map<String, Map<String, Map<String, Object?>>> _scopedExtensions = {};
+  final List<
+    ({
+      ModuleFragmentBinding binding,
+      String definitionPath,
+      String location,
+      Object? value,
+    })
+  >
+  _pendingFragmentValidations = [];
+
+  bool _isPlainModuleData(Object? value) {
+    if (value == null || value is bool || value is String) return true;
+    if (value is num) return value.isFinite;
+    if (value is List) return value.every(_isPlainModuleData);
+    if (value is Set) return value.every(_isPlainModuleData);
+    if (value is Map) {
+      return value.entries.every(
+        (e) => e.key is String && _isPlainModuleData(e.value),
+      );
     }
-    final allowedTopLevelKeys = {
-      ..._workflowTopLevelKeys,
-      ...moduleFieldOwners.keys,
-    };
-    for (final key in root.entries.keys) {
-      if (!allowedTopLevelKeys.contains(key)) {
+    return false;
+  }
+
+  void _compileScopeFragments({
+    required ModuleScope scope,
+    required YamlMapNode map,
+    required String definitionPath,
+    required Set<String> coreKeys,
+    required String context,
+  }) {
+    final scopeFragments =
+        _fragmentsByScope[scope] ?? const <String, ModuleFragmentBinding>{};
+    final allowedKeys = {...coreKeys, ...scopeFragments.keys};
+    for (final key in map.entries.keys) {
+      if (!allowedKeys.contains(key)) {
         _failAt(
-          root.sourceName,
-          root.lineOf(key),
-          '[modules.unknown_field] Unknown key "$key" in workflow document.',
+          map.sourceName,
+          map.lineOf(key),
+          '[modules.unknown_field] Unknown key "$key" in $context.',
         );
       }
     }
-    final extensionsByModule = <String, Map<String, Object?>>{};
-    for (final entry in moduleFieldOwners.entries) {
+    for (final entry in scopeFragments.entries) {
       final key = entry.key;
-      final owner = entry.value;
-      final node = root[key];
-      final location = node?.location ?? '${root.sourceName}:${root.line}';
+      final binding = entry.value;
+      final node = map[key];
+      if (node == null && !binding.invokeWhenAbsent) continue;
+      final fullPath = definitionPath.isEmpty ? key : '$definitionPath.$key';
+      final location = node?.location ?? '${map.sourceName}:${map.line}';
+      if (node != null && binding.fragment.fields.isNotEmpty) {
+        if (node is! YamlMapNode) {
+          _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
+        }
+        final fields = binding.fragment.fields;
+        for (final childKey in node.entries.keys) {
+          if (!fields.containsKey(childKey)) {
+            _failAt(
+              node.sourceName,
+              node.lineOf(childKey),
+              '[modules.unknown_field] Unknown key "$childKey" in "$fullPath".',
+            );
+          }
+        }
+        for (final fEntry in fields.entries) {
+          final childKey = fEntry.key;
+          final fieldSpec = fEntry.value;
+          final childNode = node[childKey];
+          if (childNode == null) {
+            if (fieldSpec.required) {
+              _fail(
+                node,
+                '[modules.missing_field] Missing required key "$childKey" in "$fullPath".',
+              );
+            }
+            continue;
+          }
+          if (childNode is! YamlScalarNode ||
+              childNode.value.runtimeType != fieldSpec.type) {
+            _fail(
+              childNode,
+              '[modules.type] Field "$childKey" in "$fullPath" must be ${fieldSpec.type}.',
+            );
+          }
+        }
+      }
       final schemaNode = ModuleSchemaNode(
         value: node?.toPlain(),
         location: location,
-        path: key,
-        sourceName: node?.sourceName ?? root.sourceName,
-        line: node?.line ?? root.line,
+        path: fullPath,
+        sourceName: node?.sourceName ?? map.sourceName,
+        line: node?.line ?? map.line,
       );
       final Object? decoded;
       try {
-        decoded = owner.decoder(schemaNode);
+        decoded = binding.fragment.decode(schemaNode);
       } catch (error) {
         final msg = error is FormatException ? error.message : '$error';
         throw FormatException(
-          '$location: module "${owner.moduleId}" field "$key": $msg',
+          '$location: module "${binding.moduleId}" field "$fullPath": $msg',
         );
       }
       if (decoded is Diagnostic) {
+        final diagLoc = decoded.location == location
+            ? location
+            : '$location (${decoded.location})';
+        final diagField = (decoded.field == null || decoded.field == key)
+            ? 'field "$fullPath"'
+            : 'field "$fullPath" (${decoded.field})';
         throw FormatException(
-          '[${decoded.rule}] $location: module "${owner.moduleId}" field "$key": ${decoded.reason}',
+          '[${decoded.rule}] $diagLoc: module "${binding.moduleId}" $diagField: ${decoded.reason} Repair: ${decoded.repair}',
         );
       }
       if (decoded != null) {
-        extensionsByModule.putIfAbsent(owner.moduleId, () => {})[key] =
-            freezeModuleValue(decoded);
+        if (!_isPlainModuleData(decoded)) {
+          throw FormatException(
+            '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}.',
+          );
+        }
+        final frozen = freezeModuleValue(decoded);
+        _scopedExtensions
+                .putIfAbsent(binding.moduleId, () => {})
+                .putIfAbsent(key, () => {})[definitionPath] =
+            frozen;
+        if (binding.fragment.validate != null) {
+          _pendingFragmentValidations.add((
+            binding: binding,
+            definitionPath: definitionPath,
+            location: location,
+            value: frozen,
+          ));
+        }
       }
     }
-    final workflowExtensions = Map<String, Map<String, Object?>>.unmodifiable({
-      for (final entry in extensionsByModule.entries)
-        entry.key: Map<String, Object?>.unmodifiable(entry.value),
-    });
+  }
+
+  _CompiledIntermediate compile() {
+    _compileScopeFragments(
+      scope: ModuleScope.workflow,
+      map: root,
+      definitionPath: '',
+      coreKeys: _workflowTopLevelKeys,
+      context: 'workflow document',
+    );
 
     final schemaNode = root['schema'];
     final schema = _reqInt(root, 'schema');
@@ -1747,8 +1837,14 @@ class _WorkflowCompiler {
 
     for (final item in kindsNode.items) {
       final kmap = _asMap(item, 'kind');
-      _checkClosedKeys(kmap, _kindKeys, 'kind');
       final id = _reqId(kmap, 'id', 'kind');
+      _compileScopeFragments(
+        scope: ModuleScope.kind,
+        map: kmap,
+        definitionPath: 'kinds[id=$id]',
+        coreKeys: _kindKeys,
+        context: 'kind "$id"',
+      );
       if (kindsById.containsKey(id)) {
         _fail(kmap, 'Duplicate kind ID "$id".');
       }
@@ -1807,8 +1903,14 @@ class _WorkflowCompiler {
       final seenFormatNums = <int>{};
       for (final fItem in formatsNode.items) {
         final fmap = _asMap(fItem, 'kind "$id" format');
-        _checkClosedKeys(fmap, _formatKeys, 'format in kind "$id"');
         final fid = _reqId(fmap, 'id', 'format');
+        _compileScopeFragments(
+          scope: ModuleScope.format,
+          map: fmap,
+          definitionPath: 'kinds[id=$id].formats[id=$fid]',
+          coreKeys: _formatKeys,
+          context: 'format in kind "$id"',
+        );
         if (formatsById.containsKey(fid)) {
           _fail(fmap, 'Duplicate format ID "$fid" across kinds.');
         }
@@ -1908,8 +2010,14 @@ class _WorkflowCompiler {
         final seenSecNames = <String>{};
         for (final sItem in sectionsNode.items) {
           final smap = _asMap(sItem, 'format "$fid" section');
-          _checkClosedKeys(smap, _sectionKeys, 'format "$fid" section');
           final sid = _reqId(smap, 'id', 'format "$fid" section');
+          _compileScopeFragments(
+            scope: ModuleScope.section,
+            map: smap,
+            definitionPath: 'kinds[id=$id].formats[id=$fid].sections[id=$sid]',
+            coreKeys: _sectionKeys,
+            context: 'format "$fid" section',
+          );
           if (sectionById.containsKey(sid)) {
             _fail(smap, 'Duplicate section ID "$sid" in format "$fid".');
           }
@@ -2475,8 +2583,14 @@ class _WorkflowCompiler {
 
     for (final item in stepsNode.items) {
       final smap = _asMap(item, 'step');
-      _checkClosedKeys(smap, _stepKeys, 'step');
       final id = _reqId(smap, 'id', 'step');
+      _compileScopeFragments(
+        scope: ModuleScope.step,
+        map: smap,
+        definitionPath: 'steps[id=$id]',
+        coreKeys: _stepKeys,
+        context: 'step',
+      );
       if (stepsById.containsKey(id)) {
         _fail(smap, 'Duplicate step ID "$id".');
       }
@@ -3053,8 +3167,14 @@ class _WorkflowCompiler {
 
     for (final item in transitionsNode.items) {
       final tmap = _asMap(item, 'transition');
-      _checkClosedKeys(tmap, _transitionKeys, 'transition');
       final tid = _reqId(tmap, 'id', 'transition');
+      _compileScopeFragments(
+        scope: ModuleScope.transition,
+        map: tmap,
+        definitionPath: 'transitions[id=$tid]',
+        coreKeys: _transitionKeys,
+        context: 'transition',
+      );
       if (!seenTransitionIds.add(tid)) {
         _fail(tmap, 'Duplicate transition ID "$tid".');
       }
@@ -3931,6 +4051,23 @@ class _WorkflowCompiler {
       );
     }
 
+    final frozenScopedExtensions =
+        Map<String, Map<String, Map<String, Object?>>>.unmodifiable({
+          for (final modEntry in _scopedExtensions.entries)
+            modEntry.key: Map<String, Map<String, Object?>>.unmodifiable({
+              for (final keyEntry in modEntry.value.entries)
+                keyEntry.key: Map<String, Object?>.unmodifiable(keyEntry.value),
+            }),
+        });
+    final workflowExtensions = Map<String, Map<String, Object?>>.unmodifiable({
+      for (final modEntry in frozenScopedExtensions.entries)
+        modEntry.key: Map<String, Object?>.unmodifiable({
+          for (final keyEntry in modEntry.value.entries)
+            if (keyEntry.value.containsKey(''))
+              keyEntry.key: keyEntry.value[''],
+        }),
+    });
+
     final workflow = Workflow(
       id: workflowId,
       formatVersion: formatVersion,
@@ -3978,8 +4115,35 @@ class _WorkflowCompiler {
         policySources,
       ),
       extensions: workflowExtensions,
+      scopedExtensions: frozenScopedExtensions,
       fromYaml: true,
     );
+
+    if (_pendingFragmentValidations.isNotEmpty) {
+      final workflowView = workflowViewForModule(workflow);
+      for (final item in _pendingFragmentValidations) {
+        final diag = item.binding.fragment.validate!(
+          workflowView,
+          item.definitionPath,
+          item.value,
+        );
+        if (diag != null) {
+          final fullPath = item.definitionPath.isEmpty
+              ? item.binding.fragment.key
+              : '${item.definitionPath}.${item.binding.fragment.key}';
+          final diagLoc = diag.location == item.location
+              ? item.location
+              : '${item.location} (${diag.location})';
+          final diagField =
+              (diag.field == null || diag.field == item.binding.fragment.key)
+              ? 'field "$fullPath"'
+              : 'field "$fullPath" (${diag.field})';
+          throw FormatException(
+            '[${diag.rule}] $diagLoc: module "${item.binding.moduleId}" $diagField: ${diag.reason}',
+          );
+        }
+      }
+    }
 
     return _CompiledIntermediate(
       workflow: workflow,

@@ -397,6 +397,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     ratingScales: workflow.ratingScales,
     policySources: workflow.policySources,
     extensions: workflow.extensions,
+    scopedExtensions: workflow.scopedExtensions,
     fromYaml: workflow.fromYaml,
   );
   return (

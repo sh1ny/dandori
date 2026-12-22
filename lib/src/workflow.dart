@@ -756,6 +756,7 @@ class Workflow {
     this.ratingScales = const [],
     this.policySources = const [],
     this.extensions = const {},
+    this.scopedExtensions = const {},
     this.fromYaml = false,
   });
 
@@ -795,11 +796,22 @@ class Workflow {
   final List<RatingScaleSpec> ratingScales;
   final List<({String name, String sha256})> policySources;
   final Map<String, Map<String, Object?>> extensions;
+  final Map<String, Map<String, Map<String, Object?>>> scopedExtensions;
   final bool fromYaml;
 
-  /// Returns the decoded plain JSON-like value for [key] under [moduleId], or
-  /// `null` when absent.
-  Object? extension(String moduleId, String key) => extensions[moduleId]?[key];
+  /// Returns the decoded plain JSON-like value for [key] under [moduleId] at
+  /// optional definition [path], or `null` when absent.
+  Object? extension(String moduleId, String key, {String? path}) {
+    final targetPath = path ?? '';
+    final scoped = scopedExtensions[moduleId]?[key];
+    if (scoped != null && scoped.containsKey(targetPath)) {
+      return scoped[targetPath];
+    }
+    if (targetPath.isEmpty) {
+      return extensions[moduleId]?[key];
+    }
+    return null;
+  }
 
   ReviewerSpec? reviewerById(String id) {
     for (final r in reviewers) {
@@ -976,5 +988,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       ratingScales: workflow.ratingScales,
       policySources: workflow.policySources,
       extensions: workflow.extensions,
+      scopedExtensions: workflow.scopedExtensions,
       fromYaml: workflow.fromYaml,
     );
