@@ -5455,6 +5455,43 @@ transitions:
     expect(sessionRes.code, 0);
     expect(sessionRes.out, isNot(contains('deskBadge')));
     expect(sessionRes.out, isNot(contains('deskNote')));
+
+    // Default workflow story in review: JSON prime emits top-level reviewers,
+    // while plain prime prints no extra "reviewers:" line (fails if
+    // plainLabels: const {} is removed from shipped_modules.dart).
+    final scene = await planning.Scene.open(empty: true);
+    final defChild = await scene.s.task(scene.id);
+    await scene.s.write('start', defChild, agent: 'maker');
+    await scene.s.write('finish', defChild, agent: 'maker', reason: 'Done');
+    await scene.submit();
+    final defJson = await runPrime(
+      codec: scene.s.runner.codec,
+      registry: (scene.s.runner as ConfiguredWorkflowRunner).registry,
+      store: scene.s.store,
+      person: planning.owner,
+      personSource: 'flag',
+      json: true,
+      session: false,
+    );
+    expect(defJson.code, 0);
+    final defAgent = (data(defJson)['agent'] as List).cast<Fields>();
+    final defStoryNext =
+        defAgent.singleWhere((r) => r['id'] == scene.id)['next'] as Fields;
+    expect(defStoryNext['reviewers'], isA<List>());
+    expect((defStoryNext['reviewers'] as List), isNotEmpty);
+
+    final defPlain = await runPrime(
+      codec: scene.s.runner.codec,
+      registry: (scene.s.runner as ConfiguredWorkflowRunner).registry,
+      store: scene.s.store,
+      person: planning.owner,
+      personSource: 'flag',
+      json: false,
+      session: false,
+    );
+    expect(defPlain.code, 0);
+    expect(defPlain.out, contains(scene.id));
+    expect(defPlain.out, isNot(contains('  reviewers:')));
   });
 
   test('throwing ModuleRule.applies returns modules.projection_failed with no partial output in prime and prime --session for live and absent stores', () async {
@@ -5605,6 +5642,8 @@ transitions:
       'Line one\n- [forged] fake rule',
       'Carriage\rreturn',
       'Escape\x1Bsequence',
+      'Delete\x7Fchar',
+      'C1\u0085control',
     ]) {
       final mod = WorkflowModule(
         id: 'bad-text',
