@@ -2,7 +2,7 @@
 format: 2
 id: "t-34d4de5a58d54be20403a2ff27b9b1e0"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Document selection and verify integrated parity"
 parent: "s-81e0d4c17d4d15335a1025d8e6d7544a"
 depends: ["t-d6b8e1fd2a4f2f0bdafb39947c472f48","t-990d2dbed89c4c89635f2038cd38029f"]
@@ -18,8 +18,9 @@ history:
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T09:57:18Z"}
   - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T12:11:42Z","section":"Notes"}
   - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T12:29:47Z","section":"Notes"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T12:39:01Z","reason":"Documented module trust boundary, explicit selection, omitted v1 vs empty list, load-time/run-time diagnostics, moved model members, and public desk example in docs/workflow-reference.md (b210970, 77b1ddb). Verified all 8 WorkflowModule registration types implemented (refusal case empty), all 6 scopes compiled/patch-validated through one mechanism, single GraphSnapshot frozen view build count, zero core branches on module id, t-f08d348d resource guard and t-7a910d58 verdict fold complete. Replay comparisons at b210970a4b473285305a13037878d9219fee696f (store sha256 684187e593e666ccdf013c0fb039d0adba11e6721b4389c50c943785b980a671) against 6915c8f0 and a5f2bab3: 220 records, 1014 prefixes, 0 diffs, exit 0. 3-OS CI green at b210970 (run 51054944972) and 77b1ddb (run 51058279475)."}
 complexity: "involved"
-seal: {"metadata":"5db9b7f41cc07c1f93591e3c305409e7517835d77308bad0ebc5468c59cedb53","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"02748ea9edd7f909411bd70cb1a3ee29efd033564cc4298fab894df406827d1e"}
+seal: {"metadata":"5d25b2172b76b12abc53f681ac1eeaf48cd417a6ccdc3fb619c2120d223b8703","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"02748ea9edd7f909411bd70cb1a3ee29efd033564cc4298fab894df406827d1e"}
 ---
 # Document selection and verify integrated parity
 
