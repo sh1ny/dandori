@@ -1286,6 +1286,49 @@ String _formatPlainModuleValue(Object? value) {
   return escapePlainModuleValue(value);
 }
 
+void appendPlainModuleDescriptions({
+  required StringBuffer buffer,
+  required Map<String, Object?> payload,
+  required List<RegisteredDescription> descriptions,
+  String indent = '',
+}) {
+  final extensions = payload['extensions'] as Map<String, Object?>?;
+  for (final desc in descriptions) {
+    if (desc.formatPlain != null) {
+      desc.formatPlain!(buffer, payload, indent);
+      continue;
+    }
+    final labels = desc.plainLabels;
+    for (final key in desc.topLevel) {
+      final value = payload[key];
+      if (value == null) continue;
+      if (labels != null) {
+        final label = labels[key];
+        if (label == null) continue;
+        buffer.writeln(
+          '$indent${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
+        );
+      } else {
+        buffer.writeln(
+          '$indent${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
+        );
+      }
+    }
+    if (desc.namespaced.isNotEmpty && extensions != null) {
+      final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
+      if (nsMap != null) {
+        for (final key in desc.namespaced) {
+          final value = nsMap[key];
+          if (value == null) continue;
+          buffer.writeln(
+            '$indent${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
+          );
+        }
+      }
+    }
+  }
+}
+
 String renderItemPlain(
   Map<String, Object?> payload,
   GraphSnapshot graph, {

@@ -209,6 +209,7 @@ final List<RegisteredDescription> _shippedDefaultDescriptions = [
     target: ModuleTarget.prime,
     topLevel: const ['reviewers'],
     after: 'diagnosticCodes',
+    plainLabels: const {},
     describe: _describeDefaultPrimeReadReviewers,
   ),
 ];

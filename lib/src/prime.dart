@@ -11,6 +11,7 @@ import 'discovery.dart'
         RequiredInputSpec,
         actorRoleAllowsAgent,
         actorRoleLabel,
+        appendPlainModuleDescriptions,
         applyModuleDescriptions,
         buildStepSkillPayload,
         selectNextGuidanceChoice;
@@ -89,7 +90,12 @@ Future<Result> runPrime({
     'rootKinds': rootKinds,
   };
 
-  final effectiveRules = _resolvePrimeRules(workflow, registry);
+  final List<({String id, String text})> effectiveRules;
+  try {
+    effectiveRules = _resolvePrimeRules(workflow, registry);
+  } on ModuleProjectionException catch (error) {
+    return _primeErrors(code: 1, json: json, diagnostics: [error.diagnostic]);
+  }
 
   if (store == null) {
     return _formatPrimeResult(
@@ -103,6 +109,7 @@ Future<Result> runPrime({
       agent: const [],
       personOnly: const [],
       waiting: const [],
+      registry: registry,
       json: json,
       session: session,
     );
@@ -209,6 +216,7 @@ Future<Result> runPrime({
     agent: agent,
     personOnly: personOnly,
     waiting: waiting,
+    registry: registry,
     json: json,
     session: session,
   );
@@ -766,7 +774,22 @@ List<({String id, String text})> _resolvePrimeRules(
   if (registry.primeRules.isEmpty) return result;
   final byAnchor = <String, List<({String id, String text})>>{};
   for (final rule in registry.primeRules) {
-    if (!rule.applies(workflow)) continue;
+    final bool matched;
+    try {
+      matched = rule.applies(workflow);
+    } catch (error) {
+      throw ModuleProjectionException(
+        Diagnostic(
+          location: ModuleTarget.prime.name,
+          field: rule.id,
+          rule: 'modules.projection_failed',
+          reason:
+              'Module "${rule.moduleId}" prime rule "${rule.id}" failed for target "${ModuleTarget.prime.name}": $error',
+          repair: 'Fix the module prime rule predicate.',
+        ),
+      );
+    }
+    if (!matched) continue;
     byAnchor.putIfAbsent(rule.after, () => <({String id, String text})>[]).add((
       id: rule.id,
       text: rule.text,
@@ -795,6 +818,7 @@ Result _formatPrimeResult({
   required List<Map<String, Object?>> agent,
   required List<Map<String, Object?>> personOnly,
   required List<Map<String, Object?>> waiting,
+  required CheckRegistry registry,
   required bool json,
   required bool session,
 }) {
@@ -904,6 +928,12 @@ Result _formatPrimeResult({
           '  Next (${next['mode']}): ${next['reason'] ?? 'unavailable'}',
         );
       }
+      appendPlainModuleDescriptions(
+        buffer: buffer,
+        payload: next,
+        descriptions: registry.descriptionsFor(ModuleTarget.prime),
+        indent: '  ',
+      );
     }
   }
 

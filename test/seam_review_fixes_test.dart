@@ -5251,6 +5251,389 @@ transitions:
       {'desk': 'CITY'},
     );
   });
+
+  test('ModuleFragment.scalar required: true fails with modules.missing_field at all six scopes and succeeds when a patch supplies the key', () async {
+    const baseYaml = '''
+schema: 1
+type: workflow
+id: newsroom
+modules: [desk]
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: finish, from: open, to: closed}]
+''';
+
+    final expectedPaths = <ModuleScope, String>{
+      ModuleScope.workflow: 'deskCode',
+      ModuleScope.kind: 'kinds[id=note].deskCode',
+      ModuleScope.format: 'kinds[id=note].formats[id=note-v1].deskCode',
+      ModuleScope.section:
+          'kinds[id=note].formats[id=note-v1].sections[id=body].deskCode',
+      ModuleScope.step: 'steps[id=open].deskCode',
+      ModuleScope.transition: 'transitions[id=close].deskCode',
+    };
+
+    for (final scope in ModuleScope.values) {
+      final mod = WorkflowModule(
+        id: 'desk',
+        fragments: [
+          ModuleFragment(
+            scope: scope,
+            key: 'deskCode',
+            scalar: const ModuleField(
+              type: String,
+              required: true,
+              patchable: true,
+            ),
+            decode: (node) => node.value as String,
+          ),
+        ],
+      );
+      await expectLater(
+        () => loadWorkflow(
+          project: source(baseYaml, 'workflow.yaml'),
+          modules: [mod],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('workflow.yaml'),
+              contains('modules.missing_field'),
+              contains('desk'),
+              contains(expectedPaths[scope]!),
+            ),
+          ),
+        ),
+        reason: 'scope=${scope.name}',
+      );
+    }
+
+    // A patch applied before compilation can supply a required patchable scalar.
+    final patchableMod = WorkflowModule(
+      id: 'desk',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'deskCode',
+          scalar: const ModuleField(
+            type: String,
+            required: true,
+            patchable: true,
+          ),
+          decode: (node) => node.value as String,
+        ),
+      ],
+    );
+    const supplyPatch = '''
+schema: 1
+type: patch
+operations:
+  - {op: set, path: "steps[id=open].deskCode", value: CITY}
+  - {op: set, path: "steps[id=closed].deskCode", value: ARCHIVE}
+''';
+    final patchedRunner = await loadWorkflow(
+      project: source(baseYaml, 'workflow.yaml'),
+      patches: [source(supplyPatch, 'supply.yaml')],
+      modules: [patchableMod],
+    );
+    expect(
+      patchedRunner.codec.workflow.extension(
+        'desk',
+        'deskCode',
+        path: 'steps[id=open]',
+      ),
+      'CITY',
+    );
+    expect(
+      patchedRunner.codec.workflow.extension(
+        'desk',
+        'deskCode',
+        path: 'steps[id=closed]',
+      ),
+      'ARCHIVE',
+    );
+  });
+
+  test('plain prime prints ModuleTarget.prime topLevel and namespaced fields escaped without altering default plain prime or session output', () async {
+    final mod = WorkflowModule(
+      id: 'desk',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.prime,
+          topLevel: ['deskBadge'],
+          namespaced: ['deskNote'],
+          describe: (_) => (
+            topLevel: {'deskBadge': 'CITY\nFAKE'},
+            namespaced: {'deskNote': 'urgent\tcopy'},
+          ),
+        ),
+      ],
+    );
+    const yaml = '''
+schema: 1
+type: workflow
+id: newsroom
+modules: [desk]
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: finish, from: open, to: closed}]
+''';
+    final runner = await loadWorkflow(project: source(yaml), modules: [mod]);
+    final s = Project(runner);
+    await s.run([
+      'create',
+      '--kind',
+      'note',
+      '--summary',
+      'Plain prime check',
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--text-file',
+      '-',
+    ], text: '# Plain prime check\n\n## Body\n\nHello.\n');
+
+    final plain = await s.run(['prime', '--person', owner], json: false);
+    expect(plain.code, 0);
+    expect(plain.out, contains(r'  deskBadge: CITY\nFAKE'));
+    expect(plain.out, contains(r'  desk.deskNote: urgent\tcopy'));
+    expect(RegExp(r'deskBadge:').allMatches(plain.out).length, 1);
+    expect(RegExp(r'desk\.deskNote:').allMatches(plain.out).length, 1);
+
+    final jsonRes = await s.run(['prime', '--person', owner], json: true);
+    expect(jsonRes.code, 0);
+    final personOnly = (data(jsonRes)['personOnly'] as List).cast<Fields>();
+    final nextObj = personOnly.single['next'] as Fields;
+    expect(nextObj['deskBadge'], 'CITY\nFAKE');
+    expect((nextObj['extensions'] as Fields)['desk'], {
+      'deskNote': 'urgent\tcopy',
+    });
+
+    final sessionRes = await s.run([
+      'prime',
+      '--person',
+      owner,
+      '--session',
+    ], json: false);
+    expect(sessionRes.code, 0);
+    expect(sessionRes.out, isNot(contains('deskBadge')));
+    expect(sessionRes.out, isNot(contains('deskNote')));
+  });
+
+  test('throwing ModuleRule.applies returns modules.projection_failed with no partial output in prime and prime --session for live and absent stores', () async {
+    final mod = WorkflowModule(
+      id: 'boom-rules',
+      primeRules: [
+        ModuleRule(
+          id: 'broken_rule',
+          after: 'stop_on_refusal',
+          text: 'Never reached.',
+          applies: (_) => throw StateError('applies exploded'),
+        ),
+      ],
+    );
+    const yaml = '''
+schema: 1
+type: workflow
+id: newsroom
+modules: [boom-rules]
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: finish, from: open, to: closed}]
+''';
+    final runner = await loadWorkflow(project: source(yaml), modules: [mod]);
+
+    // 1. Live store (with an item)
+    final s = Project(runner);
+    final created = await s.run([
+      'create',
+      '--kind',
+      'note',
+      '--summary',
+      'Live item',
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--text-file',
+      '-',
+    ], text: '# Live item\n\n## Body\n\nText.\n');
+    expect(created.code, 0);
+
+    for (final args in [
+      ['prime', '--person', owner],
+      ['prime', '--person', owner, '--session'],
+    ]) {
+      final res = await s.run(args, json: false, code: 1);
+      expect(res.code, 1, reason: 'live args=$args');
+      expect(res.out, isEmpty, reason: 'live args=$args');
+      expect(
+        res.err,
+        allOf(
+          contains('modules.projection_failed'),
+          contains('boom-rules'),
+          contains('broken_rule'),
+          contains('prime'),
+        ),
+        reason: 'live args=$args',
+      );
+    }
+
+    final liveJson = await s.run(
+      ['prime', '--person', owner],
+      json: true,
+      code: 1,
+    );
+    expect(liveJson.code, 1);
+    final liveErrs = ((jsonDecode(liveJson.out) as Fields)['errors'] as List)
+        .cast<Fields>();
+    expect(liveErrs.single['rule'], 'modules.projection_failed');
+    expect(liveErrs.single['location'], 'prime');
+    expect(liveErrs.single['field'], 'broken_rule');
+    expect(liveErrs.single['reason'], contains('boom-rules'));
+
+    // 2. Absent store (store == null)
+    for (final sessionFlag in [false, true]) {
+      final res = await runPrime(
+        codec: runner.codec,
+        registry: (runner as ConfiguredWorkflowRunner).registry,
+        store: null,
+        person: owner,
+        personSource: 'flag',
+        json: false,
+        session: sessionFlag,
+      );
+      expect(res.code, 1, reason: 'absent session=$sessionFlag');
+      expect(res.out, isEmpty, reason: 'absent session=$sessionFlag');
+      expect(
+        res.err,
+        allOf(
+          contains('modules.projection_failed'),
+          contains('boom-rules'),
+          contains('broken_rule'),
+          contains('prime'),
+        ),
+        reason: 'absent session=$sessionFlag',
+      );
+    }
+  });
+
+  test('ModuleRule.text rejects blank text, newlines and control characters at load with modules.invalid_rule', () async {
+    const yaml = '''
+schema: 1
+type: workflow
+id: newsroom
+modules: [bad-text]
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: finish, from: open, to: closed}]
+''';
+    for (final badText in [
+      '',
+      '   ',
+      'Line one\n- [forged] fake rule',
+      'Carriage\rreturn',
+      'Escape\x1Bsequence',
+    ]) {
+      final mod = WorkflowModule(
+        id: 'bad-text',
+        primeRules: [
+          ModuleRule(
+            id: 'bad_rule',
+            after: 'stop_on_refusal',
+            text: badText,
+            applies: (_) => true,
+          ),
+        ],
+      );
+      await expectLater(
+        () => loadWorkflow(project: source(yaml), modules: [mod]),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('modules.invalid_rule'),
+              contains('bad-text'),
+              contains('bad_rule'),
+            ),
+          ),
+        ),
+        reason: 'badText=${jsonEncode(badText)}',
+      );
+    }
+  });
 }
 
 class _MainOnlyExternalCodec implements DocumentCodec {

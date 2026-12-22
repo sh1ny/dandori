@@ -1273,8 +1273,16 @@ class _WorkflowCompiler {
       final key = entry.key;
       final binding = entry.value;
       final node = map[key];
-      if (node == null && !binding.invokeWhenAbsent) continue;
       final fullPath = definitionPath.isEmpty ? key : '$definitionPath.$key';
+      if (node == null) {
+        if (binding.fragment.scalar?.required == true) {
+          _fail(
+            map,
+            '[modules.missing_field] Module "${binding.moduleId}" requires field "$fullPath".',
+          );
+        }
+        if (!binding.invokeWhenAbsent) continue;
+      }
       final location = node?.location ?? '${map.sourceName}:${map.line}';
       if (node != null && binding.fragment.scalar != null) {
         final scalarSpec = binding.fragment.scalar!;

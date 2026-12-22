@@ -1439,6 +1439,14 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         '[modules.invalid_rule] Prime rule "${rule.id}" in module "${rule.moduleId}" must match ${_safeRuleIdPattern.pattern}.',
       );
     }
+    if (rule.text.trim().isEmpty ||
+        rule.text.runes.any(
+          (rune) => rune <= 0x1F || (rune >= 0x7F && rune <= 0x9F),
+        )) {
+      throw FormatException(
+        '[modules.invalid_rule] Prime rule "${rule.id}" in module "${rule.moduleId}" text must be nonblank single-line plain text without control characters.',
+      );
+    }
     final existingRuleOwner = seenRuleIds[rule.id];
     if (existingRuleOwner != null) {
       throw FormatException(
