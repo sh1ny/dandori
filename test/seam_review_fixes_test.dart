@@ -2141,6 +2141,31 @@ transitions:
       final errs = (jsonDecode(res.out) as Fields)['errors'] as List;
       expect(errs, contains(expectedDiag), reason: label);
     }
+
+    // Invalid prefix syntax must stay exit 2 (discovery.prefix_syntax).
+    final badSyntax = await runDisk(['show', 'a']);
+    expect(badSyntax.code, 2);
+    expect(
+      (jsonDecode(badSyntax.out) as Fields)['errors'],
+      contains(containsPair('rule', 'discovery.prefix_syntax')),
+    );
+
+    // Valid prefix matching the damaged record surfaces its diagnostic.
+    final shortPrefix = articleId.substring(0, 10);
+    final hitDamaged = await runDisk(['show', shortPrefix]);
+    expect(hitDamaged.code, 1);
+    expect(
+      (jsonDecode(hitDamaged.out) as Fields)['errors'],
+      contains(expectedDiag),
+    );
+
+    // Valid prefix matching nothing stays discovery.not_found.
+    final missPrefix = await runDisk(['show', 'a-00000000']);
+    expect(missPrefix.code, 1);
+    expect(
+      (jsonDecode(missPrefix.out) as Fields)['errors'],
+      contains(containsPair('rule', 'discovery.not_found')),
+    );
   });
 
   test('replace surfaces section validator diagnostic and unregistered shape ID fails', () async {
@@ -2224,6 +2249,190 @@ transitions:
     expect(
       res.diagnostics.map((d) => d.rule),
       contains('digests.blocking_questions'),
+    );
+  });
+
+  test('cycle target-step check, review-step cycle check, and roundLimit-without-cycle are enforced', () async {
+    // 1. reviewCycleSubmit targeting a step with no cycle fails with cycles.missing_step_cycle.
+    final missingTargetCycle =
+        '${chapter.replaceFirst('    command: submit', '    command: submit\n    guards: [{id: cs, name: reviewCycleSubmit}]')}modules: [cycles]\n';
+    await expectLater(
+      loadWorkflow(project: source(missingTargetCycle)),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'reviewCycleSubmit target step missing cycle',
+          contains('cycles.missing_step_cycle'),
+        ),
+      ),
+    );
+
+    // 2. A review step with attached reviewer + release + selection but no cycle
+    // (and no reviewVerdict/reviewCycleVerdict guard) fails via validateReviewStepCycles
+    // with file and line preserved.
+    const skillBody =
+        '---\nname: rev-skill\ndescription: Review.\n---\nReview.\n';
+    final skillBytes = utf8.encode(skillBody);
+    final skillSha = sha256.convert(skillBytes).toString();
+    final missingReviewStepCycle =
+        '${chapter.replaceFirst('status: checking}', 'status: checking, selection: default, release: writing}')}'
+        'modules: [cycles, default]\n'
+        'skills:\n'
+        '  - {id: rev-skill, version: "1.0.0", directory: skills/rev-skill, sha256: $skillSha}\n'
+        'reviewers:\n'
+        '  - id: rev\n'
+        '    skill: rev-skill\n'
+        '    attachments: [{id: a1, step: checking, when: always}]\n';
+    await expectLater(
+      loadWorkflow(
+        project: source(missingReviewStepCycle),
+        resources: [(name: 'skills/rev-skill/SKILL.md', bytes: skillBytes)],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'validateReviewStepCycles',
+          allOf(
+            contains('fiction.yaml:'),
+            contains('cycles.missing_step_cycle'),
+            contains('checking'),
+          ),
+        ),
+      ),
+    );
+
+    // 3. A step roundLimit override without a cycle binding is rejected.
+    final roundLimitWithoutCycle =
+        '${chapter.replaceFirst('status: checking}', 'status: checking, roundLimit: 2}')}modules: [cycles]\n';
+    await expectLater(
+      loadWorkflow(project: source(roundLimitWithoutCycle)),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'roundLimit without cycle',
+          contains('cycles.round_limit_without_cycle'),
+        ),
+      ),
+    );
+  });
+
+  test('scalar ModuleFragment enforces patchability, type checks, and mutual exclusion', () async {
+    // 1. Declaring scalar alongside fields or entryFields is refused at load.
+    for (final badFrag in [
+      ModuleFragment(
+        scope: ModuleScope.step,
+        key: 'weight',
+        scalar: const ModuleField(type: int),
+        fields: const {'a': ModuleField(type: int)},
+        decode: (n) => n.value,
+      ),
+      ModuleFragment(
+        scope: ModuleScope.workflow,
+        key: 'weights',
+        scalar: const ModuleField(type: int),
+        entryFields: const {'a': ModuleField(type: int)},
+        decode: (n) => n.value,
+      ),
+    ]) {
+      final mod = WorkflowModule(id: 'bad-scalar', fragments: [badFrag]);
+      await expectLater(
+        loadWorkflow(
+          project: source('${chapter}modules: [bad-scalar]\n'),
+          modules: [mod],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'dual scalar',
+            contains('modules.invalid_fragment'),
+          ),
+        ),
+      );
+    }
+
+    // 2. Wrong YAML type on a scalar fragment fails at compile time.
+    final scalarMod = WorkflowModule(
+      id: 'scalar-mod',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'weight',
+          scalar: const ModuleField(type: int, patchable: true),
+          decode: (n) => n.value as int,
+        ),
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'fixedTag',
+          scalar: const ModuleField(type: String, patchable: false),
+          decode: (n) => n.value as String,
+        ),
+      ],
+    );
+    final badCompileYaml =
+        '${chapter.replaceFirst('status: draft}', 'status: draft, weight: nope}')}modules: [scalar-mod]\n';
+    await expectLater(
+      loadWorkflow(project: source(badCompileYaml), modules: [scalarMod]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'scalar compile type mismatch',
+          allOf(contains('modules.type'), contains('weight')),
+        ),
+      ),
+    );
+
+    // 3. Patch refusals on scalar fragments: non-patchable, wrong type, non-scalar value.
+    final baseYaml =
+        '${chapter.replaceFirst('status: draft}', 'status: draft, weight: 2, fixedTag: a}')}modules: [scalar-mod]\n';
+    await expectLater(
+      loadWorkflow(
+        project: source(baseYaml),
+        modules: [scalarMod],
+        patches: [
+          layer('  - {op: set, path: "steps[id=writing].fixedTag", value: b}'),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'non-patchable scalar',
+          allOf(contains('modules.immutable'), contains('fixedTag')),
+        ),
+      ),
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source(baseYaml),
+        modules: [scalarMod],
+        patches: [
+          layer('  - {op: set, path: "steps[id=writing].weight", value: two}'),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'scalar patch type mismatch',
+          allOf(contains('modules.type'), contains('weight')),
+        ),
+      ),
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source(baseYaml),
+        modules: [scalarMod],
+        patches: [
+          layer(
+            '  - {op: set, path: "steps[id=writing].weight", value: {a: 1}}',
+          ),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'non-scalar value on scalar fragment',
+          contains('requires a scalar value'),
+        ),
+      ),
     );
   });
 }

@@ -4221,6 +4221,18 @@ class _WorkflowCompiler {
     for (final validator in baseRegistry.workflowValidators) {
       final diag = validator(workflow);
       if (diag != null) {
+        YamlNode? locNode;
+        if (diag.location.startsWith('steps[id=') &&
+            diag.location.endsWith(']')) {
+          final stepId = diag.location.substring(9, diag.location.length - 1);
+          locNode = parsed.stepsById[stepId]?.node;
+        }
+        if (locNode != null) {
+          _fail(
+            locNode,
+            '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}',
+          );
+        }
         throw FormatException(
           '[${diag.rule}] ${diag.location}: ${diag.reason} Repair: ${diag.repair}',
         );
