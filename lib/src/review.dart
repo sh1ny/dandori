@@ -8,6 +8,7 @@ import 'checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
+import 'modules/default/open_questions.dart';
 import 'json_strict.dart';
 import 'triage.dart';
 import 'types.dart';
@@ -1933,7 +1934,7 @@ bool _snapshotHasBlockingQuestions({
   required List<Map<String, String>> snapshot,
   required KindSpec kindSpec,
 }) {
-  final qSpec = kindSpec.openQuestionsSection;
+  final qSpec = firstOpenQuestionsSection(kindSpec);
   if (qSpec == null) return false;
   final lastSectionName = kindSpec.sections.isEmpty
       ? null
@@ -1946,7 +1947,7 @@ bool _snapshotHasBlockingQuestions({
         isLastSection: qSpec.name == lastSectionName,
       );
       if (body == null) return false;
-      return validateOpenQuestions(body);
+      return parseOpenQuestions(body);
     }
   }
   return false;

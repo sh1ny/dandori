@@ -299,6 +299,26 @@ class RegisteredReadStep {
   final String? reviewerOption;
 }
 
+/// Context passed to a module-registered locked-record phase check during
+/// record replay.
+class LockedRecordCheckContext {
+  const LockedRecordCheckContext({
+    required this.id,
+    required this.item,
+    required this.kindSpec,
+    required this.codec,
+  });
+
+  final String id;
+  final Item item;
+  final KindSpec kindSpec;
+  final DocumentCodec codec;
+}
+
+typedef LockedRecordCheckFn = Diagnostic? Function(
+  LockedRecordCheckContext ctx,
+);
+
 /// Internal [WorkflowModule] subclass used by shipped modules to register
 /// engine-level checks, read steps, and section shapes without exposing
 /// internal engine types on the public [WorkflowModule] API.
@@ -314,11 +334,13 @@ class InternalWorkflowModule extends WorkflowModule {
     this.internalChecks = const {},
     this.internalReadSteps = const {},
     this.internalSectionShapes = const {},
+    this.internalLockedRecordChecks = const [],
   });
 
   final Map<String, RegisteredCheck> internalChecks;
   final Map<String, RegisteredReadStep> internalReadSteps;
   final Set<String> internalSectionShapes;
+  final List<LockedRecordCheckFn> internalLockedRecordChecks;
 }
 
 class CheckRegistry {
@@ -329,6 +351,7 @@ class CheckRegistry {
     Set<String> sectionShapes = coreSectionShapes,
     Map<String, Object? Function(ModuleSectionContext)> sectionValidators =
         const {},
+    List<LockedRecordCheckFn> lockedRecordChecks = const [],
     List<({String moduleId, ModuleDescription description})> descriptions =
         const [],
     List<({String moduleId, ModuleRule rule})> primeRules = const [],
@@ -336,6 +359,7 @@ class CheckRegistry {
        _handlers = handlers,
        _sectionShapes = sectionShapes,
        _sectionValidators = sectionValidators,
+       _lockedRecordChecks = lockedRecordChecks,
        _descriptions = descriptions,
        _primeRules = primeRules;
 
@@ -344,6 +368,7 @@ class CheckRegistry {
   final Map<String, HandlerSpec> _handlers;
   final Set<String> _sectionShapes;
   final Map<String, Object? Function(ModuleSectionContext)> _sectionValidators;
+  final List<LockedRecordCheckFn> _lockedRecordChecks;
   final List<({String moduleId, ModuleDescription description})> _descriptions;
   final List<({String moduleId, ModuleRule rule})> _primeRules;
 
@@ -351,6 +376,8 @@ class CheckRegistry {
 
   Map<String, Object? Function(ModuleSectionContext)> get sectionValidators =>
       _sectionValidators;
+
+  List<LockedRecordCheckFn> get lockedRecordChecks => _lockedRecordChecks;
 
   bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
 
@@ -397,6 +424,7 @@ class CheckRegistry {
       handlers: Map<String, HandlerSpec>.unmodifiable(nextHandlers),
       sectionShapes: _sectionShapes,
       sectionValidators: _sectionValidators,
+      lockedRecordChecks: _lockedRecordChecks,
       descriptions: _descriptions,
       primeRules: _primeRules,
     );
@@ -1298,11 +1326,14 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
     }
   }
 
+  final lockedChecks = <LockedRecordCheckFn>[];
+
   for (final module in selected) {
     if (module is InternalWorkflowModule) {
       addChecks(module.id, module.internalChecks);
       addReadSteps(module.id, module.internalReadSteps);
       addShapes(module.id, module.internalSectionShapes);
+      lockedChecks.addAll(module.internalLockedRecordChecks);
     }
     if (module.checks.isNotEmpty) {
       final adapted = <String, RegisteredCheck>{};
@@ -1396,6 +1427,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         Map<String, Object? Function(ModuleSectionContext)>.unmodifiable(
           validators,
         ),
+    lockedRecordChecks: List<LockedRecordCheckFn>.unmodifiable(lockedChecks),
     descriptions:
         List<({String moduleId, ModuleDescription description})>.unmodifiable(
           descriptions,

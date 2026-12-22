@@ -694,13 +694,6 @@ class KindSpec {
     return null;
   }
 
-  SectionSpec? get openQuestionsSection {
-    for (final s in sections) {
-      if (s.shape == SectionShape.openQuestions) return s;
-    }
-    return null;
-  }
-
   SectionSpec? get triageChecklistSection {
     for (final s in sections) {
       if (s.shape == SectionShape.triageChecklist) return s;

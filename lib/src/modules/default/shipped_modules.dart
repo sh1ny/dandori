@@ -2,13 +2,13 @@
 library;
 
 import '../../code_review.dart';
-import '../../codec.dart';
 import '../../core/checks.dart';
 import '../../core/modules.dart';
 import '../../integrity.dart';
 import '../../release.dart';
 import '../../review.dart';
 import '../../test_lock.dart';
+import 'open_questions.dart';
 
 const List<String> v1DefaultModuleIds = ['cycles', 'default'];
 
@@ -32,7 +32,8 @@ final InternalWorkflowModule shippedCyclesModule = InternalWorkflowModule(
 
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
-  internalSectionShapes: const {'openQuestions'},
+  sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
+  internalLockedRecordChecks: const [checkLockedOpenQuestions],
   internalChecks: {
     'distinctReviewer': RegisteredCheck(
       nonNegatable: true,
@@ -72,11 +73,11 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       stateInvariant: true,
       snapshot: (ctx) {
         final kindSpec = ctx.graph.kindOf(ctx.id);
-        final qSpec = kindSpec.openQuestionsSection;
+        final qSpec = firstOpenQuestionsSection(kindSpec);
         if (qSpec == null) return null;
         final body = ctx.graph.byId[ctx.id]!.item.sections[qSpec.name];
         if (body == null) return null;
-        if (validateOpenQuestions(body)) {
+        if (parseOpenQuestions(body)) {
           return Diagnostic(
             location: ctx.id,
             field: qSpec.name,

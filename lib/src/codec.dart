@@ -102,8 +102,8 @@ typedef RecordValidator = void Function(
   String? planOwner,
 });
 
-class MarkdownCodec implements DocumentCodec {
-  const MarkdownCodec({
+class CoreMarkdownCodec implements DocumentCodec {
+  const CoreMarkdownCodec({
     Workflow? workflow,
     this.validateRecord,
     this.sectionValidators = const {},
@@ -1294,9 +1294,6 @@ void validateSectionBody(
         minWork: kindSpec?.minWork,
         maxWork: kindSpec?.maxWork,
       );
-    case 'openQuestions':
-      _validateFencesAndNoStructuralHeadings(body, spec.name);
-      validateOpenQuestions(body);
     case 'labeledFields':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateLabeledFields(body, spec.name, spec.requiredLabels);
@@ -1428,42 +1425,6 @@ void _validateBulletList(String body, String sectionName) {
       'Section "$sectionName" must contain at least one "- " item.',
     );
   }
-}
-
-/// Parses Open questions and returns whether any blocking question exists.
-bool validateOpenQuestions(String body) {
-  if (body == 'None.') {
-    return false;
-  }
-  var count = 0;
-  var hasBlocking = false;
-  for (final line in body.split('\n')) {
-    if (line.isEmpty) continue;
-    if (line.startsWith('- [blocking] ')) {
-      if (line.substring('- [blocking] '.length).trim().isEmpty) {
-        throw const FormatException('Blocking question text must be nonblank.');
-      }
-      hasBlocking = true;
-      count++;
-    } else if (line.startsWith('- [nonblocking] ')) {
-      if (line.substring('- [nonblocking] '.length).trim().isEmpty) {
-        throw const FormatException(
-          'Nonblocking question text must be nonblank.',
-        );
-      }
-      count++;
-    } else {
-      throw FormatException(
-        'Invalid Open questions line "$line"; expected "None.", "- [blocking] ...", or "- [nonblocking] ...".',
-      );
-    }
-  }
-  if (count == 0) {
-    throw const FormatException(
-      'Open questions must be "None." or list one or more questions.',
-    );
-  }
-  return hasBlocking;
 }
 
 bool _isValidDesignReferenceSyntax(String ref, Workflow workflow) {

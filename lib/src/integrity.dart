@@ -868,18 +868,17 @@ ReplayResult replayRecordHistory(
         }
       }
 
-      final questionsSpec = kindSpec.openQuestionsSection;
-      if (questionsSpec != null) {
-        final hasBlocking = validateOpenQuestions(
-          item.sections[questionsSpec.name]!,
+      for (final lockedCheck in effectiveRegistry.lockedRecordChecks) {
+        final diag = lockedCheck(
+          LockedRecordCheckContext(
+            id: id,
+            item: item,
+            kindSpec: kindSpec,
+            codec: codec,
+          ),
         );
-        if (hasBlocking) {
-          fail(
-            'digests.blocking_questions',
-            'A locked record cannot contain blocking open questions.',
-            'Revise, resolve all blocking questions, and obtain a fresh pass.',
-            field: questionsSpec.name,
-          );
+        if (diag != null) {
+          diagnostics.add(diag);
         }
       }
     } else if (item.fields.containsKey('locks')) {

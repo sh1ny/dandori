@@ -1,14 +1,16 @@
 /// Public contracts for the local workflow and its storage adapters.
 library;
 
+import 'src/checks.dart' show defaultCheckRegistry;
 import 'src/codec.dart';
+import 'src/core/modules.dart' show ModuleSectionContext;
 import 'src/engine.dart';
 import 'src/integrity.dart';
 import 'src/store.dart';
 import 'src/types.dart';
 import 'src/workflow.dart';
 
-export 'src/codec.dart' show DocumentCodec, MarkdownCodec;
+export 'src/codec.dart' show DocumentCodec;
 export 'src/integrity.dart' show ActorPair, Diagnostic;
 export 'src/core/modules.dart'
     show
@@ -40,6 +42,23 @@ export 'src/configuration.dart'
         WorkflowComposer,
         composeEffectiveWorkflow,
         loadComposedWorkflow;
+
+/// Host Markdown codec that defaults to [defaultWorkflow] and the shipped
+/// [defaultCheckRegistry] section validators when omitted.
+class MarkdownCodec extends CoreMarkdownCodec {
+  const MarkdownCodec({
+    super.workflow,
+    super.validateRecord,
+    Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
+  }) : _explicitSectionValidators = sectionValidators;
+
+  final Map<String, Object? Function(ModuleSectionContext)>?
+  _explicitSectionValidators;
+
+  @override
+  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators =>
+      _explicitSectionValidators ?? defaultCheckRegistry.sectionValidators;
+}
 
 final DocumentCodec _defaultCodec = MarkdownCodec(
   workflow: defaultWorkflow,
