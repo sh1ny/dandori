@@ -1,10 +1,17 @@
+import 'dart:io';
+
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:dandori/src/codec.dart'
+    show CoreMarkdownCodec, SectionDiagnosticException, validateSectionBody;
 import 'package:dandori/src/core/checks.dart'
     show debugModuleGraphViewBuildCount;
 import 'package:dandori/src/discovery.dart' show isTaskReady;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
-import 'package:dandori/src/workflow.dart' show withReadCommands;
+import 'package:dandori/src/integrity.dart' show replayRecordHistory;
+import 'package:dandori/src/store.dart' show MarkdownStore;
+import 'package:dandori/src/workflow.dart'
+    show SectionShape, SectionSpec, withReadCommands;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 import 'support/editorial.dart' show EditorialHost, grants;
@@ -1950,6 +1957,273 @@ transitions:
           containsPair('repair', isNotEmpty),
         ),
       ),
+    );
+  });
+
+  test('async section validator returning Future fails with modules.section_validator_failed and writes nothing', () async {
+    final asyncMod = WorkflowModule(
+      id: 'async-shape',
+      sectionValidators: {
+        'asyncCode': (ctx) async => Diagnostic(
+          location: ctx.location,
+          field: ctx.sectionName,
+          rule: 'async.bad',
+          reason: 'Should never be ignored',
+          repair: 'Make synchronous.',
+        ),
+      },
+    );
+    final s = Project(
+      await loadPress(
+        yaml: newsroom
+            .replaceFirst('[press]', '[press, async-shape]')
+            .replaceFirst('shape: deskCode', 'shape: asyncCode'),
+        catalog: [press(), asyncMod],
+      ),
+    );
+    final res = await s.run(
+      [
+        'create',
+        '--kind',
+        'edition',
+        '--summary',
+        'Copy',
+        '--person',
+        owner,
+        '--agent',
+        author,
+        '--text-file',
+        '-',
+      ],
+      text: '# Copy\n\n## Desk\n\nCITY\n',
+      code: 1,
+    );
+    expect(s.store.writes, 0);
+    final errs = (jsonDecode(res.out) as Fields)['errors'] as List;
+    expect(
+      errs,
+      contains(
+        allOf(
+          containsPair('rule', 'modules.section_validator_failed'),
+          containsPair('field', 'Desk'),
+          containsPair('reason', contains('Future')),
+        ),
+      ),
+    );
+  });
+
+  test('malformed custom section on disk carries validator diagnostic through check, import, show, list, next, prime and writes', () async {
+    final yaml =
+        newsroom.replaceFirst(
+          '        initial: queued',
+          '''        initial: queued
+        import:
+          steps: [queued]
+          actor: directPerson
+          requiredFields: [sections]''',
+        ) +
+        'evidenceFields:\n  - {id: sections, kind: orderedSectionList}\n';
+    final loaded = await loadPress(yaml: yaml) as ConfiguredWorkflowRunner;
+    final dir = Directory.systemTemp.createTempSync('dandori-section-disk-');
+    addTearDown(() {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    final store = MarkdownStore(dir.path, codec: loaded.codec);
+    final clock = () => DateTime.utc(2026, 6, 1, 12, 0, 0);
+    Future<Result> runDisk(List<String> args, {String? text}) => loaded.run(
+      [...args, '--json'],
+      store: store,
+      now: clock,
+      terminal: Session(),
+      readText: (_) async => utf8.encode(text ?? ''),
+    );
+
+    final eRes = await runDisk([
+      'create',
+      '--kind',
+      'edition',
+      '--summary',
+      'Copy',
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--text-file',
+      '-',
+    ], text: '# Copy\n\n## Desk\n\nCITY\n');
+    expect(eRes.code, 0);
+    final editionId =
+        ((jsonDecode(eRes.out) as Fields)['data'] as Fields)['id'] as String;
+
+    final aRes = await runDisk([
+      'create',
+      '--kind',
+      'article',
+      '--summary',
+      'Copy',
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--parent',
+      editionId,
+      '--assignee',
+      owner,
+      '--text-file',
+      '-',
+    ], text: '# Copy\n\n## Desk\n\nCITY\n');
+    expect(aRes.code, 0);
+    final articleId =
+        ((jsonDecode(aRes.out) as Fields)['data'] as Fields)['id'] as String;
+    final articleRev =
+        ((jsonDecode(aRes.out) as Fields)['data'] as Fields)['revision']
+            as String;
+
+    // Corrupt the article's Desk section directly on disk.
+    final articleFile = dir
+        .listSync(recursive: true)
+        .whereType<File>()
+        .singleWhere((f) => f.path.contains(articleId.substring(2, 10)));
+    final raw = articleFile.readAsStringSync();
+    articleFile.writeAsStringSync(raw.replaceFirst('\nCITY\n', '\narts\n'));
+
+    final expectedDiag = allOf(
+      containsPair('rule', 'desk.code'),
+      containsPair('location', articleId),
+      containsPair('field', 'Desk'),
+      containsPair('reason', isNotEmpty),
+      containsPair('repair', isNotEmpty),
+    );
+
+    final commands = <(String, List<String>, String?)>[
+      ('check', ['check'], null),
+      ('import', ['import', articleId, '--person', owner], null),
+      ('show', ['show', articleId], null),
+      ('list', ['list'], null),
+      ('next', ['next', '--person', owner], null),
+      ('prime', ['prime', '--person', owner], null),
+      (
+        'replace',
+        [
+          'replace',
+          articleId,
+          '--section',
+          'Desk',
+          '--text-file',
+          '-',
+          '--person',
+          owner,
+          '--agent',
+          author,
+          '--revision',
+          articleRev,
+        ],
+        'ARTS',
+      ),
+      (
+        'take',
+        [
+          'take',
+          articleId,
+          '--person',
+          owner,
+          '--agent',
+          author,
+          '--revision',
+          articleRev,
+        ],
+        null,
+      ),
+    ];
+    for (final (label, argv, text) in commands) {
+      final res = await runDisk(argv, text: text);
+      expect(res.code, 1, reason: label);
+      final errs = (jsonDecode(res.out) as Fields)['errors'] as List;
+      expect(errs, contains(expectedDiag), reason: label);
+    }
+  });
+
+  test('replace surfaces section validator diagnostic and unregistered shape ID fails', () async {
+    final s = Project(await loadPress());
+    final e = await create(s, 'CITY');
+    final a = await create(s, 'CITY', parent: e);
+    final beforeRev = s.store.get(a)!.revision;
+
+    final rep = await s.write(
+      'replace',
+      a,
+      agent: author,
+      args: ['--section', 'Desk'],
+      text: 'city',
+      code: 1,
+    );
+    final repErrs = (jsonDecode(rep.out) as Fields)['errors'] as List;
+    expect(
+      repErrs,
+      contains(
+        allOf(
+          containsPair('rule', 'desk.code'),
+          containsPair('location', a),
+          containsPair('field', 'Desk'),
+          containsPair('reason', isNotEmpty),
+          containsPair('repair', isNotEmpty),
+        ),
+      ),
+    );
+    expect(s.store.get(a)!.revision, beforeRev);
+
+    // Unregistered shape ID in validateSectionBody must fail with modules.unknown_shape.
+    final coreCodec = CoreMarkdownCodec(workflow: defaultWorkflow);
+    expect(
+      () => validateSectionBody(
+        const SectionSpec('Desk', SectionShape.prose, shapeId: 'unregistered'),
+        'CITY',
+        coreCodec,
+        location: a,
+      ),
+      throwsA(
+        isA<SectionDiagnosticException>().having(
+          (ex) => ex.diagnostic.rule,
+          'rule',
+          'modules.unknown_shape',
+        ),
+      ),
+    );
+  });
+
+  test('extendWithHandlers preserves lockedRecordChecks so digests.blocking_questions still fires', () async {
+    final loaded = await loadWorkflow(
+      handlers: [
+        (
+          name: 'noopHandler',
+          kind: 'action',
+          params: const {},
+          outputs: const {},
+          invoke: (_, _) => const {},
+        ),
+      ],
+    ) as ConfiguredWorkflowRunner;
+    expect(loaded.registry.lockedRecordChecks, isNotEmpty);
+
+    // Verify a locked plan with a blocking open question still fails with
+    // digests.blocking_questions through the handler-extended registry.
+    final s = Project(loaded, [proposal()]);
+    await resubmit(s);
+    await verdict(s);
+    final locked = s.item(planId);
+    final corrupted = change(
+      locked,
+      text: {'Open questions': '- [blocking] Unresolved issue'},
+    );
+    final res = replayRecordHistory(
+      corrupted,
+      loaded.codec,
+      planOwner: owner,
+      registry: loaded.registry,
+    );
+    expect(
+      res.diagnostics.map((d) => d.rule),
+      contains('digests.blocking_questions'),
     );
   });
 }

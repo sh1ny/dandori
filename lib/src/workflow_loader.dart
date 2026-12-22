@@ -3,6 +3,7 @@
 /// runtime objects.
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'codec.dart';
@@ -1297,6 +1298,9 @@ class _WorkflowCompiler {
         );
       }
       if (decoded != null) {
+        if (decoded is Future) {
+          unawaited(decoded.then<void>((_) {}, onError: (_) {}));
+        }
         if (!_isPlainModuleData(decoded)) {
           throw FormatException(
             '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}.',

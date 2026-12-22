@@ -800,6 +800,14 @@ class DandoriEngine {
     if (rawPlan != null) {
       final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
       if (!resolved.isOk) {
+        final directErrors = _diagnosticsForUnresolvedTarget(graph, rawPlan);
+        if (directErrors.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: directErrors,
+          );
+        }
         return _errorResult(
           code: resolved.failure!.code,
           json: args.json,
@@ -939,7 +947,7 @@ class DandoriEngine {
 
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
-      final directErrors = graph.diagnosticsFor(target);
+      final directErrors = _diagnosticsForUnresolvedTarget(graph, target);
       if (directErrors.isNotEmpty) {
         return _errorResult(
           code: 1,
@@ -1006,6 +1014,17 @@ class DandoriEngine {
     );
     final resolved = resolveGlobalId(graph, args.positionals.single);
     if (!resolved.isOk) {
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        args.positionals.single,
+      );
+      if (directErrors.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: directErrors,
+        );
+      }
       return _errorResult(
         code: resolved.failure!.code,
         json: args.json,
@@ -1184,6 +1203,14 @@ class DandoriEngine {
     if (rawPlan != null) {
       final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
       if (!resolved.isOk) {
+        final directErrors = _diagnosticsForUnresolvedTarget(graph, rawPlan);
+        if (directErrors.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: directErrors,
+          );
+        }
         return _errorResult(
           code: resolved.failure!.code,
           json: args.json,
@@ -1632,6 +1659,19 @@ class DandoriEngine {
             extraIds: view.releaseIndex.reservedMissingIds,
           );
           if (!parentRes.isOk) {
+            final directErrors = _diagnosticsForUnresolvedTarget(
+              graph,
+              rawParent,
+            );
+            if (directErrors.isNotEmpty) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: directErrors,
+                ),
+              );
+            }
             return GuardedDone(
               _errorResult(
                 code: parentRes.failure!.code,
@@ -2133,6 +2173,15 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            args.positionals.single,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -2463,6 +2512,15 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            args.positionals.single,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -2781,6 +2839,15 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            targetInput,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -4500,7 +4567,7 @@ class DandoriEngine {
     final target = args.positionals.single;
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
-      final directErrors = graph.diagnosticsFor(target);
+      final directErrors = _diagnosticsForUnresolvedTarget(graph, target);
       if (directErrors.isNotEmpty) {
         return _errorResult(
           code: 1,
@@ -4880,4 +4947,21 @@ class DandoriEngine {
       flags: flags,
     );
   }
+}
+
+List<Diagnostic> _diagnosticsForUnresolvedTarget(
+  GraphSnapshot graph,
+  String target,
+) {
+  final exact = graph.diagnosticsFor(target);
+  if (exact.isNotEmpty) return exact;
+  if (target.isEmpty) return const [];
+  final matchingLocations = <String>{
+    for (final d in graph.diagnostics)
+      if (d.location.startsWith(target)) d.location,
+  };
+  if (matchingLocations.length == 1) {
+    return graph.diagnosticsFor(matchingLocations.single);
+  }
+  return const [];
 }

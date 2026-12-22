@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -1268,6 +1269,19 @@ void validateSectionBody(
               'Section validator "$shapeId" for "${spec.name}" threw: $error',
           repair:
               'Fix the section validator or supply valid content for "${spec.name}".',
+        ),
+      );
+    }
+    if (result is Future) {
+      unawaited(result.then<void>((_) {}, onError: (_) {}));
+      throw SectionDiagnosticException(
+        Diagnostic(
+          location: effectiveLocation,
+          field: spec.name,
+          rule: 'modules.section_validator_failed',
+          reason:
+              'Section validator "$shapeId" for "${spec.name}" returned a Future; section validators must be synchronous.',
+          repair: 'Return a parsed value or Diagnostic synchronously from the section validator.',
         ),
       );
     }
