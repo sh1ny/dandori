@@ -1,5 +1,5 @@
 import 'approval.dart';
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph_eval.dart' show matchEdgeForHistoryEvent;
 import 'types.dart';
@@ -97,7 +97,7 @@ void assertRecordIntegrity(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   effectiveRegistry.validateWorkflow(codec.workflow);
   validateRecordFieldsAndShapes(item, codec);
   final result = replayRecordHistory(
@@ -120,7 +120,7 @@ ReplayResult inspectRecordIntegrity(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final location = item.fields['id'] is String
       ? item.fields['id'] as String
       : '<record>';
@@ -187,7 +187,7 @@ ReplayResult replayRecordHistory(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final workflow = codec.workflow;
   effectiveRegistry.validateWorkflow(workflow);
 

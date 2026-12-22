@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';

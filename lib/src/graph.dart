@@ -1,4 +1,4 @@
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
 import 'release.dart';
@@ -165,7 +165,7 @@ GraphSnapshot analyzeGraph(
   CheckRegistry? registry,
   List<Diagnostic> extraDiagnostics = const [],
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final workflow = codec.workflow;
   effectiveRegistry.validateWorkflow(workflow);
 

@@ -2,7 +2,7 @@
 /// loop budgets, and handler contexts used by both execution and CLI guidance.
 library;
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';

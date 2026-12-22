@@ -4719,4 +4719,59 @@ transitions:
       );
     }
   });
+
+  test('core engine, graph and replay never fall back to defaultCheckRegistry, reject mismatched boundRegistry, and support structuralValid with custom modules', () async {
+    // 1. Workflow combining structuralValid with a custom module check passes.
+    final combinedYaml = newsroom.replaceFirst(
+      'guards: [{id: match, name: reviewVerdict}]',
+      'guards: [{id: valid, name: structuralValid}, {id: match, name: reviewVerdict}]',
+    );
+    final combinedRunner = await loadPress(yaml: combinedYaml);
+    final sCombined = Project(combinedRunner);
+    final eid = await create(sCombined, 'CITY');
+    final aid = await create(sCombined, 'CITY', parent: eid);
+    await sCombined.write('take', aid, agent: author);
+    await sCombined.write('file', aid, agent: author);
+    await sCombined.write('publish', eid);
+    expect(data(await sCombined.run(['show', eid]))['id'], eid);
+
+    // 2. CoreMarkdownCodec without an explicit registry uses coreCheckRegistry,
+    //    never defaultCheckRegistry, so a default-only check is absent/rejected.
+    final coreCodec = CoreMarkdownCodec(workflow: defaultWorkflow);
+    final coreEngine = DandoriEngine(codec: coreCodec);
+    expect(coreEngine.registry.contains('distinctReviewer'), isFalse);
+    expect(
+      () => analyzeGraph(const [], coreCodec),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      () => replayRecordHistory(proposal(), coreCodec),
+      throwsA(isA<FormatException>()),
+    );
+
+    // 3. Configured runner pins boundRegistry on its codec and rejects a
+    //    mismatched explicit registry.
+    final cfgRunner = combinedRunner as ConfiguredWorkflowRunner;
+    expect(
+      () =>
+          DandoriEngine(codec: cfgRunner.codec, registry: defaultCheckRegistry),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(
+      () => analyzeGraph(
+        const [],
+        cfgRunner.codec,
+        registry: defaultCheckRegistry,
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(
+      () => replayRecordHistory(
+        sCombined.store.rows.first.item,
+        cfgRunner.codec,
+        registry: defaultCheckRegistry,
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
 }

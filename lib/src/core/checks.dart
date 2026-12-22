@@ -1393,6 +1393,22 @@ List<String> orderedCoreKeysForTarget(ModuleTarget target) =>
 Set<String> reservedSlotsForTarget(ModuleTarget target) =>
     _reservedSlotsByTarget[target] ?? _commonReservedSlots;
 
+/// Resolves the effective [CheckRegistry] for [codec] and an optional
+/// [explicit] registry, rejecting mismatches against [DocumentCodec.boundRegistry]
+/// and never falling back to a host default registry from core.
+CheckRegistry resolveRegistryForCodec(
+  DocumentCodec codec,
+  CheckRegistry? explicit,
+) {
+  final bound = codec.boundRegistry;
+  if (explicit != null && bound != null && !identical(explicit, bound)) {
+    throw ArgumentError(
+      'Explicit CheckRegistry does not match the registry bound to this codec.',
+    );
+  }
+  return explicit ?? bound ?? codec.defaultRegistry ?? coreCheckRegistry;
+}
+
 final RegExp _safeRuleIdPattern = RegExp(r'^[a-z][a-z0-9_]*$');
 
 /// Builds a frozen [CheckRegistry] from [coreCheckRegistry] plus [selected]

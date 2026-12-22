@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'core/configuration_types.dart' show ConfiguredWorkflow, WorkflowSource;
 import 'discovery.dart';

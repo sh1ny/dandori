@@ -5,8 +5,6 @@
 /// or transition logic.
 library;
 
-export 'default_workflow.dart' show defaultWorkflow;
-
 enum SectionShape {
   prose,
   designBlocks,

@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'approval.dart';
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'core/configuration_types.dart' show ComparisonSource, WorkflowSource;
 import 'core/modules.dart' show ModuleTarget;
@@ -329,7 +329,7 @@ class DandoriEngine {
     this.warnings = const [],
     this.publicationStore,
     this.nextId,
-  }) : registry = registry ?? defaultCheckRegistry {
+  }) : registry = resolveRegistryForCodec(codec, registry) {
     _guard = GuardedCommit(
       codec: codec,
       registry: this.registry,

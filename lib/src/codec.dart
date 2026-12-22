@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'core/checks.dart' show CheckRegistry;
 import 'core/modules.dart' show ModuleSectionContext;
 import 'integrity.dart' show Diagnostic;
 import 'json_strict.dart';
@@ -94,6 +95,14 @@ abstract interface class DocumentCodec {
   String renderBody(Item item);
 
   String sha256Hex(String value);
+
+  /// Registry pinned to this codec by a configured workflow runner. Passing a
+  /// different explicit registry to engine, graph, or replay calls is rejected.
+  CheckRegistry? get boundRegistry => null;
+
+  /// Fallback registry supplied by a host compatibility adapter (such as
+  /// [MarkdownCodec]) when callers omit an explicit registry.
+  CheckRegistry? get defaultRegistry => null;
 }
 
 /// Record validator hook invoked by the codec after structural decoding.
@@ -105,20 +114,42 @@ typedef RecordValidator = void Function(
 
 class CoreMarkdownCodec implements DocumentCodec {
   const CoreMarkdownCodec({
+    required Workflow workflow,
+    this.validateRecord,
+    this.sectionValidators = const {},
+    this.boundRegistry,
+  }) : _workflow = workflow;
+
+  /// Protected constructor for host compatibility adapters that resolve a
+  /// deferred workflow getter when [workflow] is omitted.
+  const CoreMarkdownCodec.deferred({
     Workflow? workflow,
     this.validateRecord,
     this.sectionValidators = const {},
+    this.boundRegistry,
   }) : _workflow = workflow;
 
   final Workflow? _workflow;
 
   @override
-  Workflow get workflow => _workflow ?? defaultWorkflow;
+  Workflow get workflow {
+    final resolved = _workflow;
+    if (resolved == null) {
+      throw StateError('CoreMarkdownCodec requires an explicit Workflow.');
+    }
+    return resolved;
+  }
 
   final RecordValidator? validateRecord;
 
   @override
   final Map<String, Object? Function(ModuleSectionContext)> sectionValidators;
+
+  @override
+  final CheckRegistry? boundRegistry;
+
+  @override
+  CheckRegistry? get defaultRegistry => null;
 
   @override
   String sha256Hex(String value) =>
