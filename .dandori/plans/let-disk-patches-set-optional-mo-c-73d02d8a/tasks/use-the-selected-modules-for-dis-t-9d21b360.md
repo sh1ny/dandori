@@ -2,7 +2,7 @@
 format: 3
 id: "t-9d21b360c23e6464c20234bef770e53f"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Use the selected modules for disk patches in CLI, setup and CI. Meet every Acceptance bullet, including all six scopes, refusals, compatibility and the test matrix in Design#verification."
 assignee: "sh1ny"
 parent: "c-73d02d8a94adcfb79d2c2182e3495ad5"
@@ -10,8 +10,9 @@ depends: []
 design: ["c-73d02d8a94adcfb79d2c2182e3495ad5#context","c-73d02d8a94adcfb79d2c2182e3495ad5#decisions","c-73d02d8a94adcfb79d2c2182e3495ad5#interactions","c-73d02d8a94adcfb79d2c2182e3495ad5#state","c-73d02d8a94adcfb79d2c2182e3495ad5#limits","c-73d02d8a94adcfb79d2c2182e3495ad5#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-22T16:04:26Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T16:25:34Z"}
 complexity: "involved"
-seal: {"metadata":"11b4987ba4ca4e67316e9a48b6e4ad3f2e14224c4c2f51f4e82a8608e18160fb","structure":"cb5300e6575b04a9ca10e9360e01660c3b7c18ecdcf31ec98c52ec1e9c5fdeab","Triage":"35be2df931beb9ed883b31c714f9a7edca1bcfd3665d8ca38d94e2f463f5b1ac","Design detail":"8aceba15a262576b643364413dd1eedfae3f8a96ef822f3ef842a63e19ecb583","Work":"d6a8420d462019ddb7374212c3d578367d72953e2630c8db26e1053ae495e91b","Acceptance":"26e748cd77e7e55cea5ea54ecf156f4d1b010820965e1bf21f28b6f75c6cea3e","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"8c711b213e44ee20ddd07f96d0ae18e4c3c8b00a420e483acb3938d742e46bf1","structure":"cb5300e6575b04a9ca10e9360e01660c3b7c18ecdcf31ec98c52ec1e9c5fdeab","Triage":"35be2df931beb9ed883b31c714f9a7edca1bcfd3665d8ca38d94e2f463f5b1ac","Design detail":"8aceba15a262576b643364413dd1eedfae3f8a96ef822f3ef842a63e19ecb583","Work":"d6a8420d462019ddb7374212c3d578367d72953e2630c8db26e1053ae495e91b","Acceptance":"26e748cd77e7e55cea5ea54ecf156f4d1b010820965e1bf21f28b6f75c6cea3e","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Use the selected modules for disk patches in CLI, setup and CI. Meet every Acceptance bullet, including all six scopes, refusals, compatibility and the test matrix in Design#verification.
 
