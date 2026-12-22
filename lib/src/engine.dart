@@ -1287,6 +1287,7 @@ class DandoriEngine {
       graph,
       planId: resolvedPlanId,
       person: person,
+      previewSummary: ready.noReadySummary,
     );
     if (args.json) {
       return _okJson(noReady.payload);

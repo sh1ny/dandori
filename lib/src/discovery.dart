@@ -794,6 +794,244 @@ class NextGuidanceChoice {
   }
 }
 
+typedef _TransitionSnapshotEvaluation = ({
+  Diagnostic? unmet,
+  bool needsTerminal,
+  bool conditional,
+  bool guardFailed,
+  String? definiteTargetStatus,
+});
+
+/// Evaluates [transition] for [id] read-only from [graph]'s current snapshot
+/// and [loopCounts], following [selectTransitionEdge]'s guard, gate, negation,
+/// crash, unknown-check, and loop-budget rules without invoking handlers.
+_TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
+  GraphSnapshot graph,
+  String id,
+  TransitionSpec transition,
+  Map<String, int> loopCounts,
+) {
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final replay = graph.replays[id];
+  var needsTerminal = transition.approvals.any(
+    (a) => a.provider == graph.workflow.terminalApprovalProvider,
+  );
+  var conditional = false;
+
+  for (final checkName in transition.checks) {
+    final reg = graph.registry.lookup(checkName);
+    if (reg.requiresInteractiveTerminal) {
+      needsTerminal = true;
+      continue;
+    }
+    if (reg.snapshot != null) {
+      final diag = runSnapshotForRead(
+        reg,
+        SnapshotCheckContext(graph: graph, id: id, action: transition.action),
+      );
+      if (diag != null) {
+        return (
+          unmet: diag,
+          needsTerminal: needsTerminal,
+          conditional: conditional,
+          guardFailed: true,
+          definiteTargetStatus: null,
+        );
+      }
+    } else {
+      conditional = true;
+    }
+  }
+
+  if (transition.edges.isEmpty) {
+    return (
+      unmet: null,
+      needsTerminal: needsTerminal,
+      conditional: conditional,
+      guardFailed: false,
+      definiteTargetStatus: null,
+    );
+  }
+
+  final fromEdges = transition.edgesFromStatus(status);
+  if (fromEdges.isEmpty) {
+    return (
+      unmet: Diagnostic(
+        location: id,
+        field: 'status',
+        rule: 'states.transition',
+        reason:
+            'Action "${transition.action}" is not allowed on "${kindSpec.name}" "$id" in status "$status".',
+        repair:
+            'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
+      ),
+      needsTerminal: needsTerminal,
+      conditional: conditional,
+      guardFailed: false,
+      definiteTargetStatus: null,
+    );
+  }
+
+  if (fromEdges.length > 1) {
+    conditional = true;
+  }
+
+  Diagnostic? firstMiss;
+  for (final edge in fromEdges) {
+    String? resolvedToStatus;
+    String? resolvedToStepId;
+    if (edge.restoreBeforeBlock) {
+      resolvedToStatus = replay?.statusBeforeLatestBlock;
+      if (resolvedToStatus == null) {
+        return (
+          unmet: Diagnostic(
+            location: id,
+            field: 'history',
+            rule: 'states.resume',
+            reason: 'No prior block event found to restore status for "$id".',
+            repair: 'Inspect history for "$id".',
+          ),
+          needsTerminal: needsTerminal,
+          conditional: conditional,
+          guardFailed: false,
+          definiteTargetStatus: null,
+        );
+      }
+      resolvedToStepId = kindSpec.stepsByStatus[resolvedToStatus]?.id;
+    } else {
+      resolvedToStatus = edge.toStatus;
+      resolvedToStepId = edge.toStep;
+    }
+
+    var edgeUnknown = false;
+    Diagnostic? edgeMiss;
+
+    for (final gateId in edge.gates) {
+      final gate = graph.workflow.gates[gateId];
+      if (gate == null) continue;
+      for (final checkRef in gate.checks) {
+        if (!graph.registry.contains(checkRef.name)) {
+          edgeUnknown = true;
+          conditional = true;
+          continue;
+        }
+        final reg = graph.registry.lookup(checkRef.name);
+        if (reg.requiresInteractiveTerminal) {
+          needsTerminal = true;
+          continue;
+        }
+        if (reg.snapshot == null) {
+          edgeUnknown = true;
+          conditional = true;
+          continue;
+        }
+        if (checkRef.negated) {
+          conditional = true;
+        }
+        final Diagnostic? diag;
+        try {
+          diag = reg.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              edgeDestinationStepId: resolvedToStepId,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          if (!edgeUnknown) {
+            return (
+              unmet: failure.diagnostic,
+              needsTerminal: needsTerminal,
+              conditional: conditional,
+              guardFailed: false,
+              definiteTargetStatus: null,
+            );
+          }
+          edgeMiss = failure.diagnostic;
+          break;
+        }
+        final rawBool = diag == null;
+        final effective = checkRef.negated ? !rawBool : rawBool;
+        if (!effective) {
+          edgeMiss = checkRef.negated
+              ? Diagnostic(
+                  location: id,
+                  rule: 'workflow.gate_unmet',
+                  reason:
+                      'Negated check "${checkRef.name}" in gate "${gate.id}" did not hold.',
+                  repair: 'Satisfy the unmet gate conditions and retry.',
+                )
+              : diag!;
+          break;
+        }
+      }
+      if (edgeMiss != null) break;
+    }
+
+    if (edgeMiss == null && edge.loop != null) {
+      final loopSpec = graph.workflow.loops[edge.loop!];
+      if (loopSpec != null) {
+        final used = loopCounts[loopSpec.id] ?? 0;
+        if (used >= loopSpec.limit) {
+          final loopDiag = Diagnostic(
+            location: id,
+            field: 'loop',
+            rule: 'workflow.loop_limit',
+            reason:
+                'Loop "${loopSpec.id}" budget exhausted ($used/${loopSpec.limit}) on edge "${edge.id}" of "${transition.action}".',
+            repair:
+                'Take another available exit or raise loop "${loopSpec.id}" limit via a workflow patch.',
+            extra: {
+              'loop': loopSpec.id,
+              'count': used,
+              'limit': loopSpec.limit,
+            },
+          );
+          if (!edgeUnknown) {
+            return (
+              unmet: loopDiag,
+              needsTerminal: needsTerminal,
+              conditional: conditional,
+              guardFailed: false,
+              definiteTargetStatus: null,
+            );
+          }
+          edgeMiss = loopDiag;
+        }
+      }
+    }
+
+    if (edgeMiss == null) {
+      return (
+        unmet: null,
+        needsTerminal: needsTerminal,
+        conditional: conditional,
+        guardFailed: false,
+        definiteTargetStatus: edgeUnknown ? null : resolvedToStatus,
+      );
+    }
+
+    firstMiss ??= edgeMiss;
+  }
+
+  return (
+    unmet:
+        firstMiss ??
+        Diagnostic(
+          location: id,
+          rule: 'workflow.gate_unmet',
+          reason: 'No edge matched for "${transition.action}" on "$id".',
+          repair: 'Satisfy the unmet gate conditions and retry.',
+        ),
+    needsTerminal: needsTerminal,
+    conditional: conditional,
+    guardFailed: false,
+    definiteTargetStatus: null,
+  );
+}
+
 /// Evaluates active read steps and suggested outgoing transitions for [id]
 /// purely from [graph]'s workflow tables, loop counters, and snapshot checks.
 NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
@@ -858,165 +1096,10 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
 
   final candidates = <NextTransitionCandidate>[];
   for (final transition in rawCandidates) {
-    Diagnostic? unmet;
-    var needsTerminal = transition.approvals.any(
-      (a) => a.provider == graph.workflow.terminalApprovalProvider,
-    );
-    var conditional = false;
-
-    for (final checkName in transition.checks) {
-      final reg = graph.registry.lookup(checkName);
-      if (reg.requiresInteractiveTerminal) {
-        needsTerminal = true;
-        continue;
-      }
-      if (reg.snapshot != null) {
-        final diag = runSnapshotForRead(
-          reg,
-          SnapshotCheckContext(graph: graph, id: id, action: transition.action),
-        );
-        if (diag != null) {
-          unmet = diag;
-          break;
-        }
-      } else {
-        conditional = true;
-      }
-    }
-
-    if (unmet == null && transition.edges.isNotEmpty) {
-      final fromEdges = transition.edgesFromStatus(status);
-      if (fromEdges.length == 1) {
-        for (final gateId in fromEdges.single.gates) {
-          final gate = graph.workflow.gates[gateId];
-          if (gate == null) continue;
-          for (final checkRef in gate.checks) {
-            if (!graph.registry.contains(checkRef.name)) {
-              conditional = true;
-              continue;
-            }
-            final reg = graph.registry.lookup(checkRef.name);
-            if (reg.requiresInteractiveTerminal) {
-              needsTerminal = true;
-              continue;
-            }
-            if (checkRef.negated) {
-              if (reg.snapshot != null) {
-                final crash = probeSnapshotCrash(
-                  reg,
-                  SnapshotCheckContext(
-                    graph: graph,
-                    id: id,
-                    action: transition.action,
-                  ),
-                );
-                if (crash != null) {
-                  unmet = crash;
-                  break;
-                }
-              }
-              conditional = true;
-              continue;
-            }
-            if (reg.snapshot != null) {
-              final diag = runSnapshotForRead(
-                reg,
-                SnapshotCheckContext(
-                  graph: graph,
-                  id: id,
-                  action: transition.action,
-                ),
-              );
-              if (diag != null) {
-                unmet = diag;
-                break;
-              }
-            } else {
-              conditional = true;
-            }
-          }
-          if (unmet != null) break;
-        }
-      } else if (fromEdges.length > 1) {
-        conditional = true;
-        Diagnostic? firstEdgeUnmet;
-        var allEdgesBlocked = true;
-        for (final edge in fromEdges) {
-          Diagnostic? edgeUnmet;
-          Diagnostic? edgeCrash;
-          var edgeConditional = false;
-          for (final gateId in edge.gates) {
-            final gate = graph.workflow.gates[gateId];
-            if (gate == null) continue;
-            for (final checkRef in gate.checks) {
-              if (!graph.registry.contains(checkRef.name)) {
-                edgeConditional = true;
-                continue;
-              }
-              final reg = graph.registry.lookup(checkRef.name);
-              if (reg.requiresInteractiveTerminal) {
-                needsTerminal = true;
-                edgeConditional = true;
-                continue;
-              }
-              if (checkRef.negated) {
-                if (reg.snapshot != null) {
-                  final crash = probeSnapshotCrash(
-                    reg,
-                    SnapshotCheckContext(
-                      graph: graph,
-                      id: id,
-                      action: transition.action,
-                    ),
-                  );
-                  if (crash != null) {
-                    edgeCrash = crash;
-                    break;
-                  }
-                }
-                edgeConditional = true;
-                continue;
-              }
-              if (reg.snapshot != null) {
-                final diag = runSnapshotForRead(
-                  reg,
-                  SnapshotCheckContext(
-                    graph: graph,
-                    id: id,
-                    action: transition.action,
-                  ),
-                );
-                if (diag != null) {
-                  if (diag.rule == 'modules.check_failed') {
-                    edgeCrash = diag;
-                  } else {
-                    edgeUnmet = diag;
-                  }
-                  break;
-                }
-              } else {
-                edgeConditional = true;
-              }
-            }
-            if (edgeCrash != null || edgeUnmet != null) break;
-          }
-          if (edgeCrash != null) {
-            unmet = edgeCrash;
-            allEdgesBlocked = false;
-            break;
-          }
-          if (edgeUnmet == null) {
-            allEdgesBlocked = false;
-            if (!edgeConditional) break;
-          } else {
-            firstEdgeUnmet ??= edgeUnmet;
-          }
-        }
-        if (unmet == null && allEdgesBlocked && firstEdgeUnmet != null) {
-          unmet = firstEdgeUnmet;
-        }
-      }
-    }
+    final eval = _evaluateTransitionSnapshot(graph, id, transition, loopCounts);
+    final unmet = eval.unmet;
+    final needsTerminal = eval.needsTerminal;
+    final conditional = eval.conditional;
 
     final requiredInputs = <RequiredInputSpec>[
       for (final fieldName in transition.requiredFields)
@@ -1467,38 +1550,88 @@ String renderItemPlain(
   return buffer.toString();
 }
 
+/// Folded non-readiness summary gathered during [selectNextReadyTaskAsync]
+/// so [buildNoReadyDetails] reuses preview results without repeating them.
+typedef NoReadyScanSummary = ({
+  bool hasActive,
+  bool hasBlocked,
+  bool hasWaitingOnDeps,
+  ({int index, String reason})? firstRefusal,
+  ({int index, String id})? firstLiveExecutable,
+  bool hasAnyExecutable,
+});
+
 /// Selects the first ready executable item in tree order matching optional
 /// [planId] and [person] filters, surfacing any handler evaluation error
 /// instead of skipping the item.
-Future<({String? id, Diagnostic? error})> selectNextReadyTaskAsync(
+Future<({String? id, Diagnostic? error, NoReadyScanSummary? noReadySummary})>
+selectNextReadyTaskAsync(
   GraphSnapshot graph, {
   String? planId,
   String? person,
 }) async {
-  for (final id in graph.orderedIds) {
+  var hasActive = false;
+  var hasBlocked = false;
+  var hasWaitingOnDeps = false;
+  ({int index, String reason})? firstRefusal;
+  ({int index, String id})? firstLiveExecutable;
+  var hasAnyExecutable = false;
+
+  for (var index = 0; index < graph.orderedIds.length; index++) {
+    final id = graph.orderedIds[index];
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
     if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
     final res = await evaluateTaskReadiness(graph, id);
-    if (res.error != null) return (id: null, error: res.error);
-    if (res.ready) return (id: id, error: null);
-  }
-  return (id: null, error: null);
-}
+    if (res.error != null) {
+      return (id: null, error: res.error, noReadySummary: null);
+    }
+    if (res.ready) {
+      return (id: id, error: null, noReadySummary: null);
+    }
 
-/// Selects the first ready executable item in tree order matching optional
-/// [planId] and [person] filters, or returns null when none qualifies.
-String? selectNextReadyTask(
-  GraphSnapshot graph, {
-  String? planId,
-  String? person,
-}) {
-  for (final id in graph.orderedIds) {
-    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    if (!isTaskReady(graph, id)) continue;
-    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
-    return id;
+    final kindSpec = graph.kindOf(id);
+    if (kindSpec.activationTransition == null) continue;
+    hasAnyExecutable = true;
+    final status = graph.statusOf(id);
+    if (!kindSpec.isLive(status)) continue;
+    firstLiveExecutable ??= (index: index, id: id);
+
+    if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
+      hasActive = true;
+    } else if ((kindSpec.blockedStatus != null &&
+            status == kindSpec.blockedStatus) ||
+        graph.hasBlockedAncestor(id)) {
+      hasBlocked = true;
+    } else if (res.refusal != null) {
+      switch (res.refusalSource!) {
+        case TaskReadinessRefusalSource.guard:
+          if (res.refusal!.rule == 'graph.dependency_incomplete') {
+            hasWaitingOnDeps = true;
+          } else {
+            firstRefusal ??= (index: index, reason: res.refusal!.reason);
+          }
+        case TaskReadinessRefusalSource.gate:
+          firstRefusal ??= (
+            index: index,
+            reason: 'Open item "$id" is not ready: ${res.refusal!.reason}',
+          );
+        case TaskReadinessRefusalSource.nonActiveDestination:
+          firstRefusal ??= (index: index, reason: res.refusal!.reason);
+      }
+    }
   }
-  return null;
+  return (
+    id: null,
+    error: null,
+    noReadySummary: (
+      hasActive: hasActive,
+      hasBlocked: hasBlocked,
+      hasWaitingOnDeps: hasWaitingOnDeps,
+      firstRefusal: firstRefusal,
+      firstLiveExecutable: firstLiveExecutable,
+      hasAnyExecutable: hasAnyExecutable,
+    ),
+  );
 }
 
 typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
@@ -1577,54 +1710,17 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     prerequisite =
         '"${kindSpec.name}" "$id" is "$status"; "${targetTransition.action}" is unavailable until it resumes to ${targetTransition.from.join(' or ')}.';
   } else {
-    for (final checkName in targetTransition.checks) {
-      final reg = graph.registry.lookup(checkName);
-      if (reg.requiresInteractiveTerminal) continue;
-      if (reg.snapshot != null) {
-        final diag = runSnapshotForRead(
-          reg,
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: targetTransition.action,
-          ),
-        );
-        if (diag != null) {
-          prerequisite = diag.reason;
-          break;
-        }
-      }
-    }
-    if (prerequisite == null && targetTransition.edges.isNotEmpty) {
-      final matchingEdges = targetTransition.edgesFromStatus(status);
-      if (matchingEdges.length == 1) {
-        for (final gateId in matchingEdges.single.gates) {
-          final gate = graph.workflow.gates[gateId];
-          if (gate == null) continue;
-          for (final checkRef in gate.checks) {
-            if (graph.registry.contains(checkRef.name)) {
-              final reg = graph.registry.lookup(checkRef.name);
-              if (reg.requiresInteractiveTerminal) continue;
-              if (reg.snapshot != null) {
-                final ctx = SnapshotCheckContext(
-                  graph: graph,
-                  id: id,
-                  action: targetTransition.action,
-                );
-                final diag = checkRef.negated
-                    ? probeSnapshotCrash(reg, ctx)
-                    : runSnapshotForRead(reg, ctx);
-                if (diag != null) {
-                  prerequisite = diag.reason;
-                  break;
-                }
-              }
-            }
-          }
-          if (prerequisite != null) break;
-        }
-      }
-    }
+    final loopCounts = countCommittedLoopCrossings(
+      stored.item,
+      graph.workflow,
+      kindSpec,
+    );
+    prerequisite = _evaluateTransitionSnapshot(
+      graph,
+      id,
+      targetTransition,
+      loopCounts,
+    ).unmet?.reason;
   }
 
   final parentSkill = buildStepSkillPayload(graph, id);
@@ -1661,8 +1757,18 @@ Map<String, Object?>? buildWaitingParentGuidance(
 /// parents evaluated through the workflow's completion transition and
 /// [CheckRegistry].
 ({Map<String, Object?> payload, List<ParentGuidance> parents})
-buildNoReadyDetails(GraphSnapshot graph, {String? planId, String? person}) {
-  final reason = _explainNoReadyTask(graph, planId: planId, person: person);
+buildNoReadyDetails(
+  GraphSnapshot graph, {
+  String? planId,
+  String? person,
+  NoReadyScanSummary? previewSummary,
+}) {
+  final reason = _explainNoReadyTask(
+    graph,
+    planId: planId,
+    person: person,
+    previewSummary: previewSummary,
+  );
   final parents = <ParentGuidance>[];
 
   for (final id in graph.orderedIds) {
@@ -1836,111 +1942,94 @@ String _explainNoReadyTask(
   GraphSnapshot graph, {
   String? planId,
   String? person,
+  NoReadyScanSummary? previewSummary,
 }) {
   var readyForOther = false;
-  var hasActive = false;
-  var hasBlocked = false;
-  var hasWaitingOnDeps = false;
-  String? waitingOnGuardReason;
-  var hasAnyExecutable = false;
+  var hasActive = previewSummary?.hasActive ?? false;
+  var hasBlocked = previewSummary?.hasBlocked ?? false;
+  var hasWaitingOnDeps = previewSummary?.hasWaitingOnDeps ?? false;
+  var firstRefusal = previewSummary?.firstRefusal;
+  var firstLiveExecutable = previewSummary?.firstLiveExecutable;
+  var hasAnyExecutable = previewSummary?.hasAnyExecutable ?? false;
 
-  for (final id in graph.orderedIds) {
-    if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    final kindSpec = graph.kindOf(id);
-    if (kindSpec.activationTransition == null) continue;
-    hasAnyExecutable = true;
-    final status = graph.statusOf(id);
-    if (!kindSpec.isLive(status)) continue;
-
-    if (isTaskReady(graph, id)) {
-      final act = kindSpec.activationTransition!;
-      Diagnostic? gateCrash;
-      if (act.edges.isNotEmpty) {
-        for (final edge in act.edgesFromStatus(status)) {
-          var edgeFailed = false;
-          var edgeConditional = false;
-          for (final gateId in edge.gates) {
-            final gate = graph.workflow.gates[gateId];
-            if (gate == null) continue;
-            for (final checkRef in gate.checks) {
-              if (!graph.registry.contains(checkRef.name)) {
-                edgeConditional = true;
-                continue;
-              }
-              final reg = graph.registry.lookup(checkRef.name);
-              if (reg.requiresInteractiveTerminal || reg.snapshot == null) {
-                edgeConditional = true;
-                continue;
-              }
-              final ctx = SnapshotCheckContext(
-                graph: graph,
-                id: id,
-                action: act.action,
-              );
-              if (checkRef.negated) {
-                final crash = probeSnapshotCrash(reg, ctx);
-                if (crash != null) {
-                  gateCrash = crash;
-                  break;
-                }
-                edgeConditional = true;
-              } else {
-                final diag = runSnapshotForRead(reg, ctx);
-                if (diag != null) {
-                  if (diag.rule == 'modules.check_failed') {
-                    gateCrash = diag;
-                  } else {
-                    edgeFailed = true;
-                  }
-                  break;
-                }
-              }
-            }
-            if (gateCrash != null || edgeFailed) break;
-          }
-          if (gateCrash != null) break;
-          if (!edgeFailed && !edgeConditional) break;
-        }
-      }
-      if (gateCrash != null) {
-        waitingOnGuardReason ??=
-            'Open item "$id" is not ready: ${gateCrash.reason}';
+  if (previewSummary == null || person != null) {
+    for (var index = 0; index < graph.orderedIds.length; index++) {
+      final id = graph.orderedIds[index];
+      if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
+      if (previewSummary != null &&
+          person != null &&
+          graph.effectiveAssigneeOf(id) == person) {
         continue;
       }
-      if (person != null && graph.effectiveAssigneeOf(id) != person) {
-        readyForOther = true;
-      }
-      continue;
-    }
 
-    if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
-      hasActive = true;
-    } else if (kindSpec.blockedStatus != null &&
-        status == kindSpec.blockedStatus) {
-      hasBlocked = true;
-    } else if (graph.hasBlockedAncestor(id)) {
-      hasBlocked = true;
-    } else {
-      final act = kindSpec.activationTransition!;
-      Diagnostic? guardFailure;
-      for (final checkName in act.checks) {
-        final reg = graph.registry.lookup(checkName);
-        if (reg.snapshot != null) {
-          final diag = runSnapshotForRead(
-            reg,
-            SnapshotCheckContext(graph: graph, id: id, action: act.action),
-          );
-          if (diag != null) {
-            guardFailure = diag;
-            break;
-          }
-        }
+      final kindSpec = graph.kindOf(id);
+      final act = kindSpec.activationTransition;
+      if (act == null) continue;
+      hasAnyExecutable = true;
+      final status = graph.statusOf(id);
+      if (!kindSpec.isLive(status)) continue;
+      if (firstLiveExecutable == null || index < firstLiveExecutable.index) {
+        firstLiveExecutable = (index: index, id: id);
       }
-      if (guardFailure != null &&
-          guardFailure.rule != 'graph.dependency_incomplete') {
-        waitingOnGuardReason ??= guardFailure.reason;
-      } else {
-        hasWaitingOnDeps = true;
+
+      if (kindSpec.activeStatus != null && status == kindSpec.activeStatus) {
+        hasActive = true;
+        continue;
+      }
+      if ((kindSpec.blockedStatus != null &&
+              status == kindSpec.blockedStatus) ||
+          graph.hasBlockedAncestor(id)) {
+        hasBlocked = true;
+        continue;
+      }
+
+      final rootId = graph.rootPlanById[id];
+      final rootReady =
+          rootId != null &&
+          graph
+              .kindOf(rootId)
+              .canHaveChildrenIn
+              .contains(graph.statusOf(rootId));
+      final ancestorsLive = graph
+          .ancestorsOf(id)
+          .every((ancId) => graph.kindOf(ancId).isLive(graph.statusOf(ancId)));
+      if (!rootReady || !ancestorsLive || !act.from.contains(status)) {
+        continue;
+      }
+
+      final stored = graph.byId[id]!;
+      final loopCounts = countCommittedLoopCrossings(
+        stored.item,
+        graph.workflow,
+        kindSpec,
+      );
+      final eval = _evaluateTransitionSnapshot(graph, id, act, loopCounts);
+      if (eval.unmet == null) {
+        if (eval.definiteTargetStatus != null &&
+            eval.definiteTargetStatus != kindSpec.activeStatus) {
+          if (firstRefusal == null || index < firstRefusal.index) {
+            firstRefusal = (
+              index: index,
+              reason: 'Open item "$id" is not ready.',
+            );
+          }
+        } else if (person != null && graph.effectiveAssigneeOf(id) != person) {
+          readyForOther = true;
+        }
+        continue;
+      }
+
+      if (eval.guardFailed) {
+        if (eval.unmet!.rule == 'graph.dependency_incomplete') {
+          hasWaitingOnDeps = true;
+        } else if (firstRefusal == null || index < firstRefusal.index) {
+          firstRefusal = (index: index, reason: eval.unmet!.reason);
+        }
+      } else if (firstRefusal == null || index < firstRefusal.index) {
+        firstRefusal = (
+          index: index,
+          reason: 'Open item "$id" is not ready: ${eval.unmet!.reason}',
+        );
       }
     }
   }
@@ -1954,11 +2043,14 @@ String _explainNoReadyTask(
   if (hasBlocked) {
     return 'Remaining live work is blocked.';
   }
-  if (waitingOnGuardReason != null) {
-    return waitingOnGuardReason;
+  if (firstRefusal != null) {
+    return firstRefusal.reason;
   }
   if (hasWaitingOnDeps) {
     return 'Remaining open work is waiting on unfinished dependencies.';
+  }
+  if (firstLiveExecutable != null) {
+    return 'Open item "${firstLiveExecutable.id}" is not ready.';
   }
   if (!hasAnyExecutable) {
     return 'No tasks exist in the selected scope; create work first.';

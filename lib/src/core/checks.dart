@@ -1140,23 +1140,6 @@ Diagnostic? runSnapshotForRead(
   }
 }
 
-/// Probes [check]'s snapshot callback for a negated gate check on a read-only
-/// or post-write guidance path, returning a [Diagnostic] only if the check
-/// crashes with [ModuleCheckFailure].
-Diagnostic? probeSnapshotCrash(
-  RegisteredCheck check,
-  SnapshotCheckContext ctx,
-) {
-  final fn = check.snapshot;
-  if (fn == null) return null;
-  try {
-    fn(ctx);
-    return null;
-  } on ModuleCheckFailure catch (failure) {
-    return failure.diagnostic;
-  }
-}
-
 RegisteredCheck _adaptModuleCheck(
   String moduleId,
   String checkName,

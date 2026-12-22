@@ -2,7 +2,7 @@
 format: 3
 id: "t-a8ff005d36f27ea796f8def9c8fc3a36"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Share the snapshot decision across prime, show, next and parent hints. Cover ordered gates, negation, crashes, unknown results and open work. Keep live selection and preview behavior intact."
 assignee: "sh1ny"
 parent: "c-9160b59944e94fc5e9c14c30ccc87308"
@@ -10,8 +10,9 @@ depends: []
 design: ["c-9160b59944e94fc5e9c14c30ccc87308#context","c-9160b59944e94fc5e9c14c30ccc87308#decisions","c-9160b59944e94fc5e9c14c30ccc87308#interactions","c-9160b59944e94fc5e9c14c30ccc87308#state","c-9160b59944e94fc5e9c14c30ccc87308#limits","c-9160b59944e94fc5e9c14c30ccc87308#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-22T15:25:58Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T15:43:15Z"}
 complexity: "involved"
-seal: {"metadata":"480bcaa4d368088cad70fff118beeed36d10e88497c9fcb520855c04353a6f54","structure":"9f9eb411475796ce1cf7d545e99bc3aa0e74af525476536cec11d0321e4021d8","Triage":"a1c4bf58a3f937cb22f66cc8b436f78d64a29b6c382af9b3c23348856a4f3f83","Design detail":"1f770f59d1e88019ecc40bb4685f8f5a30f3a3e98eccc4557ced7cd9b082bec3","Work":"6365491e94f460462fa3f30f2f776190d545e39d371ba9795bfff7b3d6440b96","Acceptance":"cc63b3a4461193b93c179ae0e215d8da679fd1ac33b4bff52e548e93f5308558","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"321b56085b93e25914961267cc1c14fb61c51aefbb37288d34726cd631d3d6e3","structure":"9f9eb411475796ce1cf7d545e99bc3aa0e74af525476536cec11d0321e4021d8","Triage":"a1c4bf58a3f937cb22f66cc8b436f78d64a29b6c382af9b3c23348856a4f3f83","Design detail":"1f770f59d1e88019ecc40bb4685f8f5a30f3a3e98eccc4557ced7cd9b082bec3","Work":"6365491e94f460462fa3f30f2f776190d545e39d371ba9795bfff7b3d6440b96","Acceptance":"cc63b3a4461193b93c179ae0e215d8da679fd1ac33b4bff52e548e93f5308558","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Share the snapshot decision across prime, show, next and parent hints. Cover ordered gates, negation, crashes, unknown results and open work. Keep live selection and preview behavior intact.
 
