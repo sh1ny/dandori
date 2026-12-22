@@ -1285,8 +1285,72 @@ const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
   },
 };
 
+const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
+  ModuleTarget.show: [
+    'id',
+    'revision',
+    'fields',
+    'skill',
+    'tier',
+    'risk',
+    'triage',
+    'text',
+    'context',
+    'next',
+    'command',
+  ],
+  ModuleTarget.next: [
+    'id',
+    'revision',
+    'fields',
+    'skill',
+    'tier',
+    'risk',
+    'triage',
+    'text',
+    'context',
+    'next',
+    'command',
+  ],
+  ModuleTarget.waiting: [
+    'id',
+    'kind',
+    'status',
+    'title',
+    'summary',
+    'revision',
+    'skill',
+    'command',
+    'next',
+    'actorRole',
+    'argv',
+    'options',
+    'requiredInputs',
+  ],
+  ModuleTarget.prime: [
+    'id',
+    'kind',
+    'status',
+    'title',
+    'summary',
+    'revision',
+    'skill',
+    'command',
+    'next',
+    'actorRole',
+    'argv',
+    'options',
+    'requiredInputs',
+  ],
+};
+
+List<String> orderedCoreKeysForTarget(ModuleTarget target) =>
+    _orderedCoreKeysByTarget[target] ?? const <String>[];
+
 Set<String> reservedSlotsForTarget(ModuleTarget target) =>
     _reservedSlotsByTarget[target] ?? _commonReservedSlots;
+
+final RegExp _safeRuleIdPattern = RegExp(r'^[a-z][a-z0-9_]*$');
 
 /// Builds a frozen [CheckRegistry] from [coreCheckRegistry] plus [selected]
 /// workflow modules in selection order, rejecting collisions within each
@@ -1300,9 +1364,11 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
   final validators = <String, Object? Function(ModuleSectionContext)>{};
   final descriptions = <({String moduleId, ModuleDescription description})>[];
   final primeRules = <({String moduleId, ModuleRule rule})>[];
-  final seenTopLevelSlots = <ModuleTarget, Set<String>>{};
-  final seenNamespacedSlots = <ModuleTarget, Set<(String, String)>>{};
-  final seenRuleIds = Set<String>.from(corePrimeRuleAnchors);
+  final seenTopLevelSlots = <ModuleTarget, Map<String, String>>{};
+  final seenNamespacedSlots = <ModuleTarget, Map<(String, String), String>>{};
+  final seenRuleIds = <String, String>{
+    for (final id in corePrimeRuleAnchors) id: 'core',
+  };
 
   void addChecks(String moduleId, Map<String, RegisteredCheck> entries) {
     for (final entry in entries.entries) {
@@ -1379,9 +1445,15 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       final topLevelCopy = List<String>.unmodifiable(desc.topLevel);
       final namespacedCopy = List<String>.unmodifiable(desc.namespaced);
       final reserved = reservedSlotsForTarget(desc.target);
+      final validAnchors = orderedCoreKeysForTarget(desc.target);
+      if (desc.after != null && !validAnchors.contains(desc.after)) {
+        throw FormatException(
+          '[modules.unknown_anchor] Module "${module.id}" description for target "${desc.target.name}" references unknown field anchor "${desc.after}".',
+        );
+      }
       final claimedTop = seenTopLevelSlots.putIfAbsent(
         desc.target,
-        () => <String>{},
+        () => <String, String>{},
       );
       for (final slot in topLevelCopy) {
         if (reserved.contains(slot)) {
@@ -1389,22 +1461,27 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
             '[modules.reserved_slot] Module "${module.id}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
           );
         }
-        if (!claimedTop.add(slot)) {
+        final existingOwner = claimedTop[slot];
+        if (existingOwner != null) {
           throw FormatException(
-            '[modules.duplicate_slot] Duplicate top-level slot "$slot" for target "${desc.target.name}" registered by module "${module.id}".',
+            '[modules.duplicate_slot] Duplicate top-level slot "$slot" for target "${desc.target.name}": already claimed by module "$existingOwner", conflicting declaration in module "${module.id}".',
           );
         }
+        claimedTop[slot] = module.id;
       }
       final claimedNs = seenNamespacedSlots.putIfAbsent(
         desc.target,
-        () => <(String, String)>{},
+        () => <(String, String), String>{},
       );
       for (final slot in namespacedCopy) {
-        if (!claimedNs.add((module.id, slot))) {
+        final key = (module.id, slot);
+        final existingOwner = claimedNs[key];
+        if (existingOwner != null) {
           throw FormatException(
-            '[modules.duplicate_slot] Duplicate namespaced slot "$slot" for target "${desc.target.name}" registered by module "${module.id}".',
+            '[modules.duplicate_slot] Duplicate namespaced slot "extensions.${module.id}.$slot" for target "${desc.target.name}": declared twice in module "${module.id}".',
           );
         }
+        claimedNs[key] = module.id;
       }
       descriptions.add((
         moduleId: module.id,
@@ -1412,16 +1489,24 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
           target: desc.target,
           topLevel: topLevelCopy,
           namespaced: namespacedCopy,
+          after: desc.after,
           describe: desc.describe,
         ),
       ));
     }
     for (final rule in module.primeRules) {
-      if (!seenRuleIds.add(rule.id)) {
+      if (!_safeRuleIdPattern.hasMatch(rule.id)) {
         throw FormatException(
-          '[modules.duplicate_rule] Duplicate prime rule "${rule.id}" registered by module "${module.id}".',
+          '[modules.invalid_rule] Prime rule "${rule.id}" in module "${module.id}" must match ${_safeRuleIdPattern.pattern}.',
         );
       }
+      final existingRuleOwner = seenRuleIds[rule.id];
+      if (existingRuleOwner != null) {
+        throw FormatException(
+          '[modules.duplicate_rule] Duplicate prime rule "${rule.id}": already registered by "$existingRuleOwner", conflicting declaration in module "${module.id}".',
+        );
+      }
+      seenRuleIds[rule.id] = module.id;
       if (!corePrimeRuleAnchors.contains(rule.after)) {
         throw FormatException(
           '[modules.unknown_anchor] Prime rule "${rule.id}" in module "${module.id}" references unknown anchor "${rule.after}".',

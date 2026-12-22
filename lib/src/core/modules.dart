@@ -220,12 +220,14 @@ class ModuleDescription {
     required this.target,
     this.topLevel = const [],
     this.namespaced = const [],
+    this.after,
     required this.describe,
   });
 
   final ModuleTarget target;
   final List<String> topLevel;
   final List<String> namespaced;
+  final String? after;
   final ModuleDescriptionOutput Function(ModuleDescribeContext ctx) describe;
 }
 

@@ -574,6 +574,10 @@ void applyModuleDescriptions({
   final workflowView = workflowViewForModule(graph.workflow);
   final reserved = reservedSlotsForTarget(target);
   final extensions = <String, Map<String, Object?>>{};
+  final anchoredTopLevel = <String, List<MapEntry<String, Object?>>>{};
+  final trailingTopLevel = <MapEntry<String, Object?>>[];
+  final emittedTopKeys = <String>{};
+
   for (final entry in registered) {
     final ModuleDescriptionOutput output;
     try {
@@ -601,15 +605,16 @@ void applyModuleDescriptions({
     for (final kv in output.topLevel.entries) {
       if (reserved.contains(kv.key) ||
           !allowedTop.contains(kv.key) ||
-          payload.containsKey(kv.key)) {
+          payload.containsKey(kv.key) ||
+          !emittedTopKeys.add(kv.key)) {
         throw ModuleProjectionException(
           Diagnostic(
             location: target.name,
             field: kv.key,
             rule: 'modules.undeclared_slot',
             reason:
-                'Module "${entry.moduleId}" emitted undeclared or reserved top-level key "${kv.key}" for target "${target.name}".',
-            repair: 'Declare top-level slots on ModuleDescription and never overwrite core fields.',
+                'Module "${entry.moduleId}" emitted undeclared, reserved, or duplicate top-level key "${kv.key}" for target "${target.name}".',
+            repair: 'Declare top-level slots on ModuleDescription and never overwrite core or prior fields.',
           ),
         );
       }
@@ -625,7 +630,12 @@ void applyModuleDescriptions({
           ),
         );
       }
-      payload[kv.key] = kv.value;
+      final anchor = entry.description.after;
+      if (anchor != null) {
+        anchoredTopLevel.putIfAbsent(anchor, () => []).add(kv);
+      } else {
+        trailingTopLevel.add(kv);
+      }
     }
     if (output.namespaced.isNotEmpty) {
       final nsMap = extensions.putIfAbsent(
@@ -661,9 +671,63 @@ void applyModuleDescriptions({
       }
     }
   }
+
+  if (anchoredTopLevel.isNotEmpty) {
+    final originalEntries = payload.entries.toList();
+    final orderedCore = orderedCoreKeysForTarget(target);
+    final rebuilt = <String, Object?>{};
+    final insertedAnchors = <String>{};
+    for (final coreKey in orderedCore) {
+      if (payload.containsKey(coreKey)) {
+        rebuilt[coreKey] = payload[coreKey];
+      }
+      final attached = anchoredTopLevel[coreKey];
+      if (attached != null && insertedAnchors.add(coreKey)) {
+        for (final kv in attached) {
+          rebuilt[kv.key] = kv.value;
+        }
+      }
+    }
+    for (final orig in originalEntries) {
+      rebuilt.putIfAbsent(orig.key, () => orig.value);
+    }
+    for (final kv in trailingTopLevel) {
+      rebuilt[kv.key] = kv.value;
+    }
+    payload
+      ..clear()
+      ..addAll(rebuilt);
+  } else {
+    for (final kv in trailingTopLevel) {
+      payload[kv.key] = kv.value;
+    }
+  }
+
   if (extensions.isNotEmpty) {
     payload['extensions'] = extensions;
   }
+}
+
+/// Escapes a module-provided plain-text value so it cannot inject newlines or
+/// terminal escape sequences into human-readable output.
+String escapePlainModuleValue(Object? value) {
+  final raw = value is String ? value : '$value';
+  final buf = StringBuffer();
+  for (final code in raw.codeUnits) {
+    if (code == 0x0A) {
+      buf.write(r'\n');
+    } else if (code == 0x0D) {
+      buf.write(r'\r');
+    } else if (code == 0x09) {
+      buf.write(r'\t');
+    } else if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
+      buf.write(r'\u');
+      buf.write(code.toRadixString(16).padLeft(4, '0'));
+    } else {
+      buf.writeCharCode(code);
+    }
+  }
+  return buf.toString();
 }
 
 /// Active read command declared for an item's current format and status.

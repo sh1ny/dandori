@@ -3759,4 +3759,251 @@ history:
       ),
     );
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('output slot validation names both conflicting declarations, keeps target namespaces independent, validates field anchors, and isolates runtime projection errors', () async {
+    // 1. Duplicate top-level slot names both modules and slot.
+    final modA = WorkflowModule(
+      id: 'mod-a',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['customTag'],
+          describe: (_) => (
+            topLevel: {'customTag': 'a'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final modB = WorkflowModule(
+      id: 'mod-b',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['customTag'],
+          describe: (_) => (
+            topLevel: {'customTag': 'b'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final twoModYaml = newsroom.replaceFirst('[press]', '[mod-a, mod-b]');
+    await expectLater(
+      loadPress(yaml: twoModYaml, catalog: [modA, modB]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'duplicate top-level slot names both modules',
+          allOf(
+            contains('modules.duplicate_slot'),
+            contains('customTag'),
+            contains('mod-a'),
+            contains('mod-b'),
+          ),
+        ),
+      ),
+    );
+
+    // 2. Duplicate namespaced slot within a module reports extensions.<mod>.<slot>.
+    final dupNsMod = WorkflowModule(
+      id: 'dup-ns',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          namespaced: ['flag', 'flag'],
+          describe: (_) =>
+              (topLevel: const <String, Object?>{}, namespaced: {'flag': true}),
+        ),
+      ],
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[dup-ns]'),
+        catalog: [dupNsMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'duplicate namespaced slot',
+          allOf(
+            contains('modules.duplicate_slot'),
+            contains('extensions.dup-ns.flag'),
+          ),
+        ),
+      ),
+    );
+
+    // 3. Unknown field anchor on ModuleDescription fails at load without live items.
+    final badAnchorMod = WorkflowModule(
+      id: 'bad-anchor',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['customTag'],
+          after: 'nonexistent_core_field',
+          describe: (_) => (
+            topLevel: {'customTag': 'x'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[bad-anchor]'),
+        catalog: [badAnchorMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unknown field anchor',
+          allOf(
+            contains('modules.unknown_anchor'),
+            contains('nonexistent_core_field'),
+          ),
+        ),
+      ),
+    );
+
+    // 4. Unsafe primeRule ID fails at load.
+    final badRuleMod = WorkflowModule(
+      id: 'bad-rule',
+      primeRules: [
+        ModuleRule(
+          id: 'bad\nrule',
+          after: 'follow_skill_and_checks',
+          text: 'Nope.',
+          applies: (_) => true,
+        ),
+      ],
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[bad-rule]'),
+        catalog: [badRuleMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'invalid rule ID',
+          contains('modules.invalid_rule'),
+        ),
+      ),
+    );
+
+    // 5. Independent target namespaces + anchor ordering when anchor key is
+    // absent + tie-breaking in registration order + empty extensions omitted.
+    final orderedA = WorkflowModule(
+      id: 'ord-a',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['alpha'],
+          after: 'fields',
+          describe: (_) => (
+            topLevel: {'alpha': 'first'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+        ModuleDescription(
+          target: ModuleTarget.waiting,
+          topLevel: ['alpha'],
+          describe: (_) => (
+            topLevel: {'alpha': 'waiting-ok'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final orderedB = WorkflowModule(
+      id: 'ord-b',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['beta'],
+          after: 'fields',
+          describe: (_) => (
+            topLevel: {'beta': 'second'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final orderedYaml = newsroom.replaceFirst(
+      '[press]',
+      '[press, ord-a, ord-b]',
+    );
+    final sOrdered = Project(
+      await loadPress(
+        yaml: orderedYaml,
+        catalog: [press(), orderedA, orderedB],
+      ),
+    );
+    final eid = await create(sOrdered, 'CITY');
+    final showPayload = data(await sOrdered.run(['show', eid]));
+    final keys = showPayload.keys.toList();
+    expect(keys.indexOf('alpha'), greaterThan(keys.indexOf('revision')));
+    expect(keys.indexOf('beta'), keys.indexOf('alpha') + 1);
+    expect(keys.indexOf('beta'), lessThan(keys.indexOf('text')));
+    // ord-a and ord-b had empty namespaced maps, so only press appears in extensions.
+    expect((showPayload['extensions'] as Map).keys, equals(['press']));
+
+    // 6. Undeclared runtime slot and non-JSON runtime value fail cleanly with data: null.
+    final undeclaredMod = WorkflowModule(
+      id: 'undecl',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['declaredOnly'],
+          describe: (_) => (
+            topLevel: {'sneaky': 'x'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final sUndecl = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, undecl]'),
+        catalog: [press(), undeclaredMod],
+      ),
+    );
+    final uId = await create(sUndecl, 'CITY');
+    final uResp =
+        jsonDecode((await sUndecl.run(['show', uId], code: 1)).out) as Fields;
+    expect(uResp['data'], isNull);
+    expect(
+      (uResp['errors'] as List).map((e) => (e as Map)['rule']),
+      contains('modules.undeclared_slot'),
+    );
+
+    final nanMod = WorkflowModule(
+      id: 'nan-mod',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: ['badNum'],
+          describe: (_) => (
+            topLevel: {'badNum': double.nan},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final sNan = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, nan-mod]'),
+        catalog: [press(), nanMod],
+      ),
+    );
+    final nId = await create(sNan, 'CITY');
+    final nResp =
+        jsonDecode((await sNan.run(['show', nId], code: 1)).out) as Fields;
+    expect(nResp['data'], isNull);
+    expect(
+      (nResp['errors'] as List).map((e) => (e as Map)['rule']),
+      contains('modules.invalid_projection'),
+    );
+  });
 }
