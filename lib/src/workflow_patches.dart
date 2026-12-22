@@ -1,7 +1,7 @@
 /// Ordered, atomic ID-based patch composition for workflow YAML AST nodes.
 library;
 
-import 'core/modules.dart' show ModuleFragmentBinding, ModuleScope;
+import 'core/modules.dart' show ModuleField, ModuleFragmentBinding, ModuleScope;
 import 'workflow_loader.dart' show validWorkflowIdPattern;
 import 'yaml_subset.dart';
 
@@ -296,68 +296,81 @@ void _applyOperation(
   }
 
   // Once a path enters a key owned by a module fragment at any scope, refuse
-  // set, append, and remove unless the target is a declared patchable leaf
-  // (or a top-level workflowFields scalar).
+  // set, append, and remove unless the target is a declared patchable leaf.
+  // Legacy workflowFields keep their existing patch behavior.
   final fragmentEntry = _findModuleFragmentEntry(segments, moduleFragments);
   if (fragmentEntry != null) {
     final binding = fragmentEntry.binding;
     final entryIndex = fragmentEntry.entryIndex;
     final remaining = segments.length - 1 - entryIndex;
-    if (op != 'set') {
-      fail(
-        '[modules.immutable] Field "$rawPath" is owned by module fragment "${binding.fragment.key}" and cannot be modified by "$op".',
-      );
-    }
-    if (segments[entryIndex].idSelector != null || leaf.idSelector != null) {
-      fail('[modules.immutable] Field "$rawPath" is not patchable.');
-    }
-    final existing = current.entries[leaf.key];
-    if (remaining == 0) {
-      if (!binding.invokeWhenAbsent) {
+    if (binding.invokeWhenAbsent) {
+      if (remaining == 0 && op == 'set' && leaf.idSelector == null) {
+        final existing = current.entries[leaf.key];
+        if (existing != null && existing is! YamlScalarNode) {
+          fail(
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+          );
+        }
+        if (valueNode is! YamlScalarNode) {
+          fail('Operation "set" on "$rawPath" requires a scalar value.');
+        }
+        current.entries[leaf.key] = cloneYamlNode(valueNode);
+        current.keyLines[leaf.key] = opMap.line;
+        return;
+      }
+      // Fall through to generic patch operations for nested workflowFields
+      // mappings and lists.
+    } else {
+      if (op != 'set') {
+        fail(
+          '[modules.immutable] Field "$rawPath" is owned by module fragment "${binding.fragment.key}" and cannot be modified by "$op".',
+        );
+      }
+      if (segments[entryIndex].idSelector != null || leaf.idSelector != null) {
         fail('[modules.immutable] Field "$rawPath" is not patchable.');
       }
-      if (existing != null && existing is! YamlScalarNode) {
-        fail(
-          'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
-        );
+      final Map<String, ModuleField>? declaredFields;
+      if (remaining == 1 && binding.fragment.fields.isNotEmpty) {
+        declaredFields = binding.fragment.fields;
+      } else if (remaining == 2 &&
+          binding.fragment.entryFields.isNotEmpty &&
+          segments[entryIndex + 1].idSelector == null) {
+        declaredFields = binding.fragment.entryFields;
+      } else {
+        declaredFields = null;
       }
-      if (valueNode is! YamlScalarNode) {
-        fail('Operation "set" on "$rawPath" requires a scalar value.');
+      if (declaredFields != null) {
+        final fieldSpec = declaredFields[leaf.key];
+        if (fieldSpec == null) {
+          fail(
+            '[modules.unknown_field] Unknown field "${leaf.key}" in "$rawPath".',
+          );
+        }
+        if (!fieldSpec.patchable) {
+          fail(
+            '[modules.immutable] Field "${leaf.key}" in "$rawPath" is not patchable.',
+          );
+        }
+        final existing = current.entries[leaf.key];
+        if (existing != null && existing is! YamlScalarNode) {
+          fail(
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+          );
+        }
+        if (valueNode is! YamlScalarNode) {
+          fail('Operation "set" on "$rawPath" requires a scalar value.');
+        }
+        if (valueNode.value.runtimeType != fieldSpec.type) {
+          fail(
+            '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
+          );
+        }
+        current.entries[leaf.key] = cloneYamlNode(valueNode);
+        current.keyLines[leaf.key] = opMap.line;
+        return;
       }
-      current.entries[leaf.key] = cloneYamlNode(valueNode);
-      current.keyLines[leaf.key] = opMap.line;
-      return;
+      fail('[modules.immutable] Field "$rawPath" is not patchable.');
     }
-    if (remaining == 1 && binding.fragment.fields.isNotEmpty) {
-      final fieldSpec = binding.fragment.fields[leaf.key];
-      if (fieldSpec == null) {
-        fail(
-          '[modules.unknown_field] Unknown field "${leaf.key}" in "$rawPath".',
-        );
-      }
-      if (!fieldSpec.patchable) {
-        fail(
-          '[modules.immutable] Field "${leaf.key}" in "$rawPath" is not patchable.',
-        );
-      }
-      if (existing != null && existing is! YamlScalarNode) {
-        fail(
-          'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
-        );
-      }
-      if (valueNode is! YamlScalarNode) {
-        fail('Operation "set" on "$rawPath" requires a scalar value.');
-      }
-      if (valueNode.value.runtimeType != fieldSpec.type) {
-        fail(
-          '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
-        );
-      }
-      current.entries[leaf.key] = cloneYamlNode(valueNode);
-      current.keyLines[leaf.key] = opMap.line;
-      return;
-    }
-    fail('[modules.immutable] Field "$rawPath" is not patchable.');
   }
 
   switch (op) {

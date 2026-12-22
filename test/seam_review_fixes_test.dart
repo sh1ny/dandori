@@ -4,6 +4,7 @@ import 'package:dandori/src/core/checks.dart'
 import 'package:dandori/src/discovery.dart' show isTaskReady;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
+import 'package:dandori/src/workflow.dart' show withReadCommands;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 import 'support/editorial.dart' show EditorialHost, grants;
@@ -1443,45 +1444,48 @@ transitions:
         'skills:\n'
         '  - {id: writing-skill, version: "1.0.0", directory: skills/writing-skill, sha256: $skillSha}\n';
 
-    // Loading with a configured skill and readCommand exercises both copies
-    // (skills.dart and workflow.dart withReadCommands).
+    // Loading with a configured skill exercises skills.dart; calling
+    // withReadCommands exercises lib/src/workflow.dart's copy path.
     final loaded = await loadWorkflow(
       project: source(withSkill),
       modules: [press(), mod],
       resources: [(name: 'skills/writing-skill/SKILL.md', bytes: skillBytes)],
     ) as ConfiguredWorkflowRunner;
     final wf = loaded.codec.workflow;
-    expect(wf.skillById('writing-skill'), isNotNull);
-    expect(wf.readCommands.containsKey('inspect'), isTrue);
-    expect(wf.extension('scoped-copy', 'tag'), 'wf-tag');
-    expect(
-      wf.extension('scoped-copy', 'tag', path: 'kinds[id=edition]'),
-      'kind-tag',
-    );
-    expect(
-      wf.extension(
-        'scoped-copy',
-        'tag',
-        path: 'kinds[id=edition].formats[id=edition-v1]',
-      ),
-      'format-tag',
-    );
-    expect(
-      wf.extension(
-        'scoped-copy',
-        'tag',
-        path: 'kinds[id=edition].formats[id=edition-v1].sections[id=desk]',
-      ),
-      'section-tag',
-    );
-    expect(
-      wf.extension('scoped-copy', 'tag', path: 'steps[id=assembling]'),
-      'step-tag',
-    );
-    expect(
-      wf.extension('scoped-copy', 'tag', path: 'transitions[id=publish]'),
-      'transition-tag',
-    );
+    final copied = withReadCommands(wf, wf.readCommands);
+    for (final target in [wf, copied]) {
+      expect(target.skillById('writing-skill'), isNotNull);
+      expect(target.readCommands.containsKey('inspect'), isTrue);
+      expect(target.extension('scoped-copy', 'tag'), 'wf-tag');
+      expect(
+        target.extension('scoped-copy', 'tag', path: 'kinds[id=edition]'),
+        'kind-tag',
+      );
+      expect(
+        target.extension(
+          'scoped-copy',
+          'tag',
+          path: 'kinds[id=edition].formats[id=edition-v1]',
+        ),
+        'format-tag',
+      );
+      expect(
+        target.extension(
+          'scoped-copy',
+          'tag',
+          path: 'kinds[id=edition].formats[id=edition-v1].sections[id=desk]',
+        ),
+        'section-tag',
+      );
+      expect(
+        target.extension('scoped-copy', 'tag', path: 'steps[id=assembling]'),
+        'step-tag',
+      );
+      expect(
+        target.extension('scoped-copy', 'tag', path: 'transitions[id=publish]'),
+        'transition-tag',
+      );
+    }
   });
 
   test('crashing guard is handled in isTaskReady, evaluateTaskReadiness, parent guidance and no-ready text', () async {
@@ -1579,9 +1583,11 @@ transitions:
           'guards: [{id: matching, name: reviewVerdict}]',
           'guards: [{id: matching, name: reviewVerdict}, {id: inv, name: badInv}]',
         );
-    final s = Project(
-      await loadPress(yaml: yaml, catalog: [press(), invCrashMod]),
-    );
+    final loaded = await loadPress(
+      yaml: yaml,
+      catalog: [press(), invCrashMod],
+    ) as ConfiguredWorkflowRunner;
+    final s = Project(loaded);
     final e = await create(s, 'CITY');
     final first = await create(s, 'CITY', parent: e);
     final second = await create(s, 'CITY', parent: e);
@@ -1590,6 +1596,23 @@ transitions:
 
     // Arm the crashing stateInvariant on `first` once both items are saved.
     badId = first;
+
+    // analyzeGraph must catch ModuleCheckFailure and record it in diagnostics
+    // rather than rethrowing.
+    final graph = analyzeGraph(
+      s.store.rows,
+      loaded.codec,
+      registry: loaded.registry,
+    );
+    expect(
+      graph.diagnostics,
+      contains(
+        isA<Diagnostic>()
+            .having((d) => d.rule, 'rule', 'modules.check_failed')
+            .having((d) => d.location, 'location', first)
+            .having((d) => d.reason, 'reason', contains('invariant boom')),
+      ),
+    );
 
     final nextRes = await s.run(['next', '--person', owner], code: 1);
     expect(
@@ -1623,5 +1646,173 @@ transitions:
       contains(containsPair('rule', 'modules.check_failed')),
     );
     expect(s.store.writes, writesBefore);
+  });
+
+  test('entryFields open-map fragments compile and patch declared entry leaves while refusing undeclared ones', () async {
+    // Neutral open-map declaration shaped like reviewCycles.<id>.<field>.
+    final passMod = WorkflowModule(
+      id: 'passes-mod',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'passes',
+          entryFields: const {
+            'rounds': ModuleField(type: int, required: true, patchable: true),
+            'limit': ModuleField(type: int, required: false, patchable: true),
+            'owner': ModuleField(
+              type: String,
+              required: true,
+              patchable: false,
+            ),
+          },
+          decode: (node) {
+            final raw = node.value as Map;
+            return {
+              for (final e in raw.entries)
+                e.key as String: {
+                  'rounds': (e.value as Map)['rounds'] as int,
+                  if ((e.value as Map).containsKey('limit'))
+                    'limit': (e.value as Map)['limit'] as int,
+                  'owner': (e.value as Map)['owner'] as String,
+                },
+            };
+          },
+        ),
+      ],
+    );
+
+    final baseYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\npasses:\n  draft:\n    rounds: 2\n    owner: editor\n  final:\n    rounds: 1\n    owner: publisher')}modules: [passes-mod]\n';
+
+    // Patching an existing declared patchable entry leaf and an omitted optional
+    // patchable entry leaf both succeed and recompile to typed values.
+    final patched = await loadWorkflow(
+      project: source(baseYaml),
+      modules: [passMod],
+      patches: [
+        layer(
+          '  - {op: set, path: passes.draft.rounds, value: 4}\n'
+          '  - {op: set, path: passes.draft.limit, value: 7}',
+        ),
+      ],
+    ) as ConfiguredWorkflowRunner;
+    final compiled =
+        patched.codec.workflow.extension('passes-mod', 'passes') as Map;
+    expect((compiled['draft'] as Map)['rounds'], 4);
+    expect((compiled['draft'] as Map)['limit'], 7);
+    expect((compiled['draft'] as Map)['owner'], 'editor');
+    expect((compiled['final'] as Map)['rounds'], 1);
+
+    // Compile-time checks: unknown entry key, missing required key, wrong type.
+    await expectLater(
+      loadWorkflow(
+        project: source(
+          baseYaml.replaceFirst('owner: editor', 'owner: editor\n    extra: 1'),
+        ),
+        modules: [passMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unknown entry key',
+          allOf(contains('modules.unknown_field'), contains('passes.draft')),
+        ),
+      ),
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source(baseYaml.replaceFirst('    rounds: 2\n', '')),
+        modules: [passMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'missing required entry key',
+          allOf(contains('modules.missing_field'), contains('passes.draft')),
+        ),
+      ),
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source(baseYaml.replaceFirst('rounds: 2', 'rounds: two')),
+        modules: [passMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'wrong entry field type',
+          allOf(contains('modules.type'), contains('passes.draft')),
+        ),
+      ),
+    );
+
+    // Patch-time refusals with layer and path: undeclared sibling, non-patchable
+    // field, wrong type, missing entry, replacing entry, append, remove.
+    final refusedPatches = <(String, String)>[
+      (
+        '  - {op: set, path: passes.draft.extra, value: 1}',
+        'passes.draft.extra',
+      ),
+      (
+        '  - {op: set, path: passes.draft.owner, value: copy}',
+        'passes.draft.owner',
+      ),
+      (
+        '  - {op: set, path: passes.draft.rounds, value: three}',
+        'passes.draft.rounds',
+      ),
+      (
+        '  - {op: set, path: passes.missing.rounds, value: 3}',
+        'passes.missing.rounds',
+      ),
+      ('  - {op: set, path: passes.draft, value: replaced}', 'passes.draft'),
+      (
+        '  - {op: append, path: passes.draft.rules, value: {id: r1}}',
+        'passes.draft.rules',
+      ),
+      ('  - {op: remove, path: "passes[id=draft]"}', 'passes[id=draft]'),
+    ];
+    for (final (opLine, expectedPath) in refusedPatches) {
+      await expectLater(
+        loadWorkflow(
+          project: source(baseYaml),
+          modules: [passMod],
+          patches: [layer(opLine)],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            expectedPath,
+            allOf(contains('team.yaml'), contains(expectedPath)),
+          ),
+        ),
+        reason: expectedPath,
+      );
+    }
+  });
+
+  test('workflowFields mapping and list patches keep set, append and remove behavior', () async {
+    final legacyMod = WorkflowModule(
+      id: 'legacy-wf',
+      workflowFields: {'settings': (node) => node.value},
+    );
+    final baseYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\nsettings:\n  copies: 1\n  checks:\n    - {id: c1, label: one}')}modules: [legacy-wf]\n';
+    final loaded = await loadWorkflow(
+      project: source(baseYaml),
+      modules: [legacyMod],
+      patches: [
+        layer(
+          '  - {op: set, path: settings.copies, value: 3}\n'
+          '  - {op: append, path: settings.checks, value: {id: c2, label: two}}\n'
+          '  - {op: remove, path: "settings.checks[id=c1]"}',
+        ),
+      ],
+    ) as ConfiguredWorkflowRunner;
+    final settings =
+        loaded.codec.workflow.extension('legacy-wf', 'settings') as Map;
+    expect(settings['copies'], 3);
+    final checks = (settings['checks'] as List).cast<Map>();
+    expect(checks.map((c) => c['id']), ['c2']);
   });
 }

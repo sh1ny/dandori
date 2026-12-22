@@ -1172,6 +1172,43 @@ class _WorkflowCompiler {
     return false;
   }
 
+  void _validateFragmentFields(
+    YamlMapNode node,
+    Map<String, ModuleField> fields,
+    String path,
+  ) {
+    for (final childKey in node.entries.keys) {
+      if (!fields.containsKey(childKey)) {
+        _failAt(
+          node.sourceName,
+          node.lineOf(childKey),
+          '[modules.unknown_field] Unknown key "$childKey" in "$path".',
+        );
+      }
+    }
+    for (final fEntry in fields.entries) {
+      final childKey = fEntry.key;
+      final fieldSpec = fEntry.value;
+      final childNode = node[childKey];
+      if (childNode == null) {
+        if (fieldSpec.required) {
+          _fail(
+            node,
+            '[modules.missing_field] Missing required key "$childKey" in "$path".',
+          );
+        }
+        continue;
+      }
+      if (childNode is! YamlScalarNode ||
+          childNode.value.runtimeType != fieldSpec.type) {
+        _fail(
+          childNode,
+          '[modules.type] Field "$childKey" in "$path" must be ${fieldSpec.type}.',
+        );
+      }
+    }
+  }
+
   void _compileScopeFragments({
     required ModuleScope scope,
     required YamlMapNode map,
@@ -1202,36 +1239,25 @@ class _WorkflowCompiler {
         if (node is! YamlMapNode) {
           _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
         }
-        final fields = binding.fragment.fields;
-        for (final childKey in node.entries.keys) {
-          if (!fields.containsKey(childKey)) {
-            _failAt(
-              node.sourceName,
-              node.lineOf(childKey),
-              '[modules.unknown_field] Unknown key "$childKey" in "$fullPath".',
-            );
-          }
+        _validateFragmentFields(node, binding.fragment.fields, fullPath);
+      } else if (node != null && binding.fragment.entryFields.isNotEmpty) {
+        if (node is! YamlMapNode) {
+          _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
         }
-        for (final fEntry in fields.entries) {
-          final childKey = fEntry.key;
-          final fieldSpec = fEntry.value;
-          final childNode = node[childKey];
-          if (childNode == null) {
-            if (fieldSpec.required) {
-              _fail(
-                node,
-                '[modules.missing_field] Missing required key "$childKey" in "$fullPath".',
-              );
-            }
-            continue;
-          }
-          if (childNode is! YamlScalarNode ||
-              childNode.value.runtimeType != fieldSpec.type) {
+        for (final entry in node.entries.entries) {
+          final entryPath = '$fullPath.${entry.key}';
+          final entryNode = entry.value;
+          if (entryNode is! YamlMapNode) {
             _fail(
-              childNode,
-              '[modules.type] Field "$childKey" in "$fullPath" must be ${fieldSpec.type}.',
+              entryNode,
+              '[modules.type] Field "$entryPath" must be a mapping.',
             );
           }
+          _validateFragmentFields(
+            entryNode,
+            binding.fragment.entryFields,
+            entryPath,
+          );
         }
       }
       final schemaNode = ModuleSchemaNode(
