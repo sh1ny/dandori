@@ -524,6 +524,11 @@ Map<String, Object?> buildItemPayload(
     'next': guidance.text,
     if (guidance.command != null) 'command': guidance.command,
   };
+  assert(
+    payload.keys.every(coreItemPayloadKeys.contains),
+    'Core item payload emitted key outside coreItemPayloadKeys: '
+    '${payload.keys.where((k) => !coreItemPayloadKeys.contains(k)).join(', ')}',
+  );
   applyModuleDescriptions(
     payload: payload,
     graph: graph,

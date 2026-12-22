@@ -129,7 +129,15 @@ transitions:
   test(
     'module descriptions cannot claim or forge core show or next fields',
     () async {
-      for (final coreKey in ['id', 'revision', 'command', 'next']) {
+      for (final coreKey in [
+        'id',
+        'revision',
+        'command',
+        'next',
+        'tier',
+        'risk',
+        'triage',
+      ]) {
         final loadAttempt = WorkflowModule(
           id: 'forger',
           descriptions: [
@@ -287,7 +295,86 @@ transitions:
       catalog: [press(), listMod],
     ) as ConfiguredWorkflowRunner;
     final tags = loaded.codec.workflow.extension('tags', 'allowedTags') as List;
+    expect(tags, isA<List<String>>());
     expect(tags, ['news', 'arts']);
     expect(() => tags.add('sports'), throwsUnsupportedError);
+
+    final optionalAndSetMod = WorkflowModule(
+      id: 'opt',
+      workflowFields: {
+        'note': (node) => node.value,
+        'badges': (node) => node.value == null ? null : {'lead', 'breaking'},
+      },
+    );
+    final withOptional = await loadPress(
+      yaml: newsroom
+          .replaceFirst('[press]', '[press, opt]')
+          .replaceFirst('desk: CITY', 'desk: CITY\nbadges: true'),
+      catalog: [press(), optionalAndSetMod],
+    ) as ConfiguredWorkflowRunner;
+    expect(withOptional.codec.workflow.extension('opt', 'note'), isNull);
+    final badges = withOptional.codec.workflow.extension('opt', 'badges');
+    expect(badges, isA<Set<String>>());
+    expect(() => (badges as Set<String>).add('other'), throwsUnsupportedError);
+
+    final throwingMod = WorkflowModule(
+      id: 'boom',
+      workflowFields: {
+        'requiredFlag': (node) {
+          if (node.value == null) throw StateError('missing');
+          return node.value;
+        },
+      },
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, boom]'),
+        catalog: [press(), throwingMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'absent decoder throw names field and file',
+          allOf(contains('requiredFlag'), contains('fiction.yaml')),
+        ),
+      ),
+    );
+  });
+
+  test('configured codec validateRecord uses the runner registry for custom checks', () async {
+    final customMod = WorkflowModule(
+      id: 'custom-gate',
+      checks: {
+        'deskOnlyCheck': ModuleCheck(
+          replay: (ctx) => ctx.item.sections['Desk'] == 'CITY'
+              ? null
+              : Diagnostic(
+                  location: ctx.id,
+                  field: 'Desk',
+                  rule: 'desk.only',
+                  reason: 'Desk must be CITY',
+                  repair: 'Fix Desk',
+                ),
+        ),
+      },
+    );
+    final yaml = newsroom
+        .replaceFirst('[press]', '[press, custom-gate]')
+        .replaceFirst('name: reviewVerdict', 'name: deskOnlyCheck');
+    final s = Project(
+      await loadPress(yaml: yaml, catalog: [press(), customMod]),
+    );
+    final e = await create(s, 'CITY');
+    final a = await create(s, 'CITY', parent: e);
+    await s.write('take', a, agent: author);
+    final encoded = s.runner.codec.encode(s.item(a));
+    final decoded = s.runner.codec.decode(encoded);
+    expect(decoded.item.fields['status'], 'editing');
+  });
+
+  test('--session is refused on non-prime commands', () async {
+    final s = Project(await loadPress());
+    final e = await create(s, 'CITY');
+    refused(await s.run(['show', e, '--session'], code: 2), 'cli.usage');
   });
 }

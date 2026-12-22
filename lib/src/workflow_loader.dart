@@ -1163,7 +1163,19 @@ class _WorkflowCompiler {
         sourceName: node?.sourceName ?? root.sourceName,
         line: node?.line ?? root.line,
       );
-      final decoded = owner.decoder(schemaNode);
+      final Object? decoded;
+      try {
+        decoded = owner.decoder(schemaNode);
+      } catch (error) {
+        final msg = error is FormatException ? error.message : '$error';
+        final hasFile = msg.contains(schemaNode.sourceName);
+        final hasField = msg.contains(key);
+        final prefix = [
+          if (!hasFile) location,
+          if (!hasField) 'field "$key"',
+        ].join(': ');
+        throw FormatException(prefix.isEmpty ? msg : '$prefix: $msg');
+      }
       if (decoded is Diagnostic) {
         final diagLocation = decoded.location.contains(schemaNode.sourceName)
             ? decoded.location

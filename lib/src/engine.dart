@@ -410,6 +410,21 @@ class DandoriEngine {
 
     try {
       final cmd = parsed.command;
+      if (parsed.flags.contains('session') && cmd != 'prime') {
+        return _errorResult(
+          code: 2,
+          json: parsed.json,
+          diagnostics: const [
+            Diagnostic(
+              location: 'cli',
+              rule: 'cli.usage',
+              reason:
+                  'Option "--session" is only valid for the "prime" command.',
+              repair: 'Remove "--session" or run "dandori prime --session".',
+            ),
+          ],
+        );
+      }
       if (cmd == 'check') {
         return await _runCheck(parsed, dispatchStore);
       }

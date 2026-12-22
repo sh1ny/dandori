@@ -901,10 +901,33 @@ Object? freezeModuleValue(Object? value) {
         entry.key.toString(): freezeModuleValue(entry.value),
     });
   }
+  if (value is List<String>) {
+    return List<String>.unmodifiable(value);
+  }
+  if (value is List<int>) {
+    return List<int>.unmodifiable(value);
+  }
+  if (value is List<bool>) {
+    return List<bool>.unmodifiable(value);
+  }
+  if (value is List<num>) {
+    return List<num>.unmodifiable(value);
+  }
   if (value is List) {
     return List<Object?>.unmodifiable([
       for (final v in value) freezeModuleValue(v),
     ]);
+  }
+  if (value is Set<String>) {
+    return Set<String>.unmodifiable(value);
+  }
+  if (value is Set<int>) {
+    return Set<int>.unmodifiable(value);
+  }
+  if (value is Set) {
+    return Set<Object?>.unmodifiable({
+      for (final v in value) freezeModuleValue(v),
+    });
   }
   return value;
 }
@@ -1033,29 +1056,26 @@ const Set<String> corePrimeRuleAnchors = {
 
 const Set<String> _commonReservedSlots = {'extensions'};
 
+/// Single source of truth for core-owned top-level keys on `show` and `next`
+/// item payloads, including optional keys that may be omitted for some items.
+const Set<String> coreItemPayloadKeys = {
+  ..._commonReservedSlots,
+  'id',
+  'revision',
+  'fields',
+  'skill',
+  'tier',
+  'risk',
+  'triage',
+  'text',
+  'context',
+  'next',
+  'command',
+};
+
 const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
-  ModuleTarget.show: {
-    ..._commonReservedSlots,
-    'id',
-    'revision',
-    'fields',
-    'skill',
-    'text',
-    'context',
-    'next',
-    'command',
-  },
-  ModuleTarget.next: {
-    ..._commonReservedSlots,
-    'id',
-    'revision',
-    'fields',
-    'skill',
-    'text',
-    'context',
-    'next',
-    'command',
-  },
+  ModuleTarget.show: coreItemPayloadKeys,
+  ModuleTarget.next: coreItemPayloadKeys,
   ModuleTarget.waiting: {
     ..._commonReservedSlots,
     'id',
