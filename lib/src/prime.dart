@@ -27,7 +27,6 @@ const List<String> primeRuleIds = [
   'no_manual_edits_or_seals',
   'identify_delegated_writes',
   'follow_skill_and_checks',
-  'seek_independent_review',
   'stop_on_refusal',
   'never_act_for_person_only',
   'reads_are_not_approval',
@@ -43,8 +42,6 @@ const Map<String, String> _primeRuleDescriptions = {
       'Pass --person <NAME> and your own --agent <AGENT> on delegated writes.',
   'follow_skill_and_checks':
       'Follow the indicated step skill and workflow checks.',
-  'seek_independent_review':
-      'Seek an independent reviewer; never review or pass your own work.',
   'stop_on_refusal':
       'Stop and report refusals to the person instead of bypassing them.',
   'never_act_for_person_only': 'Never run or confirm a person-only decision; hand the command to the person.',
@@ -234,12 +231,12 @@ enum _PrimeGroup { agent, personOnly, waiting }
     final primary = choice.activeReads.first;
     final argv = _buildReadArgv(id, primary);
     final missingInputs = <Map<String, Object?>>[
-      if (primary.reviewerRoles.length > 1 && primary.reviewerOption != null)
+      if (primary.choiceValues.length > 1 && primary.choiceOption != null)
         {
-          'field': primary.reviewerOption,
-          'option': '--${primary.reviewerOption}',
+          'field': primary.choiceOption,
+          'option': '--${primary.choiceOption}',
           'placeholder': '<role>',
-          'choices': primary.reviewerRoles,
+          'choices': primary.choiceValues,
         },
     ];
     return (
@@ -248,7 +245,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
         'mode': 'read',
         'command': primary.command,
         'argv': argv,
-        'actorRole': 'reviewer',
+        'actorRole': primary.actorRole,
         'requiredPerson': null,
         'requiredAgent': null,
         'terminal': false,
@@ -379,11 +376,11 @@ enum _PrimeGroup { agent, personOnly, waiting }
 }
 
 List<String> _buildReadArgv(String id, ActiveReadOption option) {
-  if (option.reviewerRoles.isNotEmpty && option.reviewerOption != null) {
-    final roleArg = option.reviewerRoles.length == 1
-        ? option.reviewerRoles.single
+  if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
+    final roleArg = option.choiceValues.length == 1
+        ? option.choiceValues.single
         : '<role>';
-    return [id, '--${option.reviewerOption}', roleArg, '--json'];
+    return [id, '--${option.choiceOption}', roleArg, '--json'];
   }
   return [id, '--json'];
 }
@@ -766,11 +763,9 @@ List<({String id, String text})> _resolvePrimeRules(
     for (final id in primeRuleIds) (id: id, text: _primeRuleDescriptions[id]!),
   ];
   if (registry.primeRules.isEmpty) return result;
-  final view = workflowViewForModule(workflow);
   final byAnchor = <String, List<({String id, String text})>>{};
-  for (final entry in registry.primeRules) {
-    final rule = entry.rule;
-    if (!rule.applies(view)) continue;
+  for (final rule in registry.primeRules) {
+    if (!rule.applies(workflow)) continue;
     byAnchor.putIfAbsent(rule.after, () => <({String id, String text})>[]).add((
       id: rule.id,
       text: rule.text,

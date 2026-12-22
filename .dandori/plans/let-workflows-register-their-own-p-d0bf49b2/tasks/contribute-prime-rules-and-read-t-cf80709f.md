@@ -2,7 +2,7 @@
 format: 2
 id: "t-cf80709fdabfeadf014debda9c5dae62"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Contribute prime rules and read labels"
 parent: "s-81e0d4c17d4d15335a1025d8e6d7544a"
 depends: ["t-6afb2baa072be09e47194bd3ba12d33e"]
@@ -12,8 +12,10 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:01Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:26Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:35Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T08:53:21Z","section":"Notes"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T08:53:27Z"}
 complexity: "involved"
-seal: {"metadata":"b382f203bc024394f518fbae4caaf804d0f9c5c9b7aec3891c9a600507e18340","structure":"86072b16813989a7eeffe35f3b041413596f501eff20c36da2d787b307f67de3","Triage":"3ffc9d189819023b9cafdf9a36f1964d7aa826faf64c7866df9a69b3f97fee59","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b5068955dfac054589c685d4ccc24ee0da6369d93d4307e0baf9609ee6174a50","Acceptance":"26e653848981b13dbcfc4d0c7fbde25d17ef5c298bab26c9447eba7de6d78777","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"9693d11fe319c53a6c727da753f805d6609b6a9c3b46e3d47db68076a7f6ce63","structure":"86072b16813989a7eeffe35f3b041413596f501eff20c36da2d787b307f67de3","Triage":"3ffc9d189819023b9cafdf9a36f1964d7aa826faf64c7866df9a69b3f97fee59","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b5068955dfac054589c685d4ccc24ee0da6369d93d4307e0baf9609ee6174a50","Acceptance":"26e653848981b13dbcfc4d0c7fbde25d17ef5c298bab26c9447eba7de6d78777","Notes":"a77fb598161f3cfebc5fce8b7cfafc1799063966fdfd8dcb59758f3c8524c42c"}
 ---
 # Contribute prime rules and read labels
 
@@ -50,4 +52,4 @@ Project registered actor labels and anchored workflow-wide rules from the actual
 
 ## Notes
 
-None.
+Also in this task (from 43611f4 PR review): rename ActiveReadOption.hasCodeSubmission to hasProjectedChoices, move the read choice label (reviewers:) out of core discovery.dart onto RegisteredReadStep.choiceLabel, and audit Story 3 changes in discovery.dart, engine.dart, prime.dart, and core/ for any remaining default-workflow names or wording.

@@ -299,14 +299,18 @@ class RegisteredReadStep {
   const RegisteredReadStep({
     required this.run,
     this.description,
-    this.reviewerOption,
+    this.choiceOption,
+    this.choiceLabel,
     this.optionChoices,
+    this.actorRole,
   });
 
   final ReadStepFn run;
   final String? description;
-  final String? reviewerOption;
+  final String? choiceOption;
+  final String? choiceLabel;
   final ReadOptionChoicesFn? optionChoices;
+  final String? actorRole;
 }
 
 /// Context passed to a module-registered locked-record phase check during
@@ -366,6 +370,14 @@ class RegisteredDescription {
   final InternalDescribeFn describe;
 }
 
+typedef RegisteredPrimeRule = ({
+  String moduleId,
+  String id,
+  String after,
+  String text,
+  bool Function(Workflow workflow) applies,
+});
+
 /// Internal [WorkflowModule] subclass used by shipped modules to register
 /// engine-level checks, read steps, and section shapes without exposing
 /// internal engine types on the public [WorkflowModule] API.
@@ -386,6 +398,7 @@ class InternalWorkflowModule extends WorkflowModule {
     this.internalLockedRecordChecks = const [],
     this.internalWorkflowValidators = const [],
     this.internalDescriptions = const [],
+    this.internalPrimeRules = const [],
   });
 
   final Map<String, RegisteredCheck> internalChecks;
@@ -395,6 +408,7 @@ class InternalWorkflowModule extends WorkflowModule {
   final List<Diagnostic? Function(Workflow workflow)>
   internalWorkflowValidators;
   final List<RegisteredDescription> internalDescriptions;
+  final List<RegisteredPrimeRule> internalPrimeRules;
 }
 
 class CheckRegistry {
@@ -408,7 +422,7 @@ class CheckRegistry {
     List<LockedRecordCheckFn> lockedRecordChecks = const [],
     List<Diagnostic? Function(Workflow workflow)> workflowValidators = const [],
     List<RegisteredDescription> descriptions = const [],
-    List<({String moduleId, ModuleRule rule})> primeRules = const [],
+    List<RegisteredPrimeRule> primeRules = const [],
   }) : _readSteps = readSteps,
        _handlers = handlers,
        _sectionShapes = sectionShapes,
@@ -426,7 +440,7 @@ class CheckRegistry {
   final List<LockedRecordCheckFn> _lockedRecordChecks;
   final List<Diagnostic? Function(Workflow workflow)> _workflowValidators;
   final List<RegisteredDescription> _descriptions;
-  final List<({String moduleId, ModuleRule rule})> _primeRules;
+  final List<RegisteredPrimeRule> _primeRules;
 
   Set<String> get sectionShapes => _sectionShapes;
 
@@ -448,7 +462,7 @@ class CheckRegistry {
       if (entry.target == target) entry,
   ];
 
-  List<({String moduleId, ModuleRule rule})> get primeRules => _primeRules;
+  List<RegisteredPrimeRule> get primeRules => _primeRules;
 
   RegisteredCheck? operator [](String name) => _checks[name];
 
@@ -1390,12 +1404,33 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
   final shapes = Set<String>.from(coreCheckRegistry._sectionShapes);
   final validators = <String, Object? Function(ModuleSectionContext)>{};
   final descriptions = <RegisteredDescription>[];
-  final primeRules = <({String moduleId, ModuleRule rule})>[];
+  final primeRules = <RegisteredPrimeRule>[];
   final seenTopLevelSlots = <ModuleTarget, Map<String, String>>{};
   final seenNamespacedSlots = <ModuleTarget, Map<(String, String), String>>{};
   final seenRuleIds = <String, String>{
     for (final id in corePrimeRuleAnchors) id: 'core',
   };
+
+  void addPrimeRule(RegisteredPrimeRule rule) {
+    if (!_safeRuleIdPattern.hasMatch(rule.id)) {
+      throw FormatException(
+        '[modules.invalid_rule] Prime rule "${rule.id}" in module "${rule.moduleId}" must match ${_safeRuleIdPattern.pattern}.',
+      );
+    }
+    final existingRuleOwner = seenRuleIds[rule.id];
+    if (existingRuleOwner != null) {
+      throw FormatException(
+        '[modules.duplicate_rule] Duplicate prime rule "${rule.id}": already registered by "$existingRuleOwner", conflicting declaration in module "${rule.moduleId}".',
+      );
+    }
+    seenRuleIds[rule.id] = rule.moduleId;
+    if (!corePrimeRuleAnchors.contains(rule.after)) {
+      throw FormatException(
+        '[modules.unknown_anchor] Prime rule "${rule.id}" in module "${rule.moduleId}" references unknown anchor "${rule.after}".',
+      );
+    }
+    primeRules.add(rule);
+  }
 
   void addDescription(RegisteredDescription desc) {
     final topLevelCopy = List<String>.unmodifiable(desc.topLevel);
@@ -1500,6 +1535,9 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       for (final desc in module.internalDescriptions) {
         addDescription(desc);
       }
+      for (final rule in module.internalPrimeRules) {
+        addPrimeRule(rule);
+      }
     }
     if (module.checks.isNotEmpty) {
       final adapted = <String, RegisteredCheck>{};
@@ -1549,24 +1587,14 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       );
     }
     for (final rule in module.primeRules) {
-      if (!_safeRuleIdPattern.hasMatch(rule.id)) {
-        throw FormatException(
-          '[modules.invalid_rule] Prime rule "${rule.id}" in module "${module.id}" must match ${_safeRuleIdPattern.pattern}.',
-        );
-      }
-      final existingRuleOwner = seenRuleIds[rule.id];
-      if (existingRuleOwner != null) {
-        throw FormatException(
-          '[modules.duplicate_rule] Duplicate prime rule "${rule.id}": already registered by "$existingRuleOwner", conflicting declaration in module "${module.id}".',
-        );
-      }
-      seenRuleIds[rule.id] = module.id;
-      if (!corePrimeRuleAnchors.contains(rule.after)) {
-        throw FormatException(
-          '[modules.unknown_anchor] Prime rule "${rule.id}" in module "${module.id}" references unknown anchor "${rule.after}".',
-        );
-      }
-      primeRules.add((moduleId: module.id, rule: rule));
+      final predicate = rule.applies;
+      addPrimeRule((
+        moduleId: module.id,
+        id: rule.id,
+        after: rule.after,
+        text: rule.text,
+        applies: (workflow) => predicate(workflowViewForModule(workflow)),
+      ));
     }
   }
 
@@ -1584,9 +1612,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
           workflowValidators,
         ),
     descriptions: List<RegisteredDescription>.unmodifiable(descriptions),
-    primeRules: List<({String moduleId, ModuleRule rule})>.unmodifiable(
-      primeRules,
-    ),
+    primeRules: List<RegisteredPrimeRule>.unmodifiable(primeRules),
   );
 }
 

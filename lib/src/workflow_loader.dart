@@ -1461,7 +1461,8 @@ class _WorkflowCompiler {
         if (readCommands.containsKey(command)) {
           _fail(map, 'Duplicate readCommand "$command".');
         }
-        if (knownChecks != null && knownChecks!.readStep(step) == null) {
+        final regStep = knownChecks?.readStep(step);
+        if (knownChecks != null && regStep == null) {
           _fail(
             map['step'] ?? map,
             '[modules.unknown_read_step] readCommands entry "$id" references unknown read step "$step".',
@@ -1476,6 +1477,14 @@ class _WorkflowCompiler {
             );
           }
           readCommandActorRoles[command] = actorRole;
+        } else if (regStep?.actorRole != null &&
+            regStep!.actorRole!.trim().isNotEmpty) {
+          readCommandActorRoles[command] = regStep.actorRole!;
+        } else if (knownChecks != null) {
+          _fail(
+            map,
+            '[modules.missing_actor_role] readCommands entry "$id" requires a nonblank actorRole.',
+          );
         }
         readCommands[command] = step;
         final optsNode = _optList(map, 'options');

@@ -15,6 +15,7 @@ import '../../release.dart';
 import '../../test_lock.dart';
 import '../../triage.dart';
 import '../../types.dart';
+import '../../workflow.dart';
 import 'cycles.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';
@@ -166,14 +167,14 @@ ModuleDescriptionOutput _describeDefaultPrimeReadReviewers(
     );
   }
   final primary = choice.activeReads.first;
-  if (primary.reviewerRoles.isEmpty) {
+  if (primary.choiceValues.isEmpty) {
     return (
       topLevel: const <String, Object?>{},
       namespaced: const <String, Object?>{},
     );
   }
   return (
-    topLevel: <String, Object?>{'reviewers': primary.reviewerRoles},
+    topLevel: <String, Object?>{'reviewers': primary.choiceValues},
     namespaced: const <String, Object?>{},
   );
 }
@@ -212,6 +213,43 @@ final List<RegisteredDescription> _shippedDefaultDescriptions = [
   ),
 ];
 
+const Set<String> _independentReviewChecks = {
+  'distinctReviewer',
+  'codeReviewSubmit',
+  'codeReviewVerdict',
+  'codeReviewAcceptance',
+};
+
+bool _workflowUsesIndependentReviewCheck(Workflow workflow) {
+  for (final kind in workflow.allKindSpecs) {
+    for (final transition in kind.effectiveTransitions) {
+      for (final checkName in transition.checks) {
+        if (_independentReviewChecks.contains(checkName)) return true;
+      }
+      for (final edge in transition.edges) {
+        for (final gateId in edge.gates) {
+          final gate = workflow.gates[gateId];
+          if (gate == null) continue;
+          for (final checkRef in gate.checks) {
+            if (_independentReviewChecks.contains(checkRef.name)) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+final List<RegisteredPrimeRule> _shippedDefaultPrimeRules = [
+  (
+    moduleId: 'default',
+    id: 'seek_independent_review',
+    after: 'follow_skill_and_checks',
+    text: 'Seek an independent reviewer; never review or pass your own work.',
+    applies: _workflowUsesIndependentReviewCheck,
+  ),
+];
+
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
   workflowFields: const {'reviewers': parseReviewersWorkflowField},
@@ -223,6 +261,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     validateVerdictRoleUniqueness,
   ],
   internalDescriptions: _shippedDefaultDescriptions,
+  internalPrimeRules: _shippedDefaultPrimeRules,
   internalChecks: {
     'distinctReviewer': RegisteredCheck(
       nonNegatable: true,
@@ -371,12 +410,15 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     'reviewPacket': RegisteredReadStep(
       run: runReviewPacketReadStep,
       description: 'Generate the review packet for a submitted item.',
-      reviewerOption: 'reviewer',
+      choiceOption: 'reviewer',
+      actorRole: 'reviewer',
     ),
     'codeReviewPacket': RegisteredReadStep(
       run: runCodeReviewPacketReadStep,
       description: 'Generate the code review packet for a submitted item.',
-      reviewerOption: 'reviewer',
+      choiceOption: 'reviewer',
+      choiceLabel: 'reviewers',
+      actorRole: 'reviewer',
       optionChoices: (graph, id) {
         final submission = codeReviewStateOf(graph, id)?.latestSubmission;
         if (submission == null) return null;

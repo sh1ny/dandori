@@ -710,17 +710,21 @@ class ActiveReadOption {
     required this.command,
     required this.step,
     required this.options,
-    required this.reviewerOption,
-    required this.reviewerRoles,
-    required this.hasCodeSubmission,
+    required this.choiceOption,
+    required this.choiceValues,
+    required this.hasProjectedChoices,
+    this.choiceLabel,
+    this.actorRole,
   });
 
   final String command;
   final String step;
   final List<String> options;
-  final String? reviewerOption;
-  final List<String> reviewerRoles;
-  final bool hasCodeSubmission;
+  final String? choiceOption;
+  final List<String> choiceValues;
+  final bool hasProjectedChoices;
+  final String? choiceLabel;
+  final String? actorRole;
 }
 
 /// Required CLI input metadata derived from a transition's evidence fields.
@@ -811,10 +815,10 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
       final opts =
           graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
       final regStep = graph.registry.readStep(entry.value);
-      final declaredReviewerOpt = regStep?.reviewerOption;
-      final reviewerOption =
-          declaredReviewerOpt != null && opts.contains(declaredReviewerOpt)
-          ? declaredReviewerOpt
+      final declaredChoiceOpt = regStep?.choiceOption;
+      final choiceOption =
+          declaredChoiceOpt != null && opts.contains(declaredChoiceOpt)
+          ? declaredChoiceOpt
           : null;
       final projectedChoices = regStep?.optionChoices?.call(graph, id);
       activeReads.add(
@@ -822,11 +826,15 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
           command: entry.key,
           step: entry.value,
           options: opts,
-          reviewerOption: reviewerOption,
-          reviewerRoles: reviewerOption != null && projectedChoices != null
+          choiceOption: choiceOption,
+          choiceValues: choiceOption != null && projectedChoices != null
               ? projectedChoices
               : const <String>[],
-          hasCodeSubmission: projectedChoices != null,
+          hasProjectedChoices: projectedChoices != null,
+          choiceLabel: regStep?.choiceLabel,
+          actorRole:
+              graph.workflow.readCommandActorRoles[entry.key] ??
+              regStep?.actorRole,
         ),
       );
     }
@@ -1152,9 +1160,13 @@ String? formatActiveReadStepHint(
   List<ActiveReadOption> activeReads,
 ) {
   for (final option in activeReads) {
-    if (!option.hasCodeSubmission) continue;
-    if (option.reviewerRoles.isNotEmpty && option.reviewerOption != null) {
-      return 'dandori ${option.command} $id --${option.reviewerOption} <role> (reviewers: ${option.reviewerRoles.join(', ')})';
+    if (!option.hasProjectedChoices) continue;
+    if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
+      final choices = option.choiceValues.join(', ');
+      final suffix = option.choiceLabel != null
+          ? ' (${option.choiceLabel}: $choices)'
+          : ' ($choices)';
+      return 'dandori ${option.command} $id --${option.choiceOption} <role>$suffix';
     }
     return 'dandori ${option.command} $id';
   }

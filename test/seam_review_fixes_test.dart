@@ -20,6 +20,7 @@ import 'package:dandori/src/modules/default/plan_review_verdict.dart'
         ReviewHistoryState,
         reviewCycleStateKey,
         reviewStateKey;
+import 'package:dandori/src/prime.dart' show runPrime;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 import 'package:dandori/src/workflow.dart'
     show
@@ -2470,8 +2471,9 @@ transitions:
   test('shipped default module registers packet reviewer options, reviewers and verdictRole in extension slots', () async {
     final loaded = (await loadWorkflow()) as ConfiguredWorkflowRunner;
     final registry = loaded.registry;
-    expect(registry.readStep('reviewPacket')?.reviewerOption, 'reviewer');
-    expect(registry.readStep('codeReviewPacket')?.reviewerOption, 'reviewer');
+    expect(registry.readStep('reviewPacket')?.choiceOption, 'reviewer');
+    expect(registry.readStep('codeReviewPacket')?.choiceOption, 'reviewer');
+    expect(registry.readStep('codeReviewPacket')?.choiceLabel, 'reviewers');
 
     final rawReviewers = loaded.codec.workflow.extension(
       'default',
@@ -4577,5 +4579,78 @@ history:
       contains('dandori code-review ${scene.id} --reviewer <role> (reviewers:'),
     );
     expect(nextText, isNot(contains('--extra')));
+  });
+
+  test('new module reads require a nonblank declared actorRole and seek_independent_review requires a compiled independent-review check binding', () async {
+    // 1. Omitted actorRole on a new module read is refused at load.
+    await expectLater(
+      loadPress(yaml: newsroom.replaceFirst(', actorRole: editor', '')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'missing actorRole',
+          allOf(
+            contains('modules.missing_actor_role'),
+            contains('readCommands'),
+          ),
+        ),
+      ),
+    );
+
+    // 2. Blank actorRole on a new module read is refused at load.
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('actorRole: editor', 'actorRole: "   "'),
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'blank actorRole',
+          allOf(contains('actorRole'), contains('nonblank')),
+        ),
+      ),
+    );
+
+    // 3. Selecting default module with a command named "review" does NOT
+    //    activate seek_independent_review unless an independent-review check
+    //    is compiled into a transition or gate.
+    final namedReviewYaml = chapter.replaceFirst(
+      'command: approve',
+      'command: review',
+    );
+    final namedReviewCfg = await loadWorkflow(
+      project: source(namedReviewYaml),
+    ) as ConfiguredWorkflowRunner;
+    final namedBrief = await runPrime(
+      codec: namedReviewCfg.codec,
+      registry: namedReviewCfg.registry,
+      store: null,
+      person: null,
+      personSource: 'ask',
+      json: true,
+    );
+    expect(
+      (data(namedBrief)['rules'] as List).cast<String>(),
+      isNot(contains('seek_independent_review')),
+    );
+
+    // 4. Default workflow (which compiles distinctReviewer / codeReview*)
+    //    activates seek_independent_review once after follow_skill_and_checks
+    //    even with an absent store.
+    final defaultCfg = await loadWorkflow() as ConfiguredWorkflowRunner;
+    final defBrief = await runPrime(
+      codec: defaultCfg.codec,
+      registry: defaultCfg.registry,
+      store: null,
+      person: null,
+      personSource: 'ask',
+      json: true,
+    );
+    final defRules = (data(defBrief)['rules'] as List).cast<String>();
+    expect(defRules.where((r) => r == 'seek_independent_review'), hasLength(1));
+    expect(
+      defRules.indexOf('seek_independent_review'),
+      defRules.indexOf('follow_skill_and_checks') + 1,
+    );
   });
 }
