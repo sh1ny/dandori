@@ -5,8 +5,6 @@
 /// or transition logic.
 library;
 
-export 'default_workflow.dart' show defaultWorkflow;
-
 enum SectionShape {
   prose,
   designBlocks,
@@ -17,6 +15,18 @@ enum SectionShape {
   triageChecklist,
   designDetail,
 }
+
+/// Maps a legacy [SectionShape] alias to its canonical string shape ID.
+String sectionShapeIdOf(SectionShape shape) => switch (shape) {
+  SectionShape.prose => 'prose',
+  SectionShape.designBlocks => 'designBlocks',
+  SectionShape.bulletList => 'bulletList',
+  SectionShape.ratedBulletList => 'ratedBulletList',
+  SectionShape.openQuestions => 'openQuestions',
+  SectionShape.labeledFields => 'labeledFields',
+  SectionShape.triageChecklist => 'triageChecklist',
+  SectionShape.designDetail => 'designDetail',
+};
 
 enum ActorRole {
   author,
@@ -322,14 +332,6 @@ class RaiseRuleSpec {
   final String level;
 }
 
-class ReviewCycleSpec {
-  const ReviewCycleSpec({required this.id, this.rounds, this.legacyRounds});
-
-  final String id;
-  final int? rounds;
-  final int? legacyRounds;
-}
-
 class StepSpec {
   const StepSpec({
     required this.id,
@@ -340,8 +342,6 @@ class StepSpec {
     this.skill,
     this.selection,
     this.choices = const [],
-    this.cycle,
-    this.roundLimit,
     this.release,
     this.triggers = const [],
   });
@@ -354,8 +354,6 @@ class StepSpec {
   final String? skill;
   final String? selection;
   final List<String> choices;
-  final String? cycle;
-  final int? roundLimit;
   final String? release;
   final List<TriggerSpec> triggers;
 
@@ -368,8 +366,6 @@ class StepSpec {
     String? skill,
     String? selection,
     List<String>? choices,
-    String? cycle,
-    int? roundLimit,
     String? release,
     List<TriggerSpec>? triggers,
   }) => StepSpec(
@@ -381,8 +377,6 @@ class StepSpec {
     skill: skill ?? this.skill,
     selection: selection ?? this.selection,
     choices: choices ?? this.choices,
-    cycle: cycle ?? this.cycle,
-    roundLimit: roundLimit ?? this.roundLimit,
     release: release ?? this.release,
     triggers: triggers ?? this.triggers,
   );
@@ -393,6 +387,7 @@ class SectionSpec {
     this.name,
     this.shape, {
     this.id,
+    this.shapeId,
     this.role,
     this.requiredLabels = const [],
     this.ratingScale,
@@ -402,10 +397,15 @@ class SectionSpec {
   final String? id;
   final String name;
   final SectionShape shape;
+  final String? shapeId;
   final String? role;
   final List<String> requiredLabels;
   final String? ratingScale;
   final String? defaultText;
+
+  /// Canonical string shape ID, resolving legacy [SectionShape] aliases when
+  /// [shapeId] is omitted.
+  String get effectiveShapeId => shapeId ?? sectionShapeIdOf(shape);
 }
 
 class EditRule {
@@ -676,13 +676,6 @@ class KindSpec {
     return null;
   }
 
-  SectionSpec? get openQuestionsSection {
-    for (final s in sections) {
-      if (s.shape == SectionShape.openQuestions) return s;
-    }
-    return null;
-  }
-
   SectionSpec? get triageChecklistSection {
     for (final s in sections) {
       if (s.shape == SectionShape.triageChecklist) return s;
@@ -740,19 +733,21 @@ class Workflow {
     required this.kinds,
     this.readCommands = const {},
     this.readCommandOptions = const {},
+    this.readCommandActorRoles = const {},
+    this.roles = const [],
     this.gates = const {},
     this.loops = const {},
     this.steps = const {},
-    this.reviewCycles = const {},
     this.providers = const [],
     this.skills = const [],
-    this.reviewers = const [],
     this.raiseRules = const [],
     this.levels = const [],
     this.triageTriggers = const [],
     this.designProfiles = const [],
     this.ratingScales = const [],
     this.policySources = const [],
+    this.extensions = const {},
+    this.scopedExtensions = const {},
     this.fromYaml = false,
   });
 
@@ -776,32 +771,36 @@ class Workflow {
   final Map<String, KindSpec> kinds;
   final Map<String, String> readCommands;
   final Map<String, List<String>> readCommandOptions;
+  final Map<String, String> readCommandActorRoles;
+  final List<String> roles;
   final Map<String, GateSpec> gates;
   final Map<String, LoopSpec> loops;
   final Map<String, StepSpec> steps;
-  final Map<String, ReviewCycleSpec> reviewCycles;
   final List<String> providers;
   final List<SkillSpec> skills;
-  final List<ReviewerSpec> reviewers;
   final List<RaiseRuleSpec> raiseRules;
   final List<LevelSpec> levels;
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
   final List<RatingScaleSpec> ratingScales;
   final List<({String name, String sha256})> policySources;
+  final Map<String, Map<String, Object?>> extensions;
+  final Map<String, Map<String, Map<String, Object?>>> scopedExtensions;
   final bool fromYaml;
 
-  ReviewerSpec? reviewerById(String id) {
-    for (final r in reviewers) {
-      if (r.id == id) return r;
+  /// Returns the decoded plain JSON-like value for [key] under [moduleId] at
+  /// optional definition [path], or `null` when absent.
+  Object? extension(String moduleId, String key, {String? path}) {
+    final targetPath = path ?? '';
+    final scoped = scopedExtensions[moduleId]?[key];
+    if (scoped != null && scoped.containsKey(targetPath)) {
+      return scoped[targetPath];
+    }
+    if (targetPath.isEmpty) {
+      return extensions[moduleId]?[key];
     }
     return null;
   }
-
-  List<ReviewerSpec> reviewersForStep(String stepId) => [
-    for (final r in reviewers)
-      if (r.attachmentForStep(stepId) != null) r,
-  ];
 
   SkillSpec? skillById(String id) {
     for (final s in skills) {
@@ -950,18 +949,20 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       kinds: workflow.kinds,
       readCommands: Map<String, String>.unmodifiable(commands),
       readCommandOptions: workflow.readCommandOptions,
+      readCommandActorRoles: workflow.readCommandActorRoles,
+      roles: workflow.roles,
       gates: workflow.gates,
       loops: workflow.loops,
       steps: workflow.steps,
-      reviewCycles: workflow.reviewCycles,
       providers: workflow.providers,
       skills: workflow.skills,
-      reviewers: workflow.reviewers,
       raiseRules: workflow.raiseRules,
       levels: workflow.levels,
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,
       ratingScales: workflow.ratingScales,
       policySources: workflow.policySources,
+      extensions: workflow.extensions,
+      scopedExtensions: workflow.scopedExtensions,
       fromYaml: workflow.fromYaml,
     );

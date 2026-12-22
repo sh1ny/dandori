@@ -2,7 +2,7 @@
 /// loop budgets, and handler contexts used by both execution and CLI guidance.
 library;
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
@@ -170,17 +170,22 @@ Future<GateEvalResult> evaluateGate({
     if (core != null) {
       if (core.requiresInteractiveTerminal) continue;
       if (core.snapshot != null) {
-        final diag = core.snapshot!(
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: transition.action,
-            actor: actor,
-            terminal: terminal,
-            edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
-            inputEvidence: inputEvidence,
-          ),
-        );
+        final Diagnostic? diag;
+        try {
+          diag = core.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              actor: actor,
+              terminal: terminal,
+              edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
+              inputEvidence: inputEvidence,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          return (passed: false, reason: null, error: failure.diagnostic);
+        }
         final rawBool = diag == null;
         final effective = check.negated ? !rawBool : rawBool;
         if (!effective) {
@@ -687,7 +692,15 @@ Future<TriggerActionResult> executeTriggerActions({
             );
           }
           try {
-            validateSectionBody(secSpec, body, codec);
+            validateSectionBody(
+              secSpec,
+              body,
+              codec,
+              location: id,
+              sectionValidators: registry.sectionValidators,
+            );
+          } on SectionDiagnosticException catch (error) {
+            return fail(error.diagnostic);
           } on FormatException catch (error) {
             return fail(
               Diagnostic(
@@ -837,7 +850,8 @@ Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.snapshot != null) {
-      final diag = reg.snapshot!(
+      final diag = runSnapshotForRead(
+        reg,
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
       if (diag != null) return (ready: false, error: null);
@@ -857,7 +871,8 @@ Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
     );
     if (selection.error != null) {
       if (selection.error!.rule == 'workflow.gate_unmet' ||
-          selection.error!.rule == 'workflow.loop_limit') {
+          selection.error!.rule == 'workflow.loop_limit' ||
+          selection.error!.rule == 'modules.check_failed') {
         return (ready: false, error: null);
       }
       return (ready: false, error: selection.error);

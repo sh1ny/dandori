@@ -2,15 +2,17 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'approval.dart';
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
-import 'configuration.dart' show ComparisonSource, WorkflowSource;
+import 'core/configuration_types.dart' show ComparisonSource, WorkflowSource;
+import 'core/modules.dart' show ModuleTarget;
 import 'discovery.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'guarded_commit.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
+import 'prime.dart' show runPrime;
 import 'release.dart';
 import 'store.dart';
 import 'triage.dart';
@@ -327,7 +329,7 @@ class DandoriEngine {
     this.warnings = const [],
     this.publicationStore,
     this.nextId,
-  }) : registry = registry ?? defaultCheckRegistry {
+  }) : registry = resolveRegistryForCodec(codec, registry) {
     _guard = GuardedCommit(
       codec: codec,
       registry: this.registry,
@@ -408,6 +410,21 @@ class DandoriEngine {
 
     try {
       final cmd = parsed.command;
+      if (parsed.flags.contains('session') && cmd != 'prime') {
+        return _errorResult(
+          code: 2,
+          json: parsed.json,
+          diagnostics: const [
+            Diagnostic(
+              location: 'cli',
+              rule: 'cli.usage',
+              reason:
+                  'Option "--session" is only valid for the "prime" command.',
+              repair: 'Remove "--session" or run "dandori prime --session".',
+            ),
+          ],
+        );
+      }
       if (cmd == 'check') {
         return await _runCheck(parsed, dispatchStore);
       }
@@ -419,6 +436,18 @@ class DandoriEngine {
       }
       if (cmd == 'next') {
         return await _runNext(parsed, dispatchStore);
+      }
+      if (cmd == 'prime') {
+        final person = parsed.options['person']?.trim();
+        return await runPrime(
+          codec: codec,
+          registry: registry,
+          store: dispatchStore,
+          person: (person == null || person.isEmpty) ? null : person,
+          personSource: (person == null || person.isEmpty) ? 'ask' : 'flag',
+          json: parsed.json,
+          session: parsed.flags.contains('session'),
+        );
       }
       if (cmd == workflow.createAction) {
         return await _runCreate(parsed, writeSession, now, readText);
@@ -463,6 +492,18 @@ class DandoriEngine {
             repair: 'Use a supported dandori command.',
           ),
         ],
+      );
+    } on ModuleCheckFailure catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [error.diagnostic],
+      );
+    } on ModuleProjectionException catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [error.diagnostic],
       );
     } on StaleRevisionException catch (error) {
       return _errorResult(
@@ -759,6 +800,18 @@ class DandoriEngine {
     if (rawPlan != null) {
       final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
       if (!resolved.isOk) {
+        final directErrors = _diagnosticsForUnresolvedTarget(
+          graph,
+          rawPlan,
+          resolved.failure!,
+        );
+        if (directErrors.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: directErrors,
+          );
+        }
         return _errorResult(
           code: resolved.failure!.code,
           json: args.json,
@@ -898,7 +951,11 @@ class DandoriEngine {
 
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
-      final directErrors = graph.diagnosticsFor(target);
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        target,
+        resolved.failure!,
+      );
       if (directErrors.isNotEmpty) {
         return _errorResult(
           code: 1,
@@ -965,6 +1022,18 @@ class DandoriEngine {
     );
     final resolved = resolveGlobalId(graph, args.positionals.single);
     if (!resolved.isOk) {
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        args.positionals.single,
+        resolved.failure!,
+      );
+      if (directErrors.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: directErrors,
+        );
+      }
       return _errorResult(
         code: resolved.failure!.code,
         json: args.json,
@@ -1143,6 +1212,18 @@ class DandoriEngine {
     if (rawPlan != null) {
       final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
       if (!resolved.isOk) {
+        final directErrors = _diagnosticsForUnresolvedTarget(
+          graph,
+          rawPlan,
+          resolved.failure!,
+        );
+        if (directErrors.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: directErrors,
+          );
+        }
         return _errorResult(
           code: resolved.failure!.code,
           json: args.json,
@@ -1182,13 +1263,22 @@ class DandoriEngine {
     }
     final selected = ready.id;
     if (selected != null) {
-      final payload = buildItemPayload(graph, selected);
+      final payload = buildItemPayload(
+        graph,
+        selected,
+        target: ModuleTarget.next,
+      );
       if (args.json) {
         return _okJson(payload);
       }
       return (
         code: 0,
-        out: renderItemPlain(payload, graph, includeDesignBodies: false),
+        out: renderItemPlain(
+          payload,
+          graph,
+          includeDesignBodies: false,
+          target: ModuleTarget.next,
+        ),
         err: '',
       );
     }
@@ -1203,7 +1293,11 @@ class DandoriEngine {
     }
     return (
       code: 0,
-      out: renderNoReadyPlain(noReady.payload, parents: noReady.parents),
+      out: renderNoReadyPlain(
+        noReady.payload,
+        parents: noReady.parents,
+        registry: graph.registry,
+      ),
       err: '',
     );
   }
@@ -1587,6 +1681,20 @@ class DandoriEngine {
             extraIds: view.releaseIndex.reservedMissingIds,
           );
           if (!parentRes.isOk) {
+            final directErrors = _diagnosticsForUnresolvedTarget(
+              graph,
+              rawParent,
+              parentRes.failure!,
+            );
+            if (directErrors.isNotEmpty) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: directErrors,
+                ),
+              );
+            }
             return GuardedDone(
               _errorResult(
                 code: parentRes.failure!.code,
@@ -2088,6 +2196,16 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            args.positionals.single,
+            resolved.failure!,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -2239,9 +2357,19 @@ class DandoriEngine {
               replacement,
               codec,
               kindSpec: kindSpec,
+              location: id,
+              sectionValidators: registry.sectionValidators,
             );
             newSections[section] = replacement;
           }
+        } on SectionDiagnosticException catch (error) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [error.diagnostic],
+            ),
+          );
         } on FormatException catch (error) {
           return GuardedDone(
             _errorResult(
@@ -2409,6 +2537,16 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            args.positionals.single,
+            resolved.failure!,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -2727,6 +2865,16 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            targetInput,
+            resolved.failure!,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -4094,15 +4242,20 @@ class DandoriEngine {
         continue;
       }
       if (registered.snapshot != null) {
-        final diag = registered.snapshot!(
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: transition.action,
-            actor: actor,
-            terminal: terminal,
-          ),
-        );
+        Diagnostic? diag;
+        try {
+          diag = registered.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              actor: actor,
+              terminal: terminal,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          diag = failure.diagnostic;
+        }
         if (diag != null) {
           return fail(1, [diag]);
         }
@@ -4441,7 +4594,11 @@ class DandoriEngine {
     final target = args.positionals.single;
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
-      final directErrors = graph.diagnosticsFor(target);
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        target,
+        resolved.failure!,
+      );
       if (directErrors.isNotEmpty) {
         return _errorResult(
           code: 1,
@@ -4483,7 +4640,10 @@ class DandoriEngine {
     if (args.json) {
       return _okJson(result.data!);
     }
-    return (code: 0, out: result.plain!, err: '');
+    final plain =
+        result.plain ??
+        '${const JsonEncoder.withIndent('  ').convert(result.data)}\n';
+    return (code: 0, out: plain, err: '');
   }
 
   ({ParsedBody? body, Diagnostic? error}) _tryParseBody(
@@ -4624,7 +4784,13 @@ class DandoriEngine {
     final parentId = savedItem.fields['parent'] as String?;
     if (parentId == null) return null;
     if (!afterGraph.byId.containsKey(parentId)) return null;
-    return buildWaitingParentGuidanceDetails(afterGraph, parentId);
+    try {
+      return buildWaitingParentGuidanceDetails(afterGraph, parentId);
+    } on ModuleProjectionException {
+      // The write has already committed; do not fail a committed write due to
+      // an optional post-commit parent hint projection error.
+      return null;
+    }
   }
 
   Result _writeSuccessResult({
@@ -4679,7 +4845,7 @@ class DandoriEngine {
     if (parentHint != null) {
       buffer.writeln();
       buffer.writeln('Parent awaiting completion:');
-      buffer.write(renderParentGuidancePlain(parentHint));
+      buffer.write(renderParentGuidancePlain(parentHint, registry: registry));
     }
     return (
       code: 0,
@@ -4744,7 +4910,7 @@ class DandoriEngine {
       throw const _UsageError('Missing command.');
     }
 
-    const booleanFlags = {'json', 'dry-run'};
+    const booleanFlags = {'json', 'dry-run', 'session'};
     final singleValueOptions = <String>{
       ...engineSingleValueOptions,
       for (final spec in workflow.evidenceFields.values)
@@ -4818,4 +4984,31 @@ class DandoriEngine {
       flags: flags,
     );
   }
+}
+
+List<Diagnostic> _diagnosticsForUnresolvedTarget(
+  GraphSnapshot graph,
+  String target,
+  ResolutionFailure failure,
+) {
+  if (failure.diagnostic.rule != 'discovery.not_found') return const [];
+  final exact = graph.diagnosticsFor(target);
+  if (exact.isNotEmpty) return exact;
+  if (target.isEmpty) return const [];
+  final hasMarker = target.contains('-');
+  final matchingLocations = <String>{
+    for (final d in graph.diagnostics)
+      if (hasMarker
+          ? d.location.startsWith(target)
+          : (d.location.startsWith(target) ||
+                (d.location.contains('-') &&
+                    d.location
+                        .substring(d.location.indexOf('-') + 1)
+                        .startsWith(target))))
+        d.location,
+  };
+  if (matchingLocations.length == 1) {
+    return graph.diagnosticsFor(matchingLocations.single);
+  }
+  return const [];
 }

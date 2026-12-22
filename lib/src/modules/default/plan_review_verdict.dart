@@ -4,18 +4,19 @@ library;
 
 import 'dart:convert';
 
-import 'checks.dart';
-import 'codec.dart';
-import 'graph.dart';
-import 'integrity.dart';
-import 'json_strict.dart';
-import 'triage.dart';
-import 'types.dart';
-import 'workflow.dart';
+import '../../core/checks.dart';
+import '../../core/modules.dart' show ModuleSectionContext;
+import '../../codec.dart';
+import '../../graph.dart';
+import '../../integrity.dart';
+import '../../json_strict.dart';
+import '../../triage.dart';
+import '../../types.dart';
+import '../../workflow.dart';
+import 'open_questions.dart';
 
 const String reviewStateKey = 'review';
 const String reviewCycleStateKey = 'reviewCycle';
-const String proposalPolicyStateKey = 'proposalPolicy';
 
 /// Per-cycle replay state tracking pinned round limit and completed verdicts.
 class CycleReplayEntry {
@@ -42,27 +43,35 @@ ReviewCycleReplayState? reviewCycleStateOf(GraphSnapshot graph, String id) {
   return raw is ReviewCycleReplayState ? raw : null;
 }
 
-StepSpec? _cycleTargetStep(KindSpec kindSpec, TransitionSpec transition) {
+StepSpec? _cycleTargetStep(
+  Workflow workflow,
+  KindSpec kindSpec,
+  TransitionSpec transition,
+) {
   for (final e in transition.edges) {
     if (e.toStatus == null) continue;
     final step = kindSpec.stepsByStatus[e.toStatus!];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   if (transition.to != null) {
     final step = kindSpec.stepsByStatus[transition.to!];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   return null;
 }
 
-StepSpec? _cycleSourceStep(KindSpec kindSpec, TransitionSpec transition) {
+StepSpec? _cycleSourceStep(
+  Workflow workflow,
+  KindSpec kindSpec,
+  TransitionSpec transition,
+) {
   for (final e in transition.edges) {
     final step = kindSpec.stepsByStatus[e.fromStatus];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   for (final from in transition.from) {
     final step = kindSpec.stepsByStatus[from];
-    if (step != null && step.cycle != null) return step;
+    if (step != null && stepCycleOf(workflow, step.id) != null) return step;
   }
   return null;
 }
@@ -103,16 +112,19 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
   final workflow = ctx.graph.workflow;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final stored = ctx.graph.byId[ctx.id]!;
-  final step = _cycleTargetStep(kindSpec, ctx.transition);
-  if (step == null || step.cycle == null || step.roundLimit == null) {
+  final step = _cycleTargetStep(workflow, kindSpec, ctx.transition);
+  final cycleId = step == null ? null : stepCycleOf(workflow, step.id);
+  final stepLimit = step == null
+      ? null
+      : stepEffectiveRoundLimitOf(workflow, step.id);
+  if (step == null || cycleId == null || stepLimit == null) {
     return fail(
       'review.cycle_missing',
       'Transition "${ctx.transition.action}" has no target review step with a cycle binding.',
       'Bind the target review step to a declared review cycle.',
     );
   }
-  final cycleId = step.cycle!;
-  final cycleSpec = workflow.reviewCycles[cycleId];
+  final cycleSpec = cycleConfigOf(workflow, cycleId);
   if (cycleSpec == null || cycleSpec.legacyRounds == null) {
     return fail(
       'review.cycle_missing',
@@ -129,7 +141,7 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
   final completed = prior?.completedVerdicts ?? 0;
   final effectiveLimit =
       prior?.pinnedRoundLimit ??
-      (hasPriorCycleActivity ? cycleSpec.legacyRounds! : step.roundLimit!);
+      (hasPriorCycleActivity ? cycleSpec.legacyRounds! : stepLimit);
 
   if (completed >= effectiveLimit) {
     return fail(
@@ -153,7 +165,7 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
     }
     return (
       eventFields: <String, Object?>{
-        policyField: <String, Object?>{'roundLimit': step.roundLimit!},
+        policyField: <String, Object?>{'roundLimit': stepLimit},
       },
       sectionEdits: const <String, String>{},
       extraResultData: const <String, Object?>{},
@@ -171,8 +183,9 @@ TransitionPrepareResult prepareReviewCycleSubmit(TransitionPrepareContext ctx) {
 
 /// Offline replay invariant for `reviewCycleSubmit`.
 Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
-  final step = _cycleTargetStep(ctx.kindSpec, ctx.transition);
-  if (step == null || step.cycle == null) {
+  final step = _cycleTargetStep(ctx.workflow, ctx.kindSpec, ctx.transition);
+  final cycleId = step == null ? null : stepCycleOf(ctx.workflow, step.id);
+  if (step == null || cycleId == null) {
     return Diagnostic(
       location: ctx.id,
       field: ctx.fieldLabel,
@@ -182,7 +195,6 @@ Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
       repair: 'Bind the target review step to a declared review cycle.',
     );
   }
-  final cycleId = step.cycle!;
   final st = _reviewCycleStateFor(ctx.state).entryFor(cycleId);
   final isBootstrapReview = _startedInReviewStatus(ctx.item, step.status);
   final hasPriorActivity =
@@ -242,8 +254,9 @@ Diagnostic? replayReviewCycleSubmit(ReplayCheckContext ctx) {
 /// Offline replay invariant for `reviewCycleVerdict`: counts completed verdicts
 /// and rejects pinned histories that exceed their recorded roundLimit.
 Diagnostic? replayReviewCycleVerdict(ReplayCheckContext ctx) {
-  final step = _cycleSourceStep(ctx.kindSpec, ctx.transition);
-  if (step == null || step.cycle == null) {
+  final step = _cycleSourceStep(ctx.workflow, ctx.kindSpec, ctx.transition);
+  final cycleId = step == null ? null : stepCycleOf(ctx.workflow, step.id);
+  if (step == null || cycleId == null) {
     return Diagnostic(
       location: ctx.id,
       field: ctx.fieldLabel,
@@ -253,7 +266,6 @@ Diagnostic? replayReviewCycleVerdict(ReplayCheckContext ctx) {
       repair: 'Bind the source review step to a declared review cycle.',
     );
   }
-  final cycleId = step.cycle!;
   final st = _reviewCycleStateFor(ctx.state).entryFor(cycleId);
   st.completedVerdicts++;
   if (st.pinnedRoundLimit != null &&
@@ -270,55 +282,10 @@ Diagnostic? replayReviewCycleVerdict(ReplayCheckContext ctx) {
   return null;
 }
 
-/// Replay state for pinned proposal acceptance policy and retained risk floor.
-class ProposalPolicyReplayState {
-  int maxRank = 0;
-  String? maxLevel;
-  List<String> levelSources = const [];
-  Fields? pinnedPolicy;
-  bool ownerAccepted = false;
-}
-
 Diagnostic? replayProposalAcceptancePolicy(ReplayCheckContext ctx) {
-  _proposalPolicyStateFor(ctx.state).ownerAccepted = true;
+  proposalPolicyStateFor(ctx.state).ownerAccepted = true;
   return null;
 }
-
-ProposalPolicyReplayState _proposalPolicyStateFor(Map<String, Object?> state) =>
-    state.putIfAbsent(proposalPolicyStateKey, ProposalPolicyReplayState.new)
-        as ProposalPolicyReplayState;
-
-ProposalPolicyReplayState? proposalPolicyStateOf(
-  GraphSnapshot graph,
-  String id,
-) {
-  final replay = graph.replays[id];
-  if (replay == null) return null;
-  final raw = replay.state[proposalPolicyStateKey];
-  return raw is ProposalPolicyReplayState ? raw : null;
-}
-
-const Set<String> validReviewSeverities = {
-  'critical',
-  'major',
-  'moderate',
-  'suggestion',
-};
-const Set<String> blockingReviewSeverities = {'critical', 'major'};
-const Set<String> validReviewClasses = {
-  'behavior',
-  'security',
-  'criterion',
-  'contradiction',
-  'other',
-};
-const Set<String> blockingReviewClasses = {
-  'behavior',
-  'security',
-  'criterion',
-  'contradiction',
-};
-const Set<String> validReviewDecisionResults = {'open', 'resolved', 'advice'};
 
 const Set<String> _reportInputKeys = {
   'id',
@@ -329,147 +296,7 @@ const Set<String> _reportInputKeys = {
   'decisions',
 };
 const Set<String> _reportStoredKeys = {..._reportInputKeys, 'snapshot'};
-const Set<String> reviewFindingKeys = {
-  'severity',
-  'class',
-  'likelihood',
-  'trigger',
-  'effect',
-  'at',
-};
-const Set<String> reviewCitationKeys = {'side', 'unit', 'line'};
-const Set<String> reviewDecisionKeys = {'id', 'result', 'reason'};
 const Set<String> _snapshotPairKeys = {'name', 'text'};
-
-/// Shared blocking rule for both plan review and code review:
-/// a finding in a blocking class blocks when in changed scope at `critical` or
-/// `major`, and outside changed scope only at `critical`.
-bool isBlockingReviewFinding({
-  required String severity,
-  required String findingClass,
-  required bool inChangedScope,
-}) =>
-    blockingReviewClasses.contains(findingClass) &&
-    (inChangedScope
-        ? blockingReviewSeverities.contains(severity)
-        : severity == 'critical');
-
-/// Validated core fields of a review finding (shared by plan and code review),
-/// leaving citation `unit` shape validation to the caller.
-typedef ValidatedReviewFindingCore = ({
-  String severity,
-  String findingClass,
-  String likelihood,
-  String trigger,
-  String effect,
-  String side,
-  int line,
-  Object? unit,
-});
-
-/// Validates the shared finding schema (severity, class, likelihood, trigger,
-/// effect, citation side and line) and returns either the validated fields or a
-/// diagnostic from [fail].
-({ValidatedReviewFindingCore? finding, Diagnostic? diagnostic})
-validateReviewFindingCore(
-  Object? entry, {
-  required String label,
-  required Diagnostic Function(String rule, String reason, String repair) fail,
-  String rulePrefix = 'review',
-}) {
-  if (entry is! Map<String, Object?> ||
-      !_hasExactKeys(entry, reviewFindingKeys)) {
-    return (
-      finding: null,
-      diagnostic: fail(
-        '$rulePrefix.finding_shape',
-        '$label must be an object with severity, class, likelihood, trigger, effect, and at.',
-        'Provide all six required fields and no extra keys for $label.',
-      ),
-    );
-  }
-  final severity = entry['severity'];
-  if (severity is! String || !validReviewSeverities.contains(severity)) {
-    return (
-      finding: null,
-      diagnostic: fail(
-        '$rulePrefix.finding_severity',
-        '$label has invalid severity "$severity".',
-        'Use one of: critical, major, moderate, suggestion.',
-      ),
-    );
-  }
-  final findingClass = entry['class'];
-  if (findingClass is! String || !validReviewClasses.contains(findingClass)) {
-    return (
-      finding: null,
-      diagnostic: fail(
-        '$rulePrefix.finding_class',
-        '$label has invalid class "$findingClass".',
-        'Use one of: behavior, security, criterion, contradiction, other.',
-      ),
-    );
-  }
-  for (final key in const ['likelihood', 'trigger', 'effect']) {
-    final text = entry[key];
-    if (text is! String || text.trim().isEmpty) {
-      return (
-        finding: null,
-        diagnostic: fail(
-          '$rulePrefix.finding_$key',
-          '$label requires a nonblank string for "$key".',
-          'Describe a concrete "$key" for $label.',
-        ),
-      );
-    }
-  }
-  final at = entry['at'];
-  if (at is! Map<String, Object?> || !_hasExactKeys(at, reviewCitationKeys)) {
-    return (
-      finding: null,
-      diagnostic: fail(
-        '$rulePrefix.citation_shape',
-        '$label citation "at" must have side, unit, and line.',
-        'Supply exact keys side, unit, and line for "at".',
-      ),
-    );
-  }
-  final side = at['side'];
-  final line = at['line'];
-  if (side is! String || (side != 'old' && side != 'new')) {
-    return (
-      finding: null,
-      diagnostic: fail(
-        '$rulePrefix.citation_side',
-        '$label citation side "$side" must be "old" or "new".',
-        'Cite a valid line on side "new" or "old".',
-      ),
-    );
-  }
-  if (line is! int || line < 1) {
-    return (
-      finding: null,
-      diagnostic: fail(
-        '$rulePrefix.citation_line',
-        '$label citation line "$line" must be a positive integer.',
-        'Use a one-based positive line integer from the review packet.',
-      ),
-    );
-  }
-  return (
-    finding: (
-      severity: severity,
-      findingClass: findingClass,
-      likelihood: entry['likelihood'] as String,
-      trigger: entry['trigger'] as String,
-      effect: entry['effect'] as String,
-      side: side,
-      line: line,
-      unit: at['unit'],
-    ),
-    diagnostic: null,
-  );
-}
 
 /// Splits normalized text into lines without creating a phantom empty line
 /// after a trailing newline.
@@ -480,27 +307,6 @@ List<String> splitNormalizedLines(String text) {
       ? normalized.substring(0, normalized.length - 1)
       : normalized;
   return trimmed.split('\n');
-}
-
-/// Escapes ASCII and C1 control characters so untrusted text cannot inject
-/// terminal escapes or structural line breaks into plain output.
-String escapeControlChars(String value) {
-  final buffer = StringBuffer();
-  for (final code in value.codeUnits) {
-    if (code == 0x0A) {
-      buffer.write(r'\n');
-    } else if (code == 0x0D) {
-      buffer.write(r'\r');
-    } else if (code == 0x09) {
-      buffer.write(r'\t');
-    } else if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
-      buffer.write(r'\u');
-      buffer.write(code.toRadixString(16).padLeft(4, '0'));
-    } else {
-      buffer.writeCharCode(code);
-    }
-  }
-  return buffer.toString();
 }
 
 /// Escapes DEL and C1 control characters inside already-encoded JSON text so
@@ -845,220 +651,6 @@ void _diffSingleUnit({
   }
 }
 
-/// Registered read step `reviewPacket` for the default workflow.
-ReadStepResult runReviewPacketReadStep(ReadStepContext ctx) {
-  final stored = ctx.graph.byId[ctx.id]!;
-  final kindSpec = ctx.graph.kindOf(ctx.id);
-  final status = ctx.graph.statusOf(ctx.id);
-
-  final allowedStatuses = kindSpec.readStepStatuses[ctx.stepName];
-  if (allowedStatuses == null) {
-    return (
-      data: null,
-      plain: null,
-      diagnostics: [
-        Diagnostic(
-          location: ctx.id,
-          rule: 'review.unsupported',
-          reason:
-              'Record "${ctx.id}" (format ${stored.item.fields['format']}) does not support "${ctx.command}".',
-          repair:
-              'Run "${ctx.command}" only on records whose workflow version enables structured review.',
-        ),
-      ],
-    );
-  }
-  if (!allowedStatuses.contains(status)) {
-    return (
-      data: null,
-      plain: null,
-      diagnostics: [
-        Diagnostic(
-          location: ctx.id,
-          field: 'status',
-          rule: 'review.status',
-          reason:
-              'Cannot run "${ctx.command}" on "${ctx.id}" in status "$status"; requires status in: ${allowedStatuses.join(', ')}.',
-          repair:
-              'Submit the record for review before generating a review packet.',
-        ),
-      ],
-    );
-  }
-
-  final replay = ctx.graph.replays[ctx.id];
-  final submitPosition =
-      replay?.currentStatusPosition ??
-      _activeSubmitPosition(
-        (stored.item.fields['history'] as List).cast<Fields>(),
-        status,
-      );
-  if (submitPosition == null) {
-    return (
-      data: null,
-      plain: null,
-      diagnostics: [
-        Diagnostic(
-          location: ctx.id,
-          field: 'history',
-          rule: 'review.submit_missing',
-          reason:
-              'Could not determine the active submission event for "${ctx.id}".',
-          repair:
-              'Verify the record history includes a transition into "$status".',
-        ),
-      ],
-    );
-  }
-
-  final prior =
-      (replay?.state[reviewStateKey] as ReviewHistoryState?) ??
-      ReviewHistoryState();
-  final round = prior.completedRounds + 1;
-  final snapshot = buildReviewSnapshot(stored.item, ctx.graph.codec);
-  final newUnits = expandSnapshotUnits(snapshot, kindSpec, ctx.graph.codec);
-
-  if (round == 1) {
-    final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
-    final linesPayload = <Map<String, Object?>>[
-      for (final unit in newUnits)
-        for (var i = 0; i < unit.lines.length; i++)
-          {'unit': unit.name, 'line': i + 1, 'text': unit.lines[i]},
-    ];
-
-    final payload = <String, Object?>{
-      'id': ctx.id,
-      'revision': stored.revision,
-      'submit': submitPosition,
-      'round': 1,
-      if (policyState?.maxLevel != null) 'risk': policyState!.maxLevel,
-      if (policyState != null && policyState.maxRank > 0)
-        'rank': policyState.maxRank,
-      if (policyState != null && policyState.levelSources.isNotEmpty)
-        'levelSources': policyState.levelSources,
-      if (policyState?.pinnedPolicy != null)
-        'acceptancePolicy': policyState!.pinnedPolicy,
-      'lines': linesPayload,
-      'findings': const <Map<String, Object?>>[],
-    };
-
-    final buffer = StringBuffer()
-      ..writeln('ID: ${ctx.id}')
-      ..writeln('Revision: ${stored.revision}')
-      ..writeln('Submit: $submitPosition')
-      ..writeln('Round: 1');
-    if (policyState?.maxLevel != null) {
-      buffer.writeln('Risk: ${policyState!.maxLevel}');
-    }
-    if (policyState?.pinnedPolicy != null) {
-      final ap = policyState!.pinnedPolicy!;
-      buffer.writeln(
-        'Acceptance minimum: ${ap['acceptanceMinimum']} (rank ${ap['acceptanceMinimumRank']})',
-      );
-    }
-    buffer
-      ..writeln()
-      ..writeln('Lines:');
-    for (final row in linesPayload) {
-      final unit = row['unit'] as String;
-      final line = row['line'] as int;
-      final text = escapeControlChars(row['text'] as String);
-      buffer.writeln('$unit:$line: $text');
-    }
-
-    return (
-      data: payload,
-      plain: buffer.toString(),
-      diagnostics: const <Diagnostic>[],
-    );
-  }
-
-  final oldUnits = expandSnapshotUnits(
-    prior.lastSnapshot!,
-    kindSpec,
-    ctx.graph.codec,
-  );
-  final diffResult = diffReviewUnits(oldUnits, newUnits);
-  final sortedFindings = prior.sortedFindings();
-  final findingsPayload = [for (final f in sortedFindings) f.toPacketJson()];
-  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
-
-  final payload = <String, Object?>{
-    'id': ctx.id,
-    'revision': stored.revision,
-    'submit': submitPosition,
-    'round': round,
-    if (policyState?.maxLevel != null) 'risk': policyState!.maxLevel,
-    if (policyState != null && policyState.maxRank > 0)
-      'rank': policyState.maxRank,
-    if (policyState != null && policyState.levelSources.isNotEmpty)
-      'levelSources': policyState.levelSources,
-    if (policyState?.pinnedPolicy != null)
-      'acceptancePolicy': policyState!.pinnedPolicy,
-    'diff': diffResult.diff,
-    'findings': findingsPayload,
-  };
-
-  final buffer = StringBuffer()
-    ..writeln('ID: ${ctx.id}')
-    ..writeln('Revision: ${stored.revision}')
-    ..writeln('Submit: $submitPosition')
-    ..writeln('Round: $round');
-  if (policyState?.maxLevel != null) {
-    buffer.writeln('Risk: ${policyState!.maxLevel}');
-  }
-  if (policyState?.pinnedPolicy != null) {
-    final ap = policyState!.pinnedPolicy!;
-    buffer.writeln(
-      'Acceptance minimum: ${ap['acceptanceMinimum']} (rank ${ap['acceptanceMinimumRank']})',
-    );
-  }
-  buffer
-    ..writeln()
-    ..writeln('Diff:');
-  if (diffResult.diff.isEmpty) {
-    buffer.writeln('(none)');
-  } else {
-    for (final row in diffResult.diff) {
-      final side = row['side'] as String;
-      final unit = row['unit'] as String;
-      final line = row['line'] as int;
-      final text = escapeControlChars(row['text'] as String);
-      buffer.writeln('$side $unit:$line: $text');
-    }
-  }
-
-  buffer
-    ..writeln()
-    ..writeln('Findings:');
-  if (sortedFindings.isEmpty) {
-    buffer.writeln('(none)');
-  } else {
-    for (final f in sortedFindings) {
-      final at = f.at;
-      buffer.writeln(
-        '- ${f.id} [${f.disposition}] (${f.severity} ${f.findingClass}, '
-        'round ${f.round}, ${at['side']} ${at['unit']}:${at['line']})',
-      );
-      buffer.writeln('  likelihood: ${escapeControlChars(f.likelihood)}');
-      buffer.writeln('  trigger: ${escapeControlChars(f.trigger)}');
-      buffer.writeln('  effect: ${escapeControlChars(f.effect)}');
-      for (final d in f.decisions) {
-        buffer.writeln(
-          '  decision (round ${d['round']}, ${d['result']}): '
-          '${escapeControlChars(d['reason'] as String)}',
-        );
-      }
-    }
-  }
-
-  return (
-    data: payload,
-    plain: buffer.toString(),
-    diagnostics: const <Diagnostic>[],
-  );
-}
-
 /// Live transition check `reviewVerdict`: validates report JSON from
 /// `--text-file`, enforces verdict selection, and attaches the stored report
 /// (including snapshot) to the event.
@@ -1202,43 +794,6 @@ TransitionPrepareResult prepareReviewVerdict(TransitionPrepareContext ctx) {
   );
 }
 
-/// Prompt-augment hook `reviewAdvice`: derives all advice from review history
-/// (never editable Notes), formats escaped scenarios for confirmation on
-/// stderr, and attaches `advice` to preview and acceptance JSON output.
-PromptAugmentResult augmentAcceptWithReviewAdvice(PromptAugmentContext ctx) {
-  final replay = ctx.graph.replays[ctx.id];
-  final prior =
-      (replay?.state[reviewStateKey] as ReviewHistoryState?) ??
-      ReviewHistoryState();
-  final adviceRecords = prior.sortedAdvice();
-  final adviceJson = [for (final f in adviceRecords) f.toAdviceJson()];
-
-  final buffer = StringBuffer();
-  if (adviceRecords.isEmpty) {
-    buffer.writeln('Advice: none');
-  } else {
-    buffer.writeln('Advice:');
-    for (final f in adviceRecords) {
-      final at = f.at;
-      buffer.writeln(
-        '- ${f.id} (round ${f.round}, ${f.severity} ${f.findingClass}, '
-        '${at['side']} ${at['unit']}:${at['line']})',
-      );
-      buffer.writeln('  likelihood: ${escapeControlChars(f.likelihood)}');
-      buffer.writeln('  trigger: ${escapeControlChars(f.trigger)}');
-      buffer.writeln('  effect: ${escapeControlChars(f.effect)}');
-      if (f.adviceReason != null) {
-        buffer.writeln('  reason: ${escapeControlChars(f.adviceReason!)}');
-      }
-    }
-  }
-
-  return (
-    promptSection: buffer.toString(),
-    extraResultData: {'advice': adviceJson},
-  );
-}
-
 /// Replay check `reviewVerdict`: validates each stored review event's
 /// structured report, snapshot, findings, decisions, verdict, and (for passes)
 /// snapshot locks.
@@ -1289,6 +844,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     position: ctx.position,
     kindSpec: ctx.kindSpec,
     codec: ctx.codec,
+    sectionValidators: ctx.registry?.sectionValidators,
   );
   if (validatedSnapshot.diagnostic != null) {
     return validatedSnapshot.diagnostic!;
@@ -1697,7 +1253,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
       .where((f) => f.disposition == 'open')
       .toList();
   final mustRequest = remainingBlockers.isNotEmpty || hasBlockingQuestions;
-  final role = transition.verdictRole;
+  final role = transitionVerdictRoleOf(codec.workflow, transition);
   if (role == null) {
     return (
       diagnostic: fail(
@@ -1711,6 +1267,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
 
   if (mustRequest && isPassTransition) {
     final requestAction = _siblingReviewAction(
+      codec.workflow,
       kindSpec,
       transition,
       VerdictRole.request,
@@ -1737,6 +1294,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
 
   if (!mustRequest && !isPassTransition) {
     final passAction = _siblingReviewAction(
+      codec.workflow,
       kindSpec,
       transition,
       VerdictRole.pass,
@@ -1771,6 +1329,7 @@ _validateStoredSnapshot({
   required int position,
   required KindSpec kindSpec,
   required DocumentCodec codec,
+  Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
 }) {
   final workflow = codec.workflow;
   Diagnostic fail(String rule, String reason) => Diagnostic(
@@ -1891,7 +1450,20 @@ _validateStoredSnapshot({
         );
       }
       try {
-        validateSectionBody(sectionSpec, body, codec);
+        validateSectionBody(
+          sectionSpec,
+          body,
+          codec,
+          sectionValidators: sectionValidators,
+        );
+      } on SectionDiagnosticException catch (error) {
+        return (
+          snapshot: null,
+          diagnostic: fail(
+            'review.snapshot_section',
+            'Snapshot section "$name" is invalid: ${error.diagnostic.reason}',
+          ),
+        );
       } on FormatException catch (error) {
         return (
           snapshot: null,
@@ -1933,7 +1505,7 @@ bool _snapshotHasBlockingQuestions({
   required List<Map<String, String>> snapshot,
   required KindSpec kindSpec,
 }) {
-  final qSpec = kindSpec.openQuestionsSection;
+  final qSpec = firstOpenQuestionsSection(kindSpec);
   if (qSpec == null) return false;
   final lastSectionName = kindSpec.sections.isEmpty
       ? null
@@ -1946,7 +1518,7 @@ bool _snapshotHasBlockingQuestions({
         isLastSection: qSpec.name == lastSectionName,
       );
       if (body == null) return false;
-      return validateOpenQuestions(body);
+      return parseOpenQuestions(body);
     }
   }
   return false;
@@ -2005,13 +1577,14 @@ String? _locksFieldName(Workflow workflow, TransitionSpec transition) {
 }
 
 String? _siblingReviewAction(
+  Workflow workflow,
   KindSpec kindSpec,
   TransitionSpec current,
   VerdictRole targetRole,
 ) {
   final fromStatuses = current.from;
   for (final t in kindSpec.effectiveTransitions) {
-    if (t.verdictRole != targetRole) continue;
+    if (transitionVerdictRoleOf(workflow, t) != targetRole) continue;
     if (fromStatuses.isEmpty || t.from.any(fromStatuses.contains)) {
       return t.action;
     }
@@ -2019,7 +1592,7 @@ String? _siblingReviewAction(
   return null;
 }
 
-int? _activeSubmitPosition(List<Fields> history, String activeStatus) {
+int? activeSubmitPosition(List<Fields> history, String activeStatus) {
   for (var i = history.length - 1; i >= 0; i--) {
     final eventTo = history[i]['to'];
     if (eventTo != activeStatus) continue;
@@ -2198,7 +1771,7 @@ Diagnostic? replayProposalPolicy(ReplayCheckContext ctx) {
     return bad('Proposal acceptance policy is malformed.');
   }
 
-  final st = _proposalPolicyStateFor(ctx.state);
+  final st = proposalPolicyStateFor(ctx.state);
   if (rank < st.maxRank) {
     return bad(
       'Submitted proposal rank $rank cannot lower retained floor ${st.maxRank} ("${st.maxLevel}").',

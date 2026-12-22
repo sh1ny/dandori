@@ -3,11 +3,14 @@ import 'dart:io' show File;
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
 import 'codec.dart';
+import 'core/checks.dart';
+import 'core/configuration_types.dart';
+import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'git_comparison.dart';
 import 'integrity.dart';
+import 'modules/default/shipped_modules.dart';
 import 'plugin_transport.dart';
 import 'skills.dart';
 import 'types.dart';
@@ -16,59 +19,9 @@ import 'workflow_loader.dart';
 import 'workflow_patches.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
-typedef WorkflowSource = ({String name, List<int> bytes});
-
-typedef TreeEntry = ({String mode, String object});
-
-abstract interface class ComparisonSource {
-  Future<String> head();
-  Future<List<String>> parents(String commit);
-  Future<bool> isAncestor(String ancestor, String descendant);
-  Future<Map<String, TreeEntry>> tree(String commit);
-  Future<int> blobSize(String object);
-  Future<List<int>> blob(String object);
-}
+export 'core/configuration_types.dart';
 
 ComparisonSource gitComparison(String root) => LocalGitComparisonSource(root);
-
-typedef WorkflowHandler = ({
-  String name,
-  String kind,
-  Fields params,
-  Fields outputs,
-  FutureOr<Fields> Function(Fields params, Fields context) invoke,
-});
-
-abstract interface class PluginProcess {
-  Stream<List<int>> get stdout;
-  Stream<List<int>> get stderr;
-  Future<void> send(List<int> bytes);
-  Future<void> closeInput();
-  void kill();
-  Future<int> get exitCode;
-}
-
-abstract interface class PluginHost {
-  Future<PluginProcess> start(
-    String executable, {
-    required String workingDirectory,
-    required Map<String, String> environment,
-  });
-
-  /// Returns a cancellation callback for this call's deadline.
-  void Function() deadline(Duration duration, void Function() expire);
-}
-
-abstract interface class ConfiguredWorkflow {
-  DocumentCodec get codec;
-  Future<Result> run(
-    List<String> arguments, {
-    required Store store,
-    required DateTime Function() now,
-    required Terminal terminal,
-    required Future<List<int>> Function(String path) readText,
-  });
-}
 
 Fields parseWorkflowYaml(WorkflowSource source) =>
     yaml_subset.parseWorkflowYaml(source);
@@ -96,6 +49,7 @@ EffectiveWorkflow composeEffectiveWorkflow({
   String? projectDiskPath,
   List<WorkflowSource> patches = const [],
   List<String> patchDiskPaths = const [],
+  List<WorkflowModule>? modules,
 }) {
   if (patchDiskPaths.isNotEmpty && patchDiskPaths.length != patches.length) {
     throw ArgumentError(
@@ -166,10 +120,31 @@ EffectiveWorkflow composeEffectiveWorkflow({
     patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
+  final Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments;
+  if (modules != null) {
+    final selectedModules = resolveModuleSelection(
+      baseDocument: baseNode,
+      catalog: [...shippedModuleCatalog, ...modules],
+      defaultSelection: v1DefaultModuleIds,
+    );
+    moduleFragments = buildModuleFragmentIndex(
+      selectedModules,
+      coreKeysByScope: coreKeysByScope,
+      locationPrefix: '${baseNode.sourceName}:${baseNode.line}',
+    );
+  } else {
+    validateModuleSelectionSyntax(baseNode);
+    moduleFragments = const {};
+  }
+
   yaml_subset.YamlMapNode effectiveNode = baseNode;
   AppliedPatchSummary? patchSummary;
   if (patchNodes.isNotEmpty) {
-    patchSummary = applyPatchLayers(baseNode, patchNodes);
+    patchSummary = applyPatchLayers(
+      baseNode,
+      patchNodes,
+      moduleFragments: moduleFragments,
+    );
     effectiveNode = patchSummary.document;
   }
 
@@ -191,6 +166,7 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
   ComparisonSource? comparison,
   List<WorkflowSource> resources = const [],
   List<WorkflowHandler> handlers = const [],
+  List<WorkflowModule> modules = const [],
   Map<String, String> plugins = const {},
   PluginHost? host,
   Future<List<WorkflowSource>> Function() Function(
@@ -223,7 +199,11 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
       effective.document,
       handlers: handlers,
       resources: resourceBytes,
+      bundledSkills: bundledDefaultSkills,
+      schemaV1Bytes: bundledSchemaV1Bytes,
       policySources: effective.policySources,
+      modules: [...shippedModuleCatalog, ...modules],
+      defaultSelection: v1DefaultModuleIds,
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
@@ -273,9 +253,16 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
     }
   }
 
-  final codec = MarkdownCodec(
+  final codec = CoreMarkdownCodec(
     workflow: compiled.workflow,
-    validateRecord: assertRecordIntegrity,
+    sectionValidators: compiled.registry.sectionValidators,
+    boundRegistry: compiled.registry,
+    validateRecord: (item, codec, {String? planOwner}) => assertRecordIntegrity(
+      item,
+      codec,
+      planOwner: planOwner,
+      registry: compiled.registry,
+    ),
   );
   return ConfiguredWorkflowRunner(
     codec: codec,
@@ -293,6 +280,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
   List<WorkflowSource> resources = const [],
   List<WorkflowSource> patches = const [],
   List<WorkflowHandler> handlers = const [],
+  List<WorkflowModule> modules = const [],
   Map<String, String> plugins = const {},
   PluginHost? host,
   Future<List<WorkflowSource>> Function()? rereadSources,
@@ -301,12 +289,14 @@ Future<ConfiguredWorkflow> loadWorkflow({
   final effective = composeEffectiveWorkflow(
     project: project,
     patches: patches,
+    modules: modules,
   );
   return loadComposedWorkflow(
     effective,
     comparison: comparison,
     resources: resources,
     handlers: handlers,
+    modules: modules,
     plugins: plugins,
     host: host,
     buildRereadSources: rereadSources == null ? null : (_) => rereadSources,

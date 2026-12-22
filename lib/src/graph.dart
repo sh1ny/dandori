@@ -1,4 +1,4 @@
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
 import 'release.dart';
@@ -165,7 +165,7 @@ GraphSnapshot analyzeGraph(
   CheckRegistry? registry,
   List<Diagnostic> extraDiagnostics = const [],
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final workflow = codec.workflow;
   effectiveRegistry.validateWorkflow(workflow);
 
@@ -689,13 +689,18 @@ GraphSnapshot analyzeGraph(
         if (!ranChecks.add(checkName)) continue;
         final reg = effectiveRegistry.lookup(checkName);
         if (reg.stateInvariant && reg.snapshot != null) {
-          final diag = reg.snapshot!(
-            SnapshotCheckContext(
-              graph: provisional,
-              id: id,
-              action: transition.action,
-            ),
-          );
+          Diagnostic? diag;
+          try {
+            diag = reg.snapshot!(
+              SnapshotCheckContext(
+                graph: provisional,
+                id: id,
+                action: transition.action,
+              ),
+            );
+          } on ModuleCheckFailure catch (failure) {
+            diag = failure.diagnostic;
+          }
           if (diag != null) {
             diagnostics.add(diag);
           }

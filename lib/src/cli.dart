@@ -7,7 +7,6 @@ import 'checks.dart' show defaultCheckRegistry;
 import 'configuration.dart' show WorkflowComposer, composeEffectiveWorkflow;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
-import 'integrity.dart';
 import 'preference.dart';
 import 'prime.dart';
 import 'setup.dart';

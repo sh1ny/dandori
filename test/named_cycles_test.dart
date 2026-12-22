@@ -1,3 +1,6 @@
+import 'package:dandori/src/modules/default/cycles.dart'
+    show stepEffectiveRoundLimitOf;
+
 import 'support/planning.dart';
 
 Object? _pin(Fields event) => (event['cyclePolicy'] as Fields?)?['roundLimit'];
@@ -10,7 +13,7 @@ Future<int?> _editorial(String settings, String binding) async {
   final book = await compileBook(
     yaml: '${yaml}reviewCycles:\n  editorial: $settings\n',
   );
-  return book.codec.workflow.steps['checking']!.roundLimit;
+  return stepEffectiveRoundLimitOf(book.codec.workflow, 'checking');
 }
 
 void main() {
@@ -128,7 +131,10 @@ void main() {
       ],
     );
     final valid = await override('plan-v3-review', '4');
-    expect(valid.codec.workflow.steps['plan-v3-review']!.roundLimit, 4);
+    expect(
+      stepEffectiveRoundLimitOf(valid.codec.workflow, 'plan-v3-review'),
+      4,
+    );
     await expectLater(override('plan-v3-draft', '4'), throwsFormatException);
     for (final bad in ['0', '-1', 'true', '"2"', 'null']) {
       await expectLater(override('plan-v3-review', bad), throwsFormatException);
@@ -143,7 +149,7 @@ void main() {
   - {op: set, path: "steps[id=story-review].roundLimit", value: 6}'''),
       ],
     );
-    expect(book.codec.workflow.steps['story-review']!.roundLimit, 6);
+    expect(stepEffectiveRoundLimitOf(book.codec.workflow, 'story-review'), 6);
     await expectLater(
       loadWorkflow(
         patches: [

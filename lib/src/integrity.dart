@@ -1,5 +1,5 @@
 import 'approval.dart';
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph_eval.dart' show matchEdgeForHistoryEvent;
 import 'types.dart';
@@ -97,9 +97,13 @@ void assertRecordIntegrity(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   effectiveRegistry.validateWorkflow(codec.workflow);
-  validateRecordFieldsAndShapes(item, codec);
+  validateRecordFieldsAndShapes(
+    item,
+    codec,
+    sectionValidators: effectiveRegistry.sectionValidators,
+  );
   final result = replayRecordHistory(
     item,
     codec,
@@ -120,13 +124,33 @@ ReplayResult inspectRecordIntegrity(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final location = item.fields['id'] is String
       ? item.fields['id'] as String
       : '<record>';
   try {
     effectiveRegistry.validateWorkflow(codec.workflow);
-    validateRecordFieldsAndShapes(item, codec);
+    validateRecordFieldsAndShapes(
+      item,
+      codec,
+      sectionValidators: effectiveRegistry.sectionValidators,
+    );
+  } on SectionDiagnosticException catch (error) {
+    return ReplayResult(
+      status: item.fields['status'] is String
+          ? item.fields['status'] as String
+          : '',
+      createAuthor: null,
+      lastAuthor: null,
+      hasActiveLocks: false,
+      activeLocks: null,
+      latestPassPosition: null,
+      latestPassLocks: null,
+      latestPassReview: null,
+      hasGrantedChildren: false,
+      statusBeforeLatestBlock: null,
+      diagnostics: [error.diagnostic],
+    );
   } on FormatException catch (error) {
     return ReplayResult(
       status: item.fields['status'] is String
@@ -171,7 +195,7 @@ ReplayResult replayRecordHistory(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final workflow = codec.workflow;
   effectiveRegistry.validateWorkflow(workflow);
 
@@ -744,6 +768,7 @@ ReplayResult replayRecordHistory(
             transition: transition,
             statusEntryPosition: currentStatusPosition,
             state: replayState,
+            registry: effectiveRegistry,
           ),
         );
         if (diag != null) {
@@ -852,18 +877,17 @@ ReplayResult replayRecordHistory(
         }
       }
 
-      final questionsSpec = kindSpec.openQuestionsSection;
-      if (questionsSpec != null) {
-        final hasBlocking = validateOpenQuestions(
-          item.sections[questionsSpec.name]!,
+      for (final lockedCheck in effectiveRegistry.lockedRecordChecks) {
+        final diag = lockedCheck(
+          LockedRecordCheckContext(
+            id: id,
+            item: item,
+            kindSpec: kindSpec,
+            codec: codec,
+          ),
         );
-        if (hasBlocking) {
-          fail(
-            'digests.blocking_questions',
-            'A locked record cannot contain blocking open questions.',
-            'Revise, resolve all blocking questions, and obtain a fresh pass.',
-            field: questionsSpec.name,
-          );
+        if (diag != null) {
+          diagnostics.add(diag);
         }
       }
     } else if (item.fields.containsKey('locks')) {

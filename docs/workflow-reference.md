@@ -54,7 +54,7 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 | `descriptionSection`, `lockedSections` | Description section ID and list of section IDs covered by locks. |
 | `editRules[]` | `id`, allowed `steps`, `actor` and `sections`. Flags `allowAnySection`, `allowDesignBlock`, `allowSummary` permit broader edits. |
 | `import` | Allowed `steps`, `actor` and `requiredFields` for recovering body edits. |
-| `readSteps[]` | `id`, read handler `step` and permitted `steps`. Top-level `readCommands[]` maps `id`, `command`, `step` and optional `options` to that handler. |
+| `readSteps[]` | `id`, read handler `step` and permitted `steps`. Top-level `readCommands[]` maps `id`, `command`, `step`, optional `options` and `actorRole` to that handler. `actorRole` must name a role listed in top-level `roles`. Omitting `actorRole` on a custom module read fails at load with `modules.missing_actor_role`; the shipped packet reads default to `reviewer`. |
 | `designProfile`, `ratingField` | Profile ID and custom rating field ID. See [review policy](#review-policy). |
 
 ## Steps and transitions
@@ -89,6 +89,108 @@ Add `cycle: editorial` to each review step that shares this budget, including st
 | `reviewers[]` | `id`, `skill` and `attachments[]`. An attachment has `id`, review `step` and `when` (`always` or `minimum` with `rank`). |
 | `steps[].selection` | `default` uses the required roles. `explicit` adds configured `choices[]` by ID. `auto` allows justified additions at submission. Neither removes required roles. `roundLimit` bounds a batch; `release` names the step reached when further fixes need owner action. |
 | `raiseRules[]` | Each has `id`, `kind` and `level`. Match `changedLines` with `threshold`, `pathSegment` with `segments`, `exactPath` with `paths`, `addedText` with `literal`, or `pluginBinding`. A `trigger` names the associated triage question. |
+
+## Modules
+
+Workflow modules are trusted Dart code compiled into the host application. They run in process with the host's permissions. Stock CLI users cannot install or load module code through YAML. External plugins under `providers[]` still run out of process.
+
+Pass `WorkflowModule` instances to `loadWorkflow(..., modules: [...])` in the Dart host to install modules. The shipped catalog installs `cycles` and `default`.
+
+- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and breaks ties for anchored fields and prime rules in selection order. Every module in a selected module's `depends` must also appear in `modules`; Dandori refuses unlisted dependencies at load with `modules.missing_dependency`.
+- **Omitted `modules` versus `modules: []`.** Omitting `modules` in a `schema: 1` workflow keeps the legacy selection `[cycles, default]` so existing v1 workflows load unchanged. Writing `modules: []` selects no modules; the engine runs with core checks only and loads no shipped review rules, read steps or display fields.
+- **Diagnostics.**
+  - *Load-time YAML and selection rules* report the source file, line number and offending field, ID or command (plus the module ID when a module owns the field or dependency): `modules.unknown`, `modules.invalid_id`, `modules.duplicate`, `modules.missing_dependency`, `modules.type`, `modules.unknown_field`, `modules.missing_field`, `modules.invalid_value`, `modules.immutable`, `modules.unknown_shape`, `modules.unknown_read_step`, `modules.unknown_check`, `modules.invalid_gate_check`, `modules.unknown_role` and `modules.missing_actor_role`.
+  - *Load-time registry rules* report the module ID and conflicting registration name, slot, anchor or rule ID (without a YAML file or line): `modules.invalid_fragment`, `modules.duplicate_owner`, `modules.invalid_check`, `modules.reserved_slot`, `modules.duplicate_slot`, `modules.unknown_anchor`, `modules.invalid_rule`, `modules.duplicate_rule` and `modules.shadow`.
+  - *Run-time rules* report a failing module callback or invalid output during validation, reads, checks or projections: `modules.section_validator_failed`, `modules.check_failed`, `modules.read_failed`, `modules.invalid_read_data`, `modules.projection_failed`, `modules.undeclared_slot` and `modules.invalid_projection`.
+
+Minimal public registration (imports only `package:dandori/dandori.dart`):
+
+```dart
+import 'package:dandori/dandori.dart';
+
+final deskModule = WorkflowModule(
+  id: 'desk',
+  workflowFields: {'desk': (node) => node.value as String},
+  sectionValidators: {
+    'deskCode': (ctx) => ctx.body.trim().isEmpty
+        ? Diagnostic(
+            location: ctx.location,
+            field: ctx.sectionName,
+            rule: 'desk.empty',
+            reason: 'Desk section must not be empty.',
+            repair: 'Add a desk code.',
+          )
+        : null,
+  },
+  readSteps: {
+    'deskRead': ModuleReadStep(
+      run: (ctx) => (
+        data: {'desk': ctx.graph.workflow.extension('desk', 'desk')},
+        plain: null,
+        diagnostics: const [],
+      ),
+    ),
+  },
+  descriptions: [
+    ModuleDescription(
+      target: ModuleTarget.show,
+      namespaced: ['desk'],
+      describe: (ctx) => (
+        topLevel: const {},
+        namespaced: {'desk': ctx.workflow.extension('desk', 'desk')},
+      ),
+    ),
+  ],
+);
+```
+
+Complete minimal YAML workflow for `deskModule`:
+
+```yaml
+schema: 1
+type: workflow
+id: newsroom
+modules: [desk]
+desk: CITY
+roles: [editor]
+readCommands:
+  - {id: inspect, command: inspect, step: deskRead, actorRole: editor}
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        readSteps:
+          - {id: inspect-open, step: deskRead, steps: [open]}
+        sections:
+          - {id: desk, name: Desk, shape: deskCode}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: finish, from: open, to: closed}]
+```
+
+### Moved Dart model members
+
+Fields owned by shipped modules moved out of the core `Workflow` model into module extensions (`workflow.extension(moduleId, key, path: ...)`):
+
+| Removed Dart member | Replacement |
+| --- | --- |
+| `Workflow.reviewCycles` (and constructor param) | `workflow.extension('cycles', 'reviewCycles')` (map keyed by cycle ID) |
+| `Workflow.reviewers` (and constructor param) | `workflow.extension('default', 'reviewers')` (list of reviewer maps with `id`, `skill` and `attachments`) |
+| `Workflow.reviewerById(id)` | Filter the `workflow.extension('default', 'reviewers')` list for the entry with `entry['id'] == id` |
+| `Workflow.reviewersForStep(stepId)` | Filter the `workflow.extension('default', 'reviewers')` list for entries whose `attachments` list contains a map with `att['step'] == stepId` |
+| `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
+| `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 
 ## Skills
 
