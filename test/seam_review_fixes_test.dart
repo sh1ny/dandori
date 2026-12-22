@@ -1,17 +1,31 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:dandori/src/checks.dart' show defaultCheckRegistry;
 import 'package:dandori/src/codec.dart'
     show CoreMarkdownCodec, SectionDiagnosticException, validateSectionBody;
 import 'package:dandori/src/core/checks.dart'
     show debugModuleGraphViewBuildCount;
 import 'package:dandori/src/discovery.dart' show isTaskReady;
+import 'package:dandori/src/engine.dart' show DandoriEngine;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
 import 'package:dandori/src/integrity.dart' show replayRecordHistory;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 import 'package:dandori/src/workflow.dart'
-    show SectionShape, SectionSpec, withReadCommands;
+    show
+        ActorRole,
+        EditRule,
+        EvidenceFieldSpec,
+        EvidenceKind,
+        KindSpec,
+        LockEffect,
+        SectionShape,
+        SectionSpec,
+        TransitionSpec,
+        VerdictRole,
+        Workflow,
+        withReadCommands;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 import 'support/editorial.dart' show EditorialHost, grants;
@@ -2508,5 +2522,300 @@ transitions:
     ]) {
       expect(() => registry.lookup(name), throwsFormatException, reason: name);
     }
+  });
+
+  test('Dart-built workflow refuses duplicate verdictRole through shipped validator', () async {
+    // Mirrors test/review_renamed_field_test.dart with both checking
+    // transitions set to VerdictRole.pass.
+    const dupDartWorkflow = Workflow(
+      formatVersion: 2,
+      summaryMaxScalarLength: 240,
+      summaryFieldName: 'summary',
+      fieldOrder: [
+        'format',
+        'id',
+        'kind',
+        'status',
+        'summary',
+        'owner',
+        'parent',
+        'depends',
+        'design',
+        'history',
+        'locks',
+      ],
+      cliChannel: 'cli',
+      bootstrapChannel: 'bootstrap',
+      createAction: 'open',
+      editAction: 'patch',
+      editSectionField: 'target',
+      importAction: 'sync',
+      lockExtraFields: ['title', 'summary', 'identity'],
+      identityLockFields: ['format', 'id', 'kind', 'owner'],
+      readCommands: {'inspect': 'reviewPacket'},
+      evidenceFields: {
+        'target': EvidenceFieldSpec(kind: EvidenceKind.editSectionTarget),
+        'note': EvidenceFieldSpec(
+          kind: EvidenceKind.nonblankText,
+          cliOption: 'note',
+          placeholder: 'NOTE',
+        ),
+        'verdict': EvidenceFieldSpec(
+          kind: EvidenceKind.nonblankText,
+          cliOption: 'verdict',
+          placeholder: 'VERDICT',
+        ),
+        'audit_payload': EvidenceFieldSpec(
+          kind: EvidenceKind.structuredJson,
+          cliOption: 'text-file',
+          placeholder: 'FILE',
+        ),
+        'digests': EvidenceFieldSpec(kind: EvidenceKind.locksMap),
+        'approved_at': EvidenceFieldSpec(kind: EvidenceKind.passPosition),
+        'trust': EvidenceFieldSpec(
+          kind: EvidenceKind.constantString,
+          constantValue: 'local',
+        ),
+      },
+      kinds: {
+        'proposal': KindSpec(
+          name: 'proposal',
+          prefix: 'r',
+          isRoot: true,
+          allowedChildren: {},
+          directoryName: null,
+          initialStatus: 'draft',
+          bootstrapInitialStatuses: {'draft'},
+          liveStatuses: {'draft', 'checking', 'verified', 'live'},
+          closedStatuses: {'closed', 'void'},
+          doneStatus: 'closed',
+          droppedStatus: 'void',
+          canHaveChildrenIn: {'live'},
+          hasOwner: true,
+          sections: [
+            SectionSpec('Goal', SectionShape.prose),
+            SectionSpec('Scratch', SectionShape.prose),
+            SectionSpec('Log', SectionShape.prose),
+          ],
+          lockedSections: {'Goal'},
+          readStepStatuses: {
+            'reviewPacket': {'checking'},
+          },
+          editRules: [
+            EditRule(
+              statuses: {'draft'},
+              actor: ActorRole.author,
+              allowAnySection: true,
+            ),
+          ],
+          transitions: {
+            'propose': TransitionSpec(
+              action: 'propose',
+              from: {'draft'},
+              to: 'checking',
+              recordsAuthorship: true,
+              actor: ActorRole.author,
+              checks: ['structuralValid'],
+            ),
+            'return': TransitionSpec(
+              action: 'return',
+              from: {'checking'},
+              to: 'draft',
+              actor: ActorRole.reviewer,
+              requiredFields: {'note', 'audit_payload'},
+              verdictRole: VerdictRole.pass,
+              writesSections: {'Scratch', 'Log'},
+              adviceSection: 'Log',
+              checks: ['distinctReviewer', 'reviewVerdict'],
+            ),
+            'approve': TransitionSpec(
+              action: 'approve',
+              from: {'checking'},
+              to: 'verified',
+              actor: ActorRole.reviewer,
+              requiredFields: {'verdict', 'digests', 'audit_payload'},
+              lockEffect: LockEffect.computeAndSet,
+              verdictRole: VerdictRole.pass,
+              writesSections: {'Scratch', 'Log'},
+              adviceSection: 'Log',
+              checks: ['distinctReviewer', 'reviewVerdict'],
+            ),
+          },
+        ),
+      },
+    );
+
+    final engine = DandoriEngine(
+      codec: CoreMarkdownCodec(
+        workflow: dupDartWorkflow,
+        sectionValidators: defaultCheckRegistry.sectionValidators,
+      ),
+      registry: defaultCheckRegistry,
+    );
+    final result = await engine.run(
+      ['check', '--json'],
+      store: Memory(const []),
+      now: () => DateTime.utc(2026, 4, 1),
+      terminal: Session(const []),
+      readText: (_) async => const [],
+    );
+    expect(result.code, 1);
+    expect(result.out, contains('review.duplicate_verdict_role'));
+  });
+
+  test('verdictRole is patchable via set and still validates unknown and duplicate values', () async {
+    // Valid swap of existing verdictRoles on plan-v2 transitions succeeds.
+    final swapped = (await loadWorkflow(
+      patches: [
+        layer(
+          '  - {op: set, path: "transitions[id=plan-v2-pass].verdictRole", value: request}\n'
+          '  - {op: set, path: "transitions[id=plan-v2-request].verdictRole", value: pass}',
+        ),
+      ],
+    )) as ConfiguredWorkflowRunner;
+    expect(
+      swapped.codec.workflow.extension(
+        'default',
+        'verdictRole',
+        path: 'transitions[id=plan-v2-pass]',
+      ),
+      'request',
+    );
+    expect(
+      swapped.codec.workflow.extension(
+        'default',
+        'verdictRole',
+        path: 'transitions[id=plan-v2-request]',
+      ),
+      'pass',
+    );
+
+    // Patching to an unknown verdictRole refuses with review.invalid_verdict_role.
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer(
+            '  - {op: set, path: "transitions[id=plan-v2-pass].verdictRole", value: bogus}',
+          ),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unknown verdictRole',
+          contains('review.invalid_verdict_role'),
+        ),
+      ),
+    );
+
+    // Patching to a duplicate verdictRole refuses with review.duplicate_verdict_role
+    // and preserves file/line location.
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer(
+            '  - {op: set, path: "transitions[id=plan-v2-pass].verdictRole", value: request}',
+          ),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'duplicate verdictRole',
+          allOf(
+            contains('review.duplicate_verdict_role'),
+            matches(RegExp(r'default\.yaml:\d+:')),
+          ),
+        ),
+      ),
+    );
+  });
+
+  test('shipped review_config refuses unknown verdictRole, duplicate reviewer ID, unattached choice, duplicate verdictRole and unknown skill with source locations', () async {
+    // 1. Unknown verdictRole on YAML compile.
+    final badRoleYaml = utf8
+        .decode(bundledWorkflowBytes)
+        .replaceFirst('verdictRole: pass', 'verdictRole: bogus');
+    await expectLater(
+      loadWorkflow(project: source(badRoleYaml, 'custom.yaml')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unknown verdictRole',
+          allOf(
+            contains('review.invalid_verdict_role'),
+            contains('custom.yaml'),
+          ),
+        ),
+      ),
+    );
+
+    // 2. Duplicate reviewer ID in YAML (exercises review_config decoder directly).
+    final dupReviewerYaml = utf8
+        .decode(bundledWorkflowBytes)
+        .replaceFirst('  - id: simplicity\n', '  - id: security\n');
+    await expectLater(
+      loadWorkflow(project: source(dupReviewerYaml, 'custom.yaml')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'duplicate reviewer ID',
+          allOf(contains('review.duplicate_reviewer'), contains('custom.yaml')),
+        ),
+      ),
+    );
+
+    // 3. Unattached choice on a review step (with file/line).
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer(
+            '  - op: append\n'
+            '    path: reviewers\n'
+            '    value:\n'
+            '      id: unattached-rev\n'
+            '      skill: dandori-security\n'
+            '      attachments:\n'
+            '        - {id: other-step, step: change-v1-code-review, when: always}\n'
+            '  - {op: append, path: "steps[id=story-review].choices", value: {id: unattached-rev}}',
+          ),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unattached choice',
+          allOf(
+            contains('review.unattached_choice'),
+            contains('unattached-rev'),
+            matches(RegExp(r'default\.yaml:\d+:')),
+          ),
+        ),
+      ),
+    );
+
+    // 4. Unknown skill on reviewer preserves file/line location.
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer(
+            '  - op: set\n'
+            '    path: "reviewers[id=security].skill"\n'
+            '    value: missing-skill',
+          ),
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unknown reviewer skill',
+          allOf(
+            contains('review.unknown_skill'),
+            contains('missing-skill'),
+            matches(RegExp(r'default\.yaml:\d+:')),
+          ),
+        ),
+      ),
+    );
   });
 }

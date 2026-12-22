@@ -644,6 +644,14 @@ class CheckRegistry {
         );
       }
     }
+    for (final validator in workflowValidators) {
+      final diag = validator(workflow);
+      if (diag != null) {
+        throw FormatException(
+          '[${diag.rule}] ${diag.location}: ${diag.reason} Repair: ${diag.repair}',
+        );
+      }
+    }
   }
 }
 

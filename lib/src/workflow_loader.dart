@@ -4054,10 +4054,36 @@ class _WorkflowCompiler {
       final diag = validator(workflow);
       if (diag != null) {
         YamlNode? locNode;
-        if (diag.location.startsWith('steps[id=') &&
-            diag.location.endsWith(']')) {
-          final stepId = diag.location.substring(9, diag.location.length - 1);
-          locNode = parsed.stepsById[stepId]?.node;
+        final bracket = diag.location.indexOf('[id=');
+        if (bracket > 0 && diag.location.endsWith(']')) {
+          final key = diag.location.substring(0, bracket);
+          final id = diag.location.substring(
+            bracket + 4,
+            diag.location.length - 1,
+          );
+          if (key == 'steps') {
+            locNode = parsed.stepsById[id]?.node;
+          } else if (key == 'transitions') {
+            for (final pt in parsed.transitions) {
+              if (pt.spec.id == id) {
+                locNode = pt.node;
+                break;
+              }
+            }
+          } else {
+            final listNode = root[key];
+            if (listNode is YamlListNode) {
+              for (final item in listNode.items) {
+                if (item is YamlMapNode) {
+                  final idNode = item['id'];
+                  if (idNode is YamlScalarNode && idNode.value == id) {
+                    locNode = item;
+                    break;
+                  }
+                }
+              }
+            }
+          }
         }
         if (locNode != null) {
           _fail(

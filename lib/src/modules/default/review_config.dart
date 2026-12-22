@@ -217,7 +217,7 @@ final List<ModuleFragment> shippedDefaultFragments = [
   ModuleFragment(
     scope: ModuleScope.transition,
     key: 'verdictRole',
-    scalar: const ModuleField(type: String, required: false, patchable: false),
+    scalar: const ModuleField(type: String, required: false, patchable: true),
     decode: (node) {
       final raw = node.value;
       if (raw == 'pass' || raw == 'request') return raw;
