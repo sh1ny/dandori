@@ -4529,4 +4529,53 @@ history:
       contains('modules.projection_failed'),
     );
   });
+
+  test('plain post-commit parent hint passes registry and active read hint uses reviewerOption rather than options.first', () async {
+    // 1. Plain write output closing the last child renders waiting parent
+    //    module fields (fails if registry: registry is dropped in engine.dart).
+    final sPress = Project(await loadPress());
+    final e = await create(sPress, 'CITY');
+    final a = await create(sPress, 'CITY', parent: e);
+    await sPress.write('take', a, agent: author);
+    final revA = data(await sPress.run(['show', a]))['revision'] as String;
+    final closePlain = (await sPress.run([
+      'file',
+      a,
+      '--person',
+      owner,
+      '--agent',
+      author,
+      '--revision',
+      revA,
+    ], json: false)).out;
+    expect(closePlain, contains('Parent awaiting completion:'));
+    expect(closePlain, contains('deskCode: CITY'));
+    expect(closePlain, contains('press.matches: true'));
+
+    // 2. When readCommands lists another option before the registered
+    //    reviewerOption, show next guidance uses reviewerOption (fails if
+    //    formatActiveReadStepHint uses options.first).
+    final defaultYaml = await File('lib/workflows/default.yaml').readAsString();
+    final reorderedYaml = defaultYaml.replaceFirst(
+      'options: [reviewer]',
+      'options: [extra, reviewer]',
+    );
+    expect(reorderedYaml, isNot(defaultYaml));
+    final cfg = await loadWorkflow(
+      project: source(reorderedYaml, 'default.yaml'),
+    );
+    final scene = await planning.Scene.open(empty: true);
+    final child = await scene.s.task(scene.id);
+    await scene.s.write('start', child, agent: 'maker');
+    await scene.s.write('finish', child, agent: 'maker', reason: 'Printed');
+    await scene.submit();
+    final sDef = Project(cfg, [for (final row in scene.s.store.rows) row.item]);
+    final shown = data(await sDef.run(['show', scene.id]));
+    final nextText = shown['next'] as String;
+    expect(
+      nextText,
+      contains('dandori code-review ${scene.id} --reviewer <role> (reviewers:'),
+    );
+    expect(nextText, isNot(contains('--extra')));
+  });
 }
