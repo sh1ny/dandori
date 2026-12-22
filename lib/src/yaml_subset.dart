@@ -13,7 +13,7 @@ library;
 
 import 'dart:convert';
 
-import 'configuration.dart' show WorkflowSource;
+import 'core/configuration_types.dart' show WorkflowSource;
 import 'types.dart' show Fields;
 
 const int maxWorkflowYamlBytes = 1048576; // 1 MiB

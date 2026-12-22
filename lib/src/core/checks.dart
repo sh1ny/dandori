@@ -1,0 +1,1654 @@
+/// Neutral core check registry, read-step contracts, and module binding.
+library;
+
+import 'dart:async';
+
+import '../codec.dart';
+import 'configuration_types.dart';
+import '../graph.dart';
+import '../integrity.dart';
+import '../release.dart';
+import '../types.dart';
+import '../workflow.dart';
+import 'modules.dart';
+
+class ReplayCheckContext {
+  const ReplayCheckContext({
+    required this.id,
+    required this.position,
+    required this.fieldLabel,
+    required this.action,
+    required this.actor,
+    required this.event,
+    required this.lastAuthor,
+    required this.latestPassPosition,
+    required this.latestPassLocks,
+    required this.workflow,
+    required this.item,
+    required this.codec,
+    required this.kindSpec,
+    required this.transition,
+    required this.statusEntryPosition,
+    required this.state,
+    this.registry,
+  });
+
+  final String id;
+  final int position;
+  final String fieldLabel;
+  final String action;
+  final ActorPair actor;
+  final Fields event;
+  final ActorPair? lastAuthor;
+  final int? latestPassPosition;
+  final Map<String, String>? latestPassLocks;
+  final Workflow workflow;
+  final Item item;
+  final DocumentCodec codec;
+  final KindSpec kindSpec;
+  final TransitionSpec transition;
+  final int? statusEntryPosition;
+  final Map<String, Object?> state;
+  final CheckRegistry? registry;
+}
+
+class SnapshotCheckContext {
+  const SnapshotCheckContext({
+    required this.graph,
+    required this.id,
+    required this.action,
+    this.actor,
+    this.terminal,
+    this.edgeDestinationStepId,
+    this.inputEvidence = const {},
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final String action;
+  final ActorPair? actor;
+  final Terminal? terminal;
+  final String? edgeDestinationStepId;
+  final Map<String, Object?> inputEvidence;
+}
+
+class TransitionPrepareContext {
+  const TransitionPrepareContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+    required this.actor,
+    required this.cliOptions,
+    required this.rawInput,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+  final ActorPair actor;
+  final Map<String, String> cliOptions;
+  final String? rawInput;
+}
+
+typedef TransitionPrepareResult = ({
+  Map<String, Object?> eventFields,
+  Map<String, String> sectionEdits,
+  Map<String, Object?> extraResultData,
+  List<Diagnostic> diagnostics,
+});
+
+class PromptAugmentContext {
+  const PromptAugmentContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+}
+
+typedef PromptAugmentResult = ({
+  String? promptSection,
+  Map<String, Object?> extraResultData,
+});
+
+typedef ReplayCheckFn = Diagnostic? Function(ReplayCheckContext ctx);
+typedef SnapshotCheckFn = Diagnostic? Function(SnapshotCheckContext ctx);
+typedef TransitionPrepareFn = TransitionPrepareResult Function(
+  TransitionPrepareContext ctx,
+);
+
+class TransitionAsyncPrepareContext {
+  const TransitionAsyncPrepareContext({
+    required this.graph,
+    required this.id,
+    required this.transition,
+    required this.actor,
+    required this.cliOptions,
+    required this.rawInput,
+    required this.comparison,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final TransitionSpec transition;
+  final ActorPair actor;
+  final Map<String, String> cliOptions;
+  final String? rawInput;
+  final ComparisonSource? comparison;
+}
+
+typedef TransitionAsyncPrepareFn = Future<TransitionPrepareResult> Function(
+  TransitionAsyncPrepareContext ctx,
+);
+
+typedef ApprovalPrepareResult = ({
+  Map<String, Object?> eventFields,
+  Map<String, String> sectionEdits,
+  Map<String, Object?> extraResultData,
+  Fields? approvalSubject,
+  String? promptSection,
+  List<Diagnostic> diagnostics,
+});
+
+typedef TransitionApprovalPrepareFn = Future<ApprovalPrepareResult> Function(
+  TransitionAsyncPrepareContext ctx,
+);
+
+typedef PromptAugmentFn = PromptAugmentResult Function(
+  PromptAugmentContext ctx,
+);
+
+class ParamSpec {
+  const ParamSpec({required this.type, required this.required});
+
+  final String type; // 'string', 'integer', 'boolean'
+  final bool required;
+}
+
+class HandlerSpec {
+  const HandlerSpec({
+    required this.name,
+    required this.kind,
+    this.params = const {},
+    this.outputSections = const [],
+    this.outputEvidence = const [],
+    this.isExternal = false,
+    required this.invoke,
+  });
+
+  final String name;
+  final String kind; // 'check' or 'action'
+  final Map<String, ParamSpec> params;
+  final List<String> outputSections;
+  final List<String> outputEvidence;
+  final bool isExternal;
+  final FutureOr<Fields> Function(Fields params, Fields context) invoke;
+}
+
+/// Fixed engine envelope and event base keys that custom actions may never write.
+const Set<String> engineEnvelopeOutputFields = {
+  'action',
+  'to',
+  'person',
+  'agent',
+  'channel',
+  'at',
+  'status',
+  'id',
+  'kind',
+  'format',
+  'history',
+  'locks',
+  'seal',
+  'title',
+  'revision',
+  'approval',
+};
+
+/// Returns true when [fieldName] is protected from custom action output writes
+/// under [workflow].
+bool isProtectedActionOutputField(Workflow workflow, String fieldName) {
+  if (engineEnvelopeOutputFields.contains(fieldName)) return true;
+  if (fieldName == workflow.editSectionField) return true;
+  if (fieldName == 'owner' && workflow.allKindSpecs.any((k) => k.hasOwner)) {
+    return true;
+  }
+  final evSpec = workflow.evidenceFields[fieldName];
+  if (evSpec != null) {
+    return switch (evSpec.kind) {
+      EvidenceKind.passPosition ||
+      EvidenceKind.locksMap ||
+      EvidenceKind.constantString ||
+      EvidenceKind.orderedSectionList ||
+      EvidenceKind.editSectionTarget => true,
+      EvidenceKind.nonblankText || EvidenceKind.structuredJson => false,
+    };
+  }
+  return false;
+}
+
+/// A named workflow check registered with the engine.
+class RegisteredCheck {
+  const RegisteredCheck({
+    this.replay,
+    this.snapshot,
+    this.prepare,
+    this.prepareAsync,
+    this.prepareApprovalAsync,
+    this.augmentPrompt,
+    this.validateTransitionBinding,
+    this.stateInvariant = false,
+    this.requiresInteractiveTerminal = false,
+    this.nonNegatable = false,
+    this.requiresOptionalStructuredField = false,
+    this.moduleId,
+  });
+
+  final ReplayCheckFn? replay;
+  final SnapshotCheckFn? snapshot;
+  final TransitionPrepareFn? prepare;
+  final TransitionAsyncPrepareFn? prepareAsync;
+  final TransitionApprovalPrepareFn? prepareApprovalAsync;
+  final PromptAugmentFn? augmentPrompt;
+  final Diagnostic? Function(
+    Workflow workflow,
+    TransitionSpec transition,
+    String guardId,
+  )?
+  validateTransitionBinding;
+  final bool stateInvariant;
+  final bool requiresInteractiveTerminal;
+  final bool nonNegatable;
+  final bool requiresOptionalStructuredField;
+  final String? moduleId;
+}
+
+class ReadStepContext {
+  const ReadStepContext({
+    required this.graph,
+    required this.id,
+    required this.command,
+    required this.stepName,
+    this.options = const {},
+    this.comparison,
+  });
+
+  final GraphSnapshot graph;
+  final String id;
+  final String command;
+  final String stepName;
+  final Map<String, String> options;
+  final ComparisonSource? comparison;
+}
+
+typedef ReadStepResult = ({
+  Map<String, Object?>? data,
+  String? plain,
+  List<Diagnostic> diagnostics,
+});
+
+typedef ReadStepFn = FutureOr<ReadStepResult> Function(ReadStepContext ctx);
+
+typedef ReadOptionChoicesFn = List<String>? Function(
+  GraphSnapshot graph,
+  String id,
+);
+
+class RegisteredReadStep {
+  const RegisteredReadStep({
+    required this.run,
+    this.description,
+    this.choiceOption,
+    this.choiceLabel,
+    this.choicePlaceholder,
+    this.optionChoices,
+    this.actorRole,
+  });
+
+  final ReadStepFn run;
+  final String? description;
+  final String? choiceOption;
+  final String? choiceLabel;
+  final String? choicePlaceholder;
+  final ReadOptionChoicesFn? optionChoices;
+  final String? actorRole;
+}
+
+/// Context passed to a module-registered locked-record phase check during
+/// record replay.
+class LockedRecordCheckContext {
+  const LockedRecordCheckContext({
+    required this.id,
+    required this.item,
+    required this.kindSpec,
+    required this.codec,
+  });
+
+  final String id;
+  final Item item;
+  final KindSpec kindSpec;
+  final DocumentCodec codec;
+}
+
+typedef LockedRecordCheckFn = Diagnostic? Function(
+  LockedRecordCheckContext ctx,
+);
+
+typedef InternalDescribeFn = ModuleDescriptionOutput Function(
+  GraphSnapshot graph,
+  Item item,
+  String id,
+  ModuleTarget target,
+);
+
+typedef PlainDescriptionFormatter = void Function(
+  StringBuffer buffer,
+  Map<String, Object?> payload,
+  String indent,
+);
+
+/// Registered item or guidance description backed by either a public
+/// [ModuleDescription] or an internal engine-aware description callback.
+class RegisteredDescription {
+  const RegisteredDescription({
+    required this.moduleId,
+    required this.target,
+    this.topLevel = const [],
+    this.namespaced = const [],
+    this.after,
+    this.plainLabels,
+    this.formatPlain,
+    required this.describe,
+  });
+
+  final String moduleId;
+  final ModuleTarget target;
+  final List<String> topLevel;
+  final List<String> namespaced;
+  final String? after;
+  final Map<String, String>? plainLabels;
+  final PlainDescriptionFormatter? formatPlain;
+  final InternalDescribeFn describe;
+}
+
+typedef RegisteredPrimeRule = ({
+  String moduleId,
+  String id,
+  String after,
+  String text,
+  bool Function(Workflow workflow) applies,
+});
+
+/// Internal [WorkflowModule] subclass used by shipped modules to register
+/// engine-level checks, read steps, and section shapes without exposing
+/// internal engine types on the public [WorkflowModule] API.
+class InternalWorkflowModule extends WorkflowModule {
+  const InternalWorkflowModule({
+    required super.id,
+    super.depends = const [],
+    super.workflowFields = const {},
+    super.fragments = const [],
+    super.sectionValidators = const {},
+    super.checks = const {},
+    super.readSteps = const {},
+    super.descriptions = const [],
+    super.primeRules = const [],
+    this.internalChecks = const {},
+    this.internalReadSteps = const {},
+    this.internalSectionShapes = const {},
+    this.internalLockedRecordChecks = const [],
+    this.internalWorkflowValidators = const [],
+    this.internalDescriptions = const [],
+    this.internalPrimeRules = const [],
+  });
+
+  final Map<String, RegisteredCheck> internalChecks;
+  final Map<String, RegisteredReadStep> internalReadSteps;
+  final Set<String> internalSectionShapes;
+  final List<LockedRecordCheckFn> internalLockedRecordChecks;
+  final List<Diagnostic? Function(Workflow workflow)>
+  internalWorkflowValidators;
+  final List<RegisteredDescription> internalDescriptions;
+  final List<RegisteredPrimeRule> internalPrimeRules;
+}
+
+class CheckRegistry {
+  const CheckRegistry(
+    this._checks, {
+    Map<String, RegisteredReadStep> readSteps = const {},
+    Map<String, HandlerSpec> handlers = const {},
+    Set<String> sectionShapes = coreSectionShapes,
+    Map<String, Object? Function(ModuleSectionContext)> sectionValidators =
+        const {},
+    List<LockedRecordCheckFn> lockedRecordChecks = const [],
+    List<Diagnostic? Function(Workflow workflow)> workflowValidators = const [],
+    List<RegisteredDescription> descriptions = const [],
+    List<RegisteredPrimeRule> primeRules = const [],
+  }) : _readSteps = readSteps,
+       _handlers = handlers,
+       _sectionShapes = sectionShapes,
+       _sectionValidators = sectionValidators,
+       _lockedRecordChecks = lockedRecordChecks,
+       _workflowValidators = workflowValidators,
+       _descriptions = descriptions,
+       _primeRules = primeRules;
+
+  final Map<String, RegisteredCheck> _checks;
+  final Map<String, RegisteredReadStep> _readSteps;
+  final Map<String, HandlerSpec> _handlers;
+  final Set<String> _sectionShapes;
+  final Map<String, Object? Function(ModuleSectionContext)> _sectionValidators;
+  final List<LockedRecordCheckFn> _lockedRecordChecks;
+  final List<Diagnostic? Function(Workflow workflow)> _workflowValidators;
+  final List<RegisteredDescription> _descriptions;
+  final List<RegisteredPrimeRule> _primeRules;
+
+  Set<String> get sectionShapes => _sectionShapes;
+
+  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators =>
+      _sectionValidators;
+
+  List<LockedRecordCheckFn> get lockedRecordChecks => _lockedRecordChecks;
+
+  List<Diagnostic? Function(Workflow workflow)> get workflowValidators =>
+      _workflowValidators;
+
+  bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
+
+  Object? Function(ModuleSectionContext)? sectionValidator(String shape) =>
+      _sectionValidators[shape];
+
+  List<RegisteredDescription> descriptionsFor(ModuleTarget target) => [
+    for (final entry in _descriptions)
+      if (entry.target == target) entry,
+  ];
+
+  List<RegisteredPrimeRule> get primeRules => _primeRules;
+
+  RegisteredCheck? operator [](String name) => _checks[name];
+
+  bool contains(String name) => _checks.containsKey(name);
+
+  HandlerSpec? handler(String name) => _handlers[name];
+
+  bool containsHandler(String name) => _handlers.containsKey(name);
+
+  bool containsAny(String name) =>
+      _checks.containsKey(name) ||
+      _handlers.containsKey(name) ||
+      _readSteps.containsKey(name);
+
+  CheckRegistry extendWithHandlers(Iterable<HandlerSpec> extra) {
+    final nextHandlers = Map<String, HandlerSpec>.from(_handlers);
+    for (final h in extra) {
+      if (_checks.containsKey(h.name) ||
+          _readSteps.containsKey(h.name) ||
+          nextHandlers.containsKey(h.name)) {
+        throw FormatException(
+          '[modules.shadow] Duplicate or shadowing workflow handler registration "${h.name}".',
+        );
+      }
+      nextHandlers[h.name] = h;
+    }
+    return CheckRegistry(
+      _checks,
+      readSteps: _readSteps,
+      handlers: Map<String, HandlerSpec>.unmodifiable(nextHandlers),
+      sectionShapes: _sectionShapes,
+      sectionValidators: _sectionValidators,
+      lockedRecordChecks: _lockedRecordChecks,
+      workflowValidators: _workflowValidators,
+      descriptions: _descriptions,
+      primeRules: _primeRules,
+    );
+  }
+
+  RegisteredCheck lookup(String name) {
+    final check = _checks[name];
+    if (check == null) {
+      throw FormatException('Workflow references unknown check "$name".');
+    }
+    return check;
+  }
+
+  RegisteredReadStep? readStep(String name) => _readSteps[name];
+
+  RegisteredReadStep lookupReadStep(String name) {
+    final step = _readSteps[name];
+    if (step == null) {
+      throw FormatException('Workflow references unknown read step "$name".');
+    }
+    return step;
+  }
+
+  /// Built-in CLI command names that workflow actions must not shadow.
+  static const Set<String> reservedCommands = {
+    'check',
+    'list',
+    'show',
+    'next',
+    'prime',
+    'replace',
+    'setup',
+    'approval-request',
+    'reindex',
+    'migrate-store',
+  };
+
+  /// Verifies that every check and read step referenced by [workflow] is
+  /// registered and no workflow action or read command collides with a built-in
+  /// CLI command or with create/edit/import/transition actions.
+  /// Throws a [FormatException] on the first violation.
+  void validateWorkflow(Workflow workflow) {
+    final specialActions = [
+      workflow.createAction,
+      workflow.editAction,
+      workflow.importAction,
+    ];
+    final seenSpecial = <String>{};
+    for (final actionName in specialActions) {
+      if (reservedCommands.contains(actionName)) {
+        throw FormatException(
+          'Workflow action "$actionName" collides with a built-in CLI command.',
+        );
+      }
+      if (!seenSpecial.add(actionName)) {
+        throw FormatException(
+          'Workflow special action "$actionName" is duplicated across create/edit/import.',
+        );
+      }
+    }
+    final allTransitions = <String>{};
+    for (final kind in workflow.allKindSpecs) {
+      for (final section in kind.sections) {
+        final shapeId = section.effectiveShapeId;
+        if (!containsSectionShape(shapeId)) {
+          throw FormatException(
+            '[modules.unknown_shape] Workflow kind "${kind.name}" section "${section.name}" references unknown section shape "$shapeId".',
+          );
+        }
+      }
+      for (final transition in kind.effectiveTransitions) {
+        if (reservedCommands.contains(transition.action)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'collides with a built-in CLI command.',
+          );
+        }
+        if (seenSpecial.contains(transition.action)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'collides with workflow create/edit/import action.',
+          );
+        }
+        allTransitions.add(transition.action);
+        var optionalStructuredFieldCount = 0;
+        for (final fieldName in transition.optionalFields) {
+          if (!workflow.evidenceFields.containsKey(fieldName)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'references unknown optional evidence field "$fieldName".',
+            );
+          }
+          if (transition.requiredFields.contains(fieldName)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'cannot list "$fieldName" in both requiredFields and optionalFields.',
+            );
+          }
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.structuredJson) {
+            optionalStructuredFieldCount++;
+          }
+        }
+        if (optionalStructuredFieldCount > 1) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'declares multiple optional structuredJson evidence fields.',
+          );
+        }
+        var structuredFieldCount = 0;
+        for (final fieldName in transition.requiredFields) {
+          if (workflow.evidenceFields[fieldName]?.kind ==
+              EvidenceKind.structuredJson) {
+            structuredFieldCount++;
+          }
+        }
+        if (structuredFieldCount > 1) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'declares multiple structuredJson evidence fields.',
+          );
+        }
+        var requiresTerminal = false;
+        for (final checkName in transition.checks) {
+          final check = _checks[checkName];
+          if (check == null) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'references unknown check "$checkName".',
+            );
+          }
+          if (check.requiresInteractiveTerminal) {
+            requiresTerminal = true;
+          }
+          if (check.requiresOptionalStructuredField &&
+              optionalStructuredFieldCount != 1) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'guard "$checkName" requires exactly one optional structuredJson evidence field.',
+            );
+          }
+        }
+        if (requiresTerminal &&
+            structuredFieldCount > 0 &&
+            transition.approvalPurpose == null) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'cannot combine interactive terminal confirmation with structured input.',
+          );
+        }
+        for (final sectionName in transition.writesSections) {
+          if (kind.sectionByName(sectionName) == null) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'writesSections references unknown section "$sectionName".',
+            );
+          }
+          if (transition.triggers.isEmpty &&
+              kind.lockedSections.contains(sectionName)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" transition "${transition.action}" '
+              'writesSections cannot include locked section "$sectionName".',
+            );
+          }
+        }
+        if (transition.adviceSection != null &&
+            !transition.writesSections.contains(transition.adviceSection!)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" transition "${transition.action}" '
+            'adviceSection "${transition.adviceSection}" must be listed in writesSections.',
+          );
+        }
+      }
+      for (final entry in kind.readStepStatuses.entries) {
+        if (!_readSteps.containsKey(entry.key)) {
+          throw FormatException(
+            'Workflow kind "${kind.name}" references unknown read step "${entry.key}".',
+          );
+        }
+        for (final status in entry.value) {
+          if (!kind.allStatuses.contains(status)) {
+            throw FormatException(
+              'Workflow kind "${kind.name}" read step "${entry.key}" references unknown status "$status".',
+            );
+          }
+        }
+      }
+    }
+    for (final entry in workflow.readCommands.entries) {
+      final command = entry.key;
+      final stepName = entry.value;
+      if (reservedCommands.contains(command) ||
+          seenSpecial.contains(command) ||
+          allTransitions.contains(command)) {
+        throw FormatException(
+          'Workflow read command "$command" collides with an existing command.',
+        );
+      }
+      if (!_readSteps.containsKey(stepName)) {
+        throw FormatException(
+          'Workflow read command "$command" references unknown read step "$stepName".',
+        );
+      }
+    }
+    for (final validator in workflowValidators) {
+      final diag = validator(workflow);
+      if (diag != null) {
+        throw FormatException(
+          '[${diag.rule}] ${diag.location}: ${diag.reason} Repair: ${diag.repair}',
+        );
+      }
+    }
+  }
+}
+
+const Set<String> coreSectionShapes = {
+  'prose',
+  'designBlocks',
+  'bulletList',
+  'ratedBulletList',
+  'labeledFields',
+  'triageChecklist',
+  'designDetail',
+};
+
+final CheckRegistry coreCheckRegistry = CheckRegistry({
+  'structuralValid': RegisteredCheck(
+    nonNegatable: true,
+    snapshot: (ctx) {
+      final stored = ctx.graph.byId[ctx.id]!;
+      final replay = inspectRecordIntegrity(
+        stored.item,
+        ctx.graph.codec,
+        planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
+        registry: ctx.graph.registry,
+      );
+      return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
+    },
+  ),
+  'locksMatchLatestPass': RegisteredCheck(
+    nonNegatable: true,
+    replay: (ctx) {
+      final passFieldName = _findFieldByKind(
+        ctx.workflow,
+        EvidenceKind.passPosition,
+      );
+      final passRef = passFieldName == null ? null : ctx.event[passFieldName];
+      if (passRef is! int ||
+          ctx.latestPassPosition == null ||
+          passRef != ctx.latestPassPosition) {
+        return Diagnostic(
+          location: ctx.id,
+          field: ctx.fieldLabel,
+          rule: 'evidence.pass_ref',
+          reason:
+              'Action "${ctx.action}" at event ${ctx.position} references pass "$passRef", expected ${ctx.latestPassPosition}.',
+          repair: 'Reference the exact one-based position of the immediately preceding pass.',
+        );
+      }
+      return null;
+    },
+    snapshot: (ctx) {
+      final stored = ctx.graph.byId[ctx.id]!;
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      final replay = ctx.graph.replays[ctx.id];
+      final currentLocks = parseLocksMap(
+        stored.item.fields['locks'],
+        kindSpec,
+        ctx.graph.workflow,
+      );
+      final computed = ctx.graph.codec.computeLocks(stored.item);
+      if (currentLocks == null ||
+          replay?.latestPassLocks == null ||
+          !lockMapsEqual(currentLocks, replay!.latestPassLocks!) ||
+          !lockMapsEqual(currentLocks, computed)) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'locks',
+          rule: 'digests.pass_mismatch',
+          reason: 'Plan locks do not match the latest passing review.',
+          repair: 'Revise the plan and obtain a fresh pass.',
+        );
+      }
+      return null;
+    },
+  ),
+  'immediatelyAfterPass': RegisteredCheck(
+    nonNegatable: true,
+    replay: (ctx) {
+      if (ctx.latestPassPosition == null ||
+          ctx.position != ctx.latestPassPosition! + 1) {
+        return Diagnostic(
+          location: ctx.id,
+          field: ctx.fieldLabel,
+          rule: 'evidence.pass_order',
+          reason:
+              'Action "${ctx.action}" at event ${ctx.position} must immediately follow the latest pass event.',
+          repair: 'Re-submit and obtain a fresh pass before accepting.',
+        );
+      }
+      return null;
+    },
+    snapshot: (ctx) {
+      final stored = ctx.graph.byId[ctx.id]!;
+      final replay = ctx.graph.replays[ctx.id];
+      final historyLen = (stored.item.fields['history'] as List).length;
+      if (replay?.latestPassPosition == null ||
+          replay!.latestPassPosition != historyLen) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'history',
+          rule: 'evidence.pass_order',
+          reason:
+              'Cannot run "${ctx.action}" on "${ctx.id}" because events occurred after the latest pass.',
+          repair: 'Obtain a fresh pass before continuing.',
+        );
+      }
+      return null;
+    },
+  ),
+  'terminalConfirm': RegisteredCheck(
+    requiresInteractiveTerminal: true,
+    nonNegatable: true,
+    snapshot: (ctx) {
+      if (ctx.terminal != null && !ctx.terminal!.interactive) {
+        return Diagnostic(
+          location: ctx.id,
+          rule: 'commands.terminal_required',
+          reason:
+              'Action "${ctx.action}" requires an interactive terminal; non-terminal stdin is refused.',
+          repair:
+              'Run "dandori ${ctx.action} ${ctx.id}" interactively at a terminal.',
+        );
+      }
+      return null;
+    },
+  ),
+  'noBlockedAncestor': RegisteredCheck(
+    snapshot: (ctx) {
+      if (ctx.graph.hasBlockedAncestor(ctx.id)) {
+        return Diagnostic(
+          location: ctx.id,
+          rule: 'states.blocked_ancestor',
+          reason:
+              'Cannot run "${ctx.action}" on "${ctx.id}" while an ancestor is blocked.',
+          repair: 'Resume the blocked ancestor before continuing.',
+        );
+      }
+      return null;
+    },
+  ),
+  'allDependenciesDone': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final deps = (ctx.graph.byId[ctx.id]!.item.fields['depends'] as List)
+          .cast<String>();
+      for (final depId in deps) {
+        if (!ctx.graph.byId.containsKey(depId)) continue;
+        final depKind = ctx.graph.kindOf(depId);
+        final depStatus = ctx.graph.statusOf(depId);
+        if (depKind.doneStatus == null || depStatus != depKind.doneStatus) {
+          final expected = depKind.doneStatus == null
+              ? 'a completed status'
+              : '"${depKind.doneStatus}"';
+          return Diagnostic(
+            location: ctx.id,
+            field: 'depends',
+            rule: 'graph.unfinished_dependency',
+            reason:
+                'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not $expected.',
+            repair:
+                'Complete "$depId" before running "${ctx.action}" on "${ctx.id}".',
+          );
+        }
+      }
+      return null;
+    },
+  ),
+  'parentChildrenComplete': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      if (kindSpec.allowedChildren.isEmpty) return null;
+      final stored = ctx.graph.byId[ctx.id];
+      if (stored != null) {
+        final releasedIds = releasedChildIdsOf(stored.item);
+        if (releasedIds != null) {
+          final missing = [
+            for (final cid in releasedIds)
+              if (!ctx.graph.byId.containsKey(cid)) cid,
+          ];
+          if (missing.isNotEmpty) {
+            return Diagnostic(
+              location: ctx.id,
+              field: 'status',
+              rule: 'graph.missing_released_child',
+              reason:
+                  '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
+              repair:
+                  'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
+            );
+          }
+        }
+      }
+      final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
+      if (children.isEmpty) {
+        final doneLabel = kindSpec.doneStatus == null
+            ? 'completed'
+            : '"${kindSpec.doneStatus}"';
+        return Diagnostic(
+          location: ctx.id,
+          field: 'status',
+          rule: 'graph.no_done_child',
+          reason:
+              '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one $doneLabel child.',
+          repair:
+              'Create and complete at least one child under "${ctx.id}", or close it.',
+        );
+      }
+      var doneCount = 0;
+      for (final childId in children) {
+        if (!ctx.graph.byId.containsKey(childId)) continue;
+        final childKind = ctx.graph.kindOf(childId);
+        final childStatus = ctx.graph.statusOf(childId);
+        if (childKind.isLive(childStatus)) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'status',
+            rule: 'graph.live_child',
+            reason:
+                '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+            repair:
+                'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+          );
+        }
+        if (childKind.doneStatus != null &&
+            childStatus == childKind.doneStatus) {
+          doneCount++;
+        }
+      }
+      if (doneCount == 0) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'status',
+          rule: 'graph.no_done_child',
+          reason:
+              'Every child of "${kindSpec.name}" "${ctx.id}" was dropped; "${ctx.action}" requires at least one completed child.',
+          repair:
+              'Add and finish a child under "${ctx.id}", or drop "${ctx.id}".',
+        );
+      }
+      return null;
+    },
+  ),
+  'noLiveChildren': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      if (kindSpec.allowedChildren.isEmpty) return null;
+      for (final childId
+          in ctx.graph.childrenByParent[ctx.id] ?? const <String>[]) {
+        if (!ctx.graph.byId.containsKey(childId)) continue;
+        final childKind = ctx.graph.kindOf(childId);
+        final childStatus = ctx.graph.statusOf(childId);
+        if (childKind.isLive(childStatus)) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'status',
+            rule: 'graph.live_child',
+            reason:
+                '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+            repair:
+                'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+          );
+        }
+      }
+      return null;
+    },
+  ),
+  'noLiveDependants': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final sortedIds = ctx.graph.byId.keys.toList()..sort();
+      for (final otherId in sortedIds) {
+        if (otherId == ctx.id) continue;
+        final otherKind = ctx.graph.kindOf(otherId);
+        if (!otherKind.isLive(ctx.graph.statusOf(otherId))) continue;
+        final deps = (ctx.graph.byId[otherId]!.item.fields['depends'] as List)
+            .cast<String>();
+        if (deps.contains(ctx.id)) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'depends',
+            rule: 'graph.live_dependant',
+            reason: 'Live item "$otherId" still depends on "${ctx.id}".',
+            repair:
+                'Drop or finish "$otherId" before running "${ctx.action}" on "${ctx.id}".',
+          );
+        }
+      }
+      return null;
+    },
+  ),
+});
+
+Object? freezeModuleValue(Object? value) {
+  if (value is Map) {
+    return Map<String, Object?>.unmodifiable({
+      for (final entry in value.entries)
+        entry.key.toString(): freezeModuleValue(entry.value),
+    });
+  }
+  if (value is List<String>) {
+    return List<String>.unmodifiable(value);
+  }
+  if (value is List<int>) {
+    return List<int>.unmodifiable(value);
+  }
+  if (value is List<bool>) {
+    return List<bool>.unmodifiable(value);
+  }
+  if (value is List<num>) {
+    return List<num>.unmodifiable(value);
+  }
+  if (value is List) {
+    return List<Object?>.unmodifiable([
+      for (final v in value) freezeModuleValue(v),
+    ]);
+  }
+  if (value is Set<String>) {
+    return Set<String>.unmodifiable(value);
+  }
+  if (value is Set<int>) {
+    return Set<int>.unmodifiable(value);
+  }
+  if (value is Set) {
+    return Set<Object?>.unmodifiable({
+      for (final v in value) freezeModuleValue(v),
+    });
+  }
+  return value;
+}
+
+Fields _freezeFields(Fields map) => Map<String, Object?>.unmodifiable({
+  for (final entry in map.entries) entry.key: freezeModuleValue(entry.value),
+});
+
+Item freezeItemForModule(Item item) => (
+  fields: _freezeFields(item.fields),
+  title: item.title,
+  sections: Map<String, String>.unmodifiable(item.sections),
+);
+
+class _ImmutableWorkflowView implements ModuleWorkflowView {
+  const _ImmutableWorkflowView(this._workflow);
+
+  final Workflow _workflow;
+
+  @override
+  String get id => _workflow.id ?? '';
+
+  @override
+  Object? extension(String moduleId, String key, {String? path}) =>
+      _workflow.extension(moduleId, key, path: path);
+}
+
+class _ImmutableGraphView implements ModuleGraphView {
+  _ImmutableGraphView.from(GraphSnapshot graph)
+    : byId = Map<String, ModuleGraphNode>.unmodifiable({
+        for (final entry in graph.byId.entries)
+          entry.key: ModuleGraphNode(
+            item: freezeItemForModule(entry.value.item),
+          ),
+      }),
+      workflow = _ImmutableWorkflowView(graph.workflow);
+
+  @override
+  final Map<String, ModuleGraphNode> byId;
+
+  @override
+  final ModuleWorkflowView workflow;
+}
+
+final Expando<_ImmutableGraphView> _frozenGraphViews =
+    Expando<_ImmutableGraphView>('frozenModuleGraphView');
+
+int _moduleGraphViewBuildCount = 0;
+
+/// Number of frozen [ModuleGraphView] snapshots constructed in this isolate.
+int get debugModuleGraphViewBuildCount => _moduleGraphViewBuildCount;
+
+/// Returns the frozen [ModuleGraphView] for [graph], building it at most once
+/// per [GraphSnapshot] instance.
+ModuleGraphView moduleGraphViewFor(GraphSnapshot graph) {
+  final cached = _frozenGraphViews[graph];
+  if (cached != null) return cached;
+  _moduleGraphViewBuildCount++;
+  final created = _ImmutableGraphView.from(graph);
+  _frozenGraphViews[graph] = created;
+  return created;
+}
+
+bool isValidModuleJsonValue(Object? value) {
+  if (value == null || value is bool || value is String) return true;
+  if (value is num) return value.isFinite;
+  if (value is List) return value.every(isValidModuleJsonValue);
+  if (value is Map) {
+    return value.entries.every(
+      (e) => e.key is String && isValidModuleJsonValue(e.value),
+    );
+  }
+  return false;
+}
+
+/// Thrown when a module snapshot check crashes with an unhandled exception,
+/// distinct from a check returning a refusal [Diagnostic].
+class ModuleCheckFailure implements Exception {
+  const ModuleCheckFailure(this.diagnostic);
+
+  final Diagnostic diagnostic;
+}
+
+/// Runs [check]'s snapshot callback on a read-only or post-write guidance path,
+/// converting a [ModuleCheckFailure] into its [Diagnostic] so reads and
+/// post-write guidance treat the item as not ready and display the diagnostic
+/// without failing the command.
+Diagnostic? runSnapshotForRead(
+  RegisteredCheck check,
+  SnapshotCheckContext ctx,
+) {
+  final fn = check.snapshot;
+  if (fn == null) return null;
+  try {
+    return fn(ctx);
+  } on ModuleCheckFailure catch (failure) {
+    return failure.diagnostic;
+  }
+}
+
+/// Probes [check]'s snapshot callback for a negated gate check on a read-only
+/// or post-write guidance path, returning a [Diagnostic] only if the check
+/// crashes with [ModuleCheckFailure].
+Diagnostic? probeSnapshotCrash(
+  RegisteredCheck check,
+  SnapshotCheckContext ctx,
+) {
+  final fn = check.snapshot;
+  if (fn == null) return null;
+  try {
+    fn(ctx);
+    return null;
+  } on ModuleCheckFailure catch (failure) {
+    return failure.diagnostic;
+  }
+}
+
+RegisteredCheck _adaptModuleCheck(
+  String moduleId,
+  String checkName,
+  ModuleCheck check,
+) => RegisteredCheck(
+  moduleId: moduleId,
+  stateInvariant: check.stateInvariant,
+  nonNegatable: check.nonNegatable,
+  snapshot: check.snapshot == null
+      ? null
+      : (ctx) {
+          try {
+            return check.snapshot!(
+              ModuleSnapshotContext(
+                graph: moduleGraphViewFor(ctx.graph),
+                id: ctx.id,
+                action: ctx.action,
+                actor: ctx.actor,
+              ),
+            );
+          } catch (error) {
+            throw ModuleCheckFailure(
+              Diagnostic(
+                location: ctx.id,
+                field: checkName,
+                rule: 'modules.check_failed',
+                reason:
+                    'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
+                repair: 'Fix the module check implementation.',
+              ),
+            );
+          }
+        },
+  replay: check.replay == null
+      ? null
+      : (ctx) {
+          try {
+            return check.replay!(
+              ModuleReplayContext(
+                id: ctx.id,
+                position: ctx.position,
+                action: ctx.action,
+                actor: ctx.actor,
+                event: _freezeFields(ctx.event),
+                item: freezeItemForModule(ctx.item),
+                workflow: _ImmutableWorkflowView(ctx.workflow),
+              ),
+            );
+          } catch (error) {
+            return Diagnostic(
+              location: ctx.id,
+              field: ctx.fieldLabel,
+              rule: 'modules.check_failed',
+              reason:
+                  'Module "$moduleId" check "$checkName" threw during replay of "${ctx.id}" at event ${ctx.position}: $error',
+              repair: 'Fix the module check implementation.',
+            );
+          }
+        },
+);
+
+RegisteredReadStep _adaptModuleReadStep(
+  String moduleId,
+  String stepName,
+  ModuleReadStep step,
+) => RegisteredReadStep(
+  description: step.description,
+  run: (ctx) {
+    final ModuleReadOutput output;
+    try {
+      output = step.run(
+        ModuleReadContext(
+          graph: moduleGraphViewFor(ctx.graph),
+          id: ctx.id,
+          command: ctx.command,
+          options: Map<String, String>.unmodifiable(ctx.options),
+        ),
+      );
+    } catch (error) {
+      return (
+        data: null,
+        plain: null,
+        diagnostics: [
+          Diagnostic(
+            location: ctx.id,
+            field: stepName,
+            rule: 'modules.read_failed',
+            reason:
+                'Module "$moduleId" read step "$stepName" threw on "${ctx.id}": $error',
+            repair: 'Fix the module read step implementation.',
+          ),
+        ],
+      );
+    }
+    if (!isValidModuleJsonValue(output.data)) {
+      return (
+        data: null,
+        plain: null,
+        diagnostics: [
+          Diagnostic(
+            location: ctx.id,
+            field: stepName,
+            rule: 'modules.invalid_read_data',
+            reason:
+                'Module "$moduleId" read step "$stepName" returned non-JSON data on "${ctx.id}".',
+            repair: 'Return JSON-compatible values from ModuleReadStep.',
+          ),
+        ],
+      );
+    }
+    return (
+      data: output.data,
+      plain: output.plain,
+      diagnostics: output.diagnostics,
+    );
+  },
+);
+
+ModuleWorkflowView workflowViewForModule(Workflow workflow) =>
+    _ImmutableWorkflowView(workflow);
+
+const Set<String> corePrimeRuleAnchors = {
+  'cli_only_writes',
+  'text_via_file_or_stdin',
+  'no_manual_edits_or_seals',
+  'identify_delegated_writes',
+  'follow_skill_and_checks',
+  'stop_on_refusal',
+  'never_act_for_person_only',
+  'reads_are_not_approval',
+  'revision_is_snapshot',
+};
+
+const Set<String> _commonReservedSlots = {'extensions'};
+
+/// Single source of truth for core-owned top-level keys on `show` and `next`
+/// item payloads, including optional keys that may be omitted for some items.
+const Set<String> coreItemPayloadKeys = {
+  ..._commonReservedSlots,
+  'id',
+  'revision',
+  'fields',
+  'skill',
+  'text',
+  'context',
+  'next',
+  'command',
+  'releasePending',
+};
+
+const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
+  ModuleTarget.show: coreItemPayloadKeys,
+  ModuleTarget.next: coreItemPayloadKeys,
+  ModuleTarget.waiting: {
+    ..._commonReservedSlots,
+    'id',
+    'title',
+    'kind',
+    'revision',
+    'person',
+    'role',
+    'command',
+    'prerequisite',
+    'skill',
+  },
+  ModuleTarget.prime: {
+    ..._commonReservedSlots,
+    'mode',
+    'command',
+    'argv',
+    'actorRole',
+    'requiredPerson',
+    'requiredAgent',
+    'terminal',
+    'missingInputs',
+    'diagnosticCodes',
+    'alternatives',
+    'inspect',
+    'allowedChildren',
+    'reason',
+  },
+};
+
+const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
+  ModuleTarget.show: [
+    'id',
+    'revision',
+    'fields',
+    'skill',
+    'text',
+    'context',
+    'next',
+    'command',
+  ],
+  ModuleTarget.next: [
+    'id',
+    'revision',
+    'fields',
+    'skill',
+    'text',
+    'context',
+    'next',
+    'command',
+  ],
+  ModuleTarget.waiting: [
+    'id',
+    'title',
+    'kind',
+    'revision',
+    'person',
+    'role',
+    'command',
+    'prerequisite',
+    'skill',
+  ],
+  ModuleTarget.prime: [
+    'mode',
+    'command',
+    'argv',
+    'actorRole',
+    'requiredPerson',
+    'requiredAgent',
+    'terminal',
+    'missingInputs',
+    'diagnosticCodes',
+    'alternatives',
+    'inspect',
+    'allowedChildren',
+    'reason',
+  ],
+};
+
+List<String> orderedCoreKeysForTarget(ModuleTarget target) =>
+    _orderedCoreKeysByTarget[target] ?? const <String>[];
+
+Set<String> reservedSlotsForTarget(ModuleTarget target) =>
+    _reservedSlotsByTarget[target] ?? _commonReservedSlots;
+
+/// Resolves the effective [CheckRegistry] for [codec] and an optional
+/// [explicit] registry, rejecting mismatches against
+/// [RegistryAwareCodec.boundRegistry] and never falling back to a host default
+/// registry from core.
+CheckRegistry resolveRegistryForCodec(
+  DocumentCodec codec,
+  CheckRegistry? explicit,
+) {
+  final aware = codec is RegistryAwareCodec ? codec : null;
+  final bound = aware?.boundRegistry;
+  if (explicit != null && bound != null && !identical(explicit, bound)) {
+    throw ArgumentError(
+      'Explicit CheckRegistry does not match the registry bound to this codec.',
+    );
+  }
+  return explicit ?? bound ?? aware?.defaultRegistry ?? coreCheckRegistry;
+}
+
+final RegExp _safeRuleIdPattern = RegExp(r'^[a-z][a-z0-9_]*$');
+
+/// Builds a frozen [CheckRegistry] from [coreCheckRegistry] plus [selected]
+/// workflow modules in selection order, rejecting collisions within each
+/// namespace without branching on module identity.
+CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
+  final checks = Map<String, RegisteredCheck>.from(coreCheckRegistry._checks);
+  final readSteps = Map<String, RegisteredReadStep>.from(
+    coreCheckRegistry._readSteps,
+  );
+  final shapes = Set<String>.from(coreCheckRegistry._sectionShapes);
+  final validators = <String, Object? Function(ModuleSectionContext)>{};
+  final descriptions = <RegisteredDescription>[];
+  final primeRules = <RegisteredPrimeRule>[];
+  final seenTopLevelSlots = <ModuleTarget, Map<String, String>>{};
+  final seenNamespacedSlots = <ModuleTarget, Map<(String, String), String>>{};
+  final seenRuleIds = <String, String>{
+    for (final id in corePrimeRuleAnchors) id: 'core',
+  };
+
+  void addPrimeRule(RegisteredPrimeRule rule) {
+    if (!_safeRuleIdPattern.hasMatch(rule.id)) {
+      throw FormatException(
+        '[modules.invalid_rule] Prime rule "${rule.id}" in module "${rule.moduleId}" must match ${_safeRuleIdPattern.pattern}.',
+      );
+    }
+    if (rule.text.trim().isEmpty ||
+        rule.text.runes.any(
+          (rune) => rune <= 0x1F || (rune >= 0x7F && rune <= 0x9F),
+        )) {
+      throw FormatException(
+        '[modules.invalid_rule] Prime rule "${rule.id}" in module "${rule.moduleId}" text must be nonblank single-line plain text without control characters.',
+      );
+    }
+    final existingRuleOwner = seenRuleIds[rule.id];
+    if (existingRuleOwner != null) {
+      throw FormatException(
+        '[modules.duplicate_rule] Duplicate prime rule "${rule.id}": already registered by "$existingRuleOwner", conflicting declaration in module "${rule.moduleId}".',
+      );
+    }
+    seenRuleIds[rule.id] = rule.moduleId;
+    if (!corePrimeRuleAnchors.contains(rule.after)) {
+      throw FormatException(
+        '[modules.unknown_anchor] Prime rule "${rule.id}" in module "${rule.moduleId}" references unknown anchor "${rule.after}".',
+      );
+    }
+    primeRules.add(rule);
+  }
+
+  void addDescription(RegisteredDescription desc) {
+    final topLevelCopy = List<String>.unmodifiable(desc.topLevel);
+    final namespacedCopy = List<String>.unmodifiable(desc.namespaced);
+    final reserved = reservedSlotsForTarget(desc.target);
+    final validAnchors = orderedCoreKeysForTarget(desc.target);
+    if (desc.after != null && !validAnchors.contains(desc.after)) {
+      throw FormatException(
+        '[modules.unknown_anchor] Module "${desc.moduleId}" description for target "${desc.target.name}" references unknown field anchor "${desc.after}".',
+      );
+    }
+    final claimedTop = seenTopLevelSlots.putIfAbsent(
+      desc.target,
+      () => <String, String>{},
+    );
+    for (final slot in topLevelCopy) {
+      if (reserved.contains(slot)) {
+        throw FormatException(
+          '[modules.reserved_slot] Module "${desc.moduleId}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
+        );
+      }
+      final existingOwner = claimedTop[slot];
+      if (existingOwner != null) {
+        throw FormatException(
+          '[modules.duplicate_slot] Duplicate top-level slot "$slot" for target "${desc.target.name}": already claimed by module "$existingOwner", conflicting declaration in module "${desc.moduleId}".',
+        );
+      }
+      claimedTop[slot] = desc.moduleId;
+    }
+    final claimedNs = seenNamespacedSlots.putIfAbsent(
+      desc.target,
+      () => <(String, String), String>{},
+    );
+    for (final slot in namespacedCopy) {
+      final key = (desc.moduleId, slot);
+      final existingOwner = claimedNs[key];
+      if (existingOwner != null) {
+        throw FormatException(
+          '[modules.duplicate_slot] Duplicate namespaced slot "extensions.${desc.moduleId}.$slot" for target "${desc.target.name}": declared twice in module "${desc.moduleId}".',
+        );
+      }
+      claimedNs[key] = desc.moduleId;
+    }
+    descriptions.add(
+      RegisteredDescription(
+        moduleId: desc.moduleId,
+        target: desc.target,
+        topLevel: topLevelCopy,
+        namespaced: namespacedCopy,
+        after: desc.after,
+        plainLabels: desc.plainLabels == null
+            ? null
+            : Map<String, String>.unmodifiable(desc.plainLabels!),
+        formatPlain: desc.formatPlain,
+        describe: desc.describe,
+      ),
+    );
+  }
+
+  void addChecks(String moduleId, Map<String, RegisteredCheck> entries) {
+    for (final entry in entries.entries) {
+      if (checks.containsKey(entry.key)) {
+        throw FormatException(
+          '[modules.duplicate_owner] Duplicate check "${entry.key}" registered by module "$moduleId".',
+        );
+      }
+      checks[entry.key] = entry.value;
+    }
+  }
+
+  void addReadSteps(String moduleId, Map<String, RegisteredReadStep> entries) {
+    for (final entry in entries.entries) {
+      if (readSteps.containsKey(entry.key)) {
+        throw FormatException(
+          '[modules.duplicate_owner] Duplicate read step "${entry.key}" registered by module "$moduleId".',
+        );
+      }
+      readSteps[entry.key] = entry.value;
+    }
+  }
+
+  void addShapes(String moduleId, Iterable<String> names) {
+    for (final name in names) {
+      if (!shapes.add(name)) {
+        throw FormatException(
+          '[modules.duplicate_owner] Duplicate section shape "$name" registered by module "$moduleId".',
+        );
+      }
+    }
+  }
+
+  final lockedChecks = <LockedRecordCheckFn>[];
+  final workflowValidators = <Diagnostic? Function(Workflow workflow)>[];
+
+  for (final module in selected) {
+    if (module is InternalWorkflowModule) {
+      addChecks(module.id, module.internalChecks);
+      addReadSteps(module.id, module.internalReadSteps);
+      addShapes(module.id, module.internalSectionShapes);
+      lockedChecks.addAll(module.internalLockedRecordChecks);
+      workflowValidators.addAll(module.internalWorkflowValidators);
+      for (final desc in module.internalDescriptions) {
+        addDescription(desc);
+      }
+      for (final rule in module.internalPrimeRules) {
+        addPrimeRule(rule);
+      }
+    }
+    if (module.checks.isNotEmpty) {
+      final adapted = <String, RegisteredCheck>{};
+      for (final entry in module.checks.entries) {
+        final check = entry.value;
+        if (check.snapshot == null && check.replay == null) {
+          throw FormatException(
+            '[modules.invalid_check] Module "${module.id}" check "${entry.key}" must declare at least one callback (snapshot or replay).',
+          );
+        }
+        if (check.stateInvariant && check.snapshot == null) {
+          throw FormatException(
+            '[modules.invalid_check] Module "${module.id}" check "${entry.key}" declares stateInvariant: true without a snapshot callback.',
+          );
+        }
+        adapted[entry.key] = _adaptModuleCheck(module.id, entry.key, check);
+      }
+      addChecks(module.id, adapted);
+    }
+    if (module.readSteps.isNotEmpty) {
+      addReadSteps(module.id, {
+        for (final entry in module.readSteps.entries)
+          entry.key: _adaptModuleReadStep(module.id, entry.key, entry.value),
+      });
+    }
+    if (module.sectionValidators.isNotEmpty) {
+      addShapes(module.id, module.sectionValidators.keys);
+      validators.addAll(module.sectionValidators);
+    }
+    for (final desc in module.descriptions) {
+      final fn = desc.describe;
+      addDescription(
+        RegisteredDescription(
+          moduleId: module.id,
+          target: desc.target,
+          topLevel: desc.topLevel,
+          namespaced: desc.namespaced,
+          after: desc.after,
+          describe: (graph, item, id, target) => fn(
+            ModuleDescribeContext(
+              target: target,
+              item: freezeItemForModule(item),
+              workflow: workflowViewForModule(graph.workflow),
+            ),
+          ),
+        ),
+      );
+    }
+    for (final rule in module.primeRules) {
+      final predicate = rule.applies;
+      addPrimeRule((
+        moduleId: module.id,
+        id: rule.id,
+        after: rule.after,
+        text: rule.text,
+        applies: (workflow) => predicate(workflowViewForModule(workflow)),
+      ));
+    }
+  }
+
+  return CheckRegistry(
+    Map<String, RegisteredCheck>.unmodifiable(checks),
+    readSteps: Map<String, RegisteredReadStep>.unmodifiable(readSteps),
+    sectionShapes: Set<String>.unmodifiable(shapes),
+    sectionValidators:
+        Map<String, Object? Function(ModuleSectionContext)>.unmodifiable(
+          validators,
+        ),
+    lockedRecordChecks: List<LockedRecordCheckFn>.unmodifiable(lockedChecks),
+    workflowValidators:
+        List<Diagnostic? Function(Workflow workflow)>.unmodifiable(
+          workflowValidators,
+        ),
+    descriptions: List<RegisteredDescription>.unmodifiable(descriptions),
+    primeRules: List<RegisteredPrimeRule>.unmodifiable(primeRules),
+  );
+}
+
+String? _findFieldByKind(Workflow workflow, EvidenceKind kind) {
+  for (final entry in workflow.evidenceFields.entries) {
+    if (entry.value.kind == kind) return entry.key;
+  }
+  return null;
+}

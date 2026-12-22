@@ -13,7 +13,6 @@ import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'release.dart';
-import 'review.dart';
 import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
@@ -229,9 +228,9 @@ StepSpec? _codeReviewStepForKind(
 }) {
   final policy = state?.pinnedPolicy;
   final reviewStep = _codeReviewStepForKind(workflow, kindSpec, policy);
-  final cycleLegacy = reviewStep?.cycle == null
+  final cycleLegacy = reviewStep == null
       ? null
-      : workflow.reviewCycles[reviewStep!.cycle!]?.legacyRounds;
+      : stepLegacyRoundsOf(workflow, reviewStep.id);
   final int? roundLimit;
   if (policy != null && policy.containsKey('roundLimit')) {
     final raw = policy['roundLimit'];
@@ -348,6 +347,7 @@ Diagnostic? _validateCodeReleaseRoute({
 }
 
 StepSpec? _reviewStepForTransition(
+  Workflow workflow,
   KindSpec kindSpec,
   TransitionSpec transition,
 ) {
@@ -360,7 +360,7 @@ StepSpec? _reviewStepForTransition(
   for (final st in destStatuses) {
     final step = kindSpec.stepsByStatus[st];
     if (step == null) continue;
-    if (step.roundLimit != null) return step;
+    if (stepEffectiveRoundLimitOf(workflow, step.id) != null) return step;
     fallback ??= step;
   }
   return fallback;
@@ -449,7 +449,11 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
 
   final workflow = ctx.graph.workflow;
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final reviewStep = _reviewStepForTransition(kindSpec, ctx.transition);
+  final reviewStep = _reviewStepForTransition(
+    workflow,
+    kindSpec,
+    ctx.transition,
+  );
   if (reviewStep == null) {
     return fail(
       'code_review.missing_step',
@@ -569,7 +573,10 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   }
 
   // Validate choices list.
-  final attachedForStep = workflow.reviewersForStep(reviewStep.id);
+  final attachedForStep = [
+    for (final pair in reviewersForStepOf(workflow, reviewStep.id))
+      pair.reviewer,
+  ];
   final attachedById = <String, ReviewerSpec>{
     for (final r in attachedForStep) r.id: r,
   };
@@ -804,12 +811,12 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
         ],
       };
   final Fields policySnapshot = isFirstSubmission
-      ? buildWorkflowPolicySnapshot(roundLimit: reviewStep.roundLimit)
+      ? buildWorkflowPolicySnapshot(
+          roundLimit: stepEffectiveRoundLimitOf(workflow, reviewStep.id),
+        )
       : (prev.pinnedPolicy ??
             buildWorkflowPolicySnapshot(
-              roundLimit: reviewStep.cycle == null
-                  ? null
-                  : workflow.reviewCycles[reviewStep.cycle!]?.legacyRounds,
+              roundLimit: stepLegacyRoundsOf(workflow, reviewStep.id),
             ));
 
   // Select reviewers in pinned policy declaration order, preserving earlier
@@ -1900,7 +1907,9 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     });
   }
 
-  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final verdictRole =
+      transitionVerdictRoleOf(ctx.graph.workflow, ctx.transition) ??
+      VerdictRole.request;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final entersRelease =
       verdictRole == VerdictRole.request &&
@@ -2638,7 +2647,9 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
     });
   }
 
-  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final verdictRole =
+      transitionVerdictRoleOf(ctx.workflow, ctx.transition) ??
+      VerdictRole.request;
   if (verdictRole == VerdictRole.request) {
     final routeErr = _validateCodeReleaseRoute(
       ctx: ctx,

@@ -7,6 +7,7 @@
 library;
 
 import 'default_workflow_bundle.dart';
+import 'modules/default/shipped_modules.dart';
 import 'workflow.dart';
 import 'workflow_loader.dart';
 import 'yaml_subset.dart';
@@ -21,4 +22,8 @@ final Workflow defaultWorkflow = compileWorkflowNode(
     name: 'default.yaml',
     bytes: bundledDefaultWorkflowBytes,
   )),
+  bundledSkills: bundledDefaultSkills,
+  schemaV1Bytes: bundledSchemaV1Bytes,
+  modules: shippedModuleCatalog,
+  defaultSelection: v1DefaultModuleIds,
 ).workflow;

@@ -1,14 +1,14 @@
-import 'checks.dart';
-import 'code_review.dart';
+import 'dart:convert';
+
 import 'codec.dart';
+import 'core/checks.dart';
+import 'core/modules.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
 import 'release.dart' show releasedChildIdsOf;
-import 'review.dart';
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
-import 'triage.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -402,7 +402,8 @@ bool isTaskReady(GraphSnapshot graph, String id) {
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.snapshot != null) {
-      final diag = reg.snapshot!(
+      final diag = runSnapshotForRead(
+        reg,
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
       if (diag != null) return false;
@@ -422,7 +423,11 @@ Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
   return {'id': skill.id, 'version': skill.version, 'hint': setupInstallHint};
 }
 
-Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
+Map<String, Object?> buildItemPayload(
+  GraphSnapshot graph,
+  String id, {
+  ModuleTarget target = ModuleTarget.show,
+}) {
   final stored = graph.byId[id]!;
   final item = stored.item;
   final kindSpec = graph.kindOf(id);
@@ -485,40 +490,218 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
   };
 
   final guidance = computeNextGuidanceDetails(graph, id);
-  final triage = evaluateItemTriage(item, graph.codec);
-  final policyState = proposalPolicyStateOf(graph, id);
-  final effectiveRisk =
-      (triage != null &&
-          policyState != null &&
-          policyState.maxRank > triage.effectiveLevel.rank)
-      ? policyState.maxLevel!
-      : triage?.effectiveLevel.id;
   final skill = buildStepSkillPayload(graph, id);
 
-  return {
+  final payload = <String, Object?>{
     'id': id,
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
     if (graph.workflow.skills.isNotEmpty) 'skill': skill,
-    if (triage != null) ...{
-      'tier': triage.tier,
-      'risk': effectiveRisk,
-      'triage': [
-        for (final row in triage.entries)
-          {
-            'trigger': row.triggerId,
-            'answer': row.answer,
-            'location': row.location,
-            'reason': row.reason,
-            'minimum': row.minimumLevel,
-          },
-      ],
-    },
     'text': text,
     'context': context,
     'next': guidance.text,
     if (guidance.command != null) 'command': guidance.command,
   };
+  assert(
+    payload.keys.every(coreItemPayloadKeys.contains),
+    'Core item payload emitted key outside coreItemPayloadKeys: '
+    '${payload.keys.where((k) => !coreItemPayloadKeys.contains(k)).join(', ')}',
+  );
+  applyModuleDescriptions(
+    payload: payload,
+    graph: graph,
+    item: item,
+    id: id,
+    target: target,
+  );
+  return payload;
+}
+
+class ModuleProjectionException implements Exception {
+  const ModuleProjectionException(this.diagnostic);
+
+  final Diagnostic diagnostic;
+}
+
+bool _isValidJsonValue(Object? value) {
+  if (value == null || value is bool || value is String) return true;
+  if (value is num) return value.isFinite;
+  if (value is List) {
+    for (final item in value) {
+      if (!_isValidJsonValue(item)) return false;
+    }
+    return true;
+  }
+  if (value is Map) {
+    for (final entry in value.entries) {
+      if (entry.key is! String || !_isValidJsonValue(entry.value)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+void applyModuleDescriptions({
+  required Map<String, Object?> payload,
+  required GraphSnapshot graph,
+  required Item item,
+  required String id,
+  required ModuleTarget target,
+}) {
+  final registered = graph.registry.descriptionsFor(target);
+  if (registered.isEmpty) return;
+  final reserved = reservedSlotsForTarget(target);
+  final extensions = <String, Map<String, Object?>>{};
+  final anchoredTopLevel = <String, List<MapEntry<String, Object?>>>{};
+  final trailingTopLevel = <MapEntry<String, Object?>>[];
+  final emittedTopKeys = <String>{};
+
+  for (final entry in registered) {
+    final ModuleDescriptionOutput output;
+    try {
+      output = entry.describe(graph, item, id, target);
+    } catch (error) {
+      throw ModuleProjectionException(
+        Diagnostic(
+          location: target.name,
+          field: entry.moduleId,
+          rule: 'modules.projection_failed',
+          reason:
+              'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
+          repair: 'Fix the module description hook.',
+        ),
+      );
+    }
+    final allowedTop = entry.topLevel.toSet();
+    final allowedNs = entry.namespaced.toSet();
+    for (final kv in output.topLevel.entries) {
+      if (reserved.contains(kv.key) ||
+          !allowedTop.contains(kv.key) ||
+          payload.containsKey(kv.key) ||
+          !emittedTopKeys.add(kv.key)) {
+        throw ModuleProjectionException(
+          Diagnostic(
+            location: target.name,
+            field: kv.key,
+            rule: 'modules.undeclared_slot',
+            reason:
+                'Module "${entry.moduleId}" emitted undeclared, reserved, or duplicate top-level key "${kv.key}" for target "${target.name}".',
+            repair: 'Declare top-level slots on ModuleDescription and never overwrite core or prior fields.',
+          ),
+        );
+      }
+      if (!_isValidJsonValue(kv.value)) {
+        throw ModuleProjectionException(
+          Diagnostic(
+            location: target.name,
+            field: kv.key,
+            rule: 'modules.invalid_projection',
+            reason:
+                'Module "${entry.moduleId}" emitted non-JSON value for key "${kv.key}" on target "${target.name}".',
+            repair: 'Return JSON-compatible values from ModuleDescription.',
+          ),
+        );
+      }
+      final anchor = entry.after;
+      if (anchor != null) {
+        anchoredTopLevel.putIfAbsent(anchor, () => []).add(kv);
+      } else {
+        trailingTopLevel.add(kv);
+      }
+    }
+    if (output.namespaced.isNotEmpty) {
+      final nsMap = extensions.putIfAbsent(
+        entry.moduleId,
+        () => <String, Object?>{},
+      );
+      for (final kv in output.namespaced.entries) {
+        if (!allowedNs.contains(kv.key) || nsMap.containsKey(kv.key)) {
+          throw ModuleProjectionException(
+            Diagnostic(
+              location: target.name,
+              field: kv.key,
+              rule: 'modules.undeclared_slot',
+              reason:
+                  'Module "${entry.moduleId}" emitted undeclared or duplicate namespaced key "${kv.key}" for target "${target.name}".',
+              repair: 'Declare namespaced slots on ModuleDescription.',
+            ),
+          );
+        }
+        if (!_isValidJsonValue(kv.value)) {
+          throw ModuleProjectionException(
+            Diagnostic(
+              location: target.name,
+              field: kv.key,
+              rule: 'modules.invalid_projection',
+              reason:
+                  'Module "${entry.moduleId}" emitted non-JSON value for namespaced key "${kv.key}" on target "${target.name}".',
+              repair: 'Return JSON-compatible values from ModuleDescription.',
+            ),
+          );
+        }
+        nsMap[kv.key] = kv.value;
+      }
+    }
+  }
+
+  if (anchoredTopLevel.isNotEmpty) {
+    final originalEntries = payload.entries.toList();
+    final orderedCore = orderedCoreKeysForTarget(target);
+    final rebuilt = <String, Object?>{};
+    final insertedAnchors = <String>{};
+    for (final coreKey in orderedCore) {
+      if (payload.containsKey(coreKey)) {
+        rebuilt[coreKey] = payload[coreKey];
+      }
+      final attached = anchoredTopLevel[coreKey];
+      if (attached != null && insertedAnchors.add(coreKey)) {
+        for (final kv in attached) {
+          rebuilt[kv.key] = kv.value;
+        }
+      }
+    }
+    for (final orig in originalEntries) {
+      rebuilt.putIfAbsent(orig.key, () => orig.value);
+    }
+    for (final kv in trailingTopLevel) {
+      rebuilt[kv.key] = kv.value;
+    }
+    payload
+      ..clear()
+      ..addAll(rebuilt);
+  } else {
+    for (final kv in trailingTopLevel) {
+      payload[kv.key] = kv.value;
+    }
+  }
+
+  if (extensions.isNotEmpty) {
+    payload['extensions'] = extensions;
+  }
+}
+
+/// Escapes a module-provided plain-text value so it cannot inject newlines or
+/// terminal escape sequences into human-readable output.
+String escapePlainModuleValue(Object? value) {
+  final raw = value is String ? value : '$value';
+  final buf = StringBuffer();
+  for (final code in raw.codeUnits) {
+    if (code == 0x5C) {
+      buf.write(r'\\');
+    } else if (code == 0x0A) {
+      buf.write(r'\n');
+    } else if (code == 0x0D) {
+      buf.write(r'\r');
+    } else if (code == 0x09) {
+      buf.write(r'\t');
+    } else if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
+      buf.write(r'\u');
+      buf.write(code.toRadixString(16).padLeft(4, '0'));
+    } else {
+      buf.writeCharCode(code);
+    }
+  }
+  return buf.toString();
 }
 
 /// Active read command declared for an item's current format and status.
@@ -527,17 +710,23 @@ class ActiveReadOption {
     required this.command,
     required this.step,
     required this.options,
-    required this.reviewerOption,
-    required this.reviewerRoles,
-    required this.hasCodeSubmission,
+    required this.choiceOption,
+    required this.choiceValues,
+    required this.hasProjectedChoices,
+    this.choiceLabel,
+    this.choicePlaceholder,
+    this.actorRole,
   });
 
   final String command;
   final String step;
   final List<String> options;
-  final String? reviewerOption;
-  final List<String> reviewerRoles;
-  final bool hasCodeSubmission;
+  final String? choiceOption;
+  final List<String> choiceValues;
+  final bool hasProjectedChoices;
+  final String? choiceLabel;
+  final String? choicePlaceholder;
+  final String? actorRole;
 }
 
 /// Required CLI input metadata derived from a transition's evidence fields.
@@ -621,16 +810,6 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
     );
   }
 
-  final reviewState = codeReviewStateOf(graph, id);
-  final submission = reviewState?.latestSubmission;
-  final reviewers =
-      (submission?['reviewers'] as List?)
-          ?.whereType<Fields>()
-          .map((r) => r['id'])
-          .whereType<String>()
-          .toList() ??
-      const <String>[];
-
   final activeReads = <ActiveReadOption>[];
   for (final entry in graph.workflow.readCommands.entries) {
     final allowed = kindSpec.readStepStatuses[entry.value];
@@ -638,19 +817,27 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
       final opts =
           graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
       final regStep = graph.registry.readStep(entry.value);
-      final declaredReviewerOpt = regStep?.reviewerOption;
-      final reviewerOption =
-          declaredReviewerOpt != null && opts.contains(declaredReviewerOpt)
-          ? declaredReviewerOpt
+      final declaredChoiceOpt = regStep?.choiceOption;
+      final choiceOption =
+          declaredChoiceOpt != null && opts.contains(declaredChoiceOpt)
+          ? declaredChoiceOpt
           : null;
+      final projectedChoices = regStep?.optionChoices?.call(graph, id);
       activeReads.add(
         ActiveReadOption(
           command: entry.key,
           step: entry.value,
           options: opts,
-          reviewerOption: reviewerOption,
-          reviewerRoles: reviewerOption != null ? reviewers : const <String>[],
-          hasCodeSubmission: submission != null,
+          choiceOption: choiceOption,
+          choiceValues: choiceOption != null && projectedChoices != null
+              ? projectedChoices
+              : const <String>[],
+          hasProjectedChoices: projectedChoices != null,
+          choiceLabel: regStep?.choiceLabel,
+          choicePlaceholder: regStep?.choicePlaceholder,
+          actorRole:
+              graph.workflow.readCommandActorRoles[entry.key] ??
+              regStep?.actorRole,
         ),
       );
     }
@@ -684,7 +871,8 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
         continue;
       }
       if (reg.snapshot != null) {
-        final diag = reg.snapshot!(
+        final diag = runSnapshotForRead(
+          reg,
           SnapshotCheckContext(graph: graph, id: id, action: transition.action),
         );
         if (diag != null) {
@@ -703,10 +891,6 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
           final gate = graph.workflow.gates[gateId];
           if (gate == null) continue;
           for (final checkRef in gate.checks) {
-            if (checkRef.negated) {
-              conditional = true;
-              continue;
-            }
             if (!graph.registry.contains(checkRef.name)) {
               conditional = true;
               continue;
@@ -716,8 +900,27 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
               needsTerminal = true;
               continue;
             }
+            if (checkRef.negated) {
+              if (reg.snapshot != null) {
+                final crash = probeSnapshotCrash(
+                  reg,
+                  SnapshotCheckContext(
+                    graph: graph,
+                    id: id,
+                    action: transition.action,
+                  ),
+                );
+                if (crash != null) {
+                  unmet = crash;
+                  break;
+                }
+              }
+              conditional = true;
+              continue;
+            }
             if (reg.snapshot != null) {
-              final diag = reg.snapshot!(
+              final diag = runSnapshotForRead(
+                reg,
                 SnapshotCheckContext(
                   graph: graph,
                   id: id,
@@ -740,20 +943,43 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
         var allEdgesBlocked = true;
         for (final edge in fromEdges) {
           Diagnostic? edgeUnmet;
+          Diagnostic? edgeCrash;
+          var edgeConditional = false;
           for (final gateId in edge.gates) {
             final gate = graph.workflow.gates[gateId];
             if (gate == null) continue;
             for (final checkRef in gate.checks) {
-              if (checkRef.negated || !graph.registry.contains(checkRef.name)) {
+              if (!graph.registry.contains(checkRef.name)) {
+                edgeConditional = true;
                 continue;
               }
               final reg = graph.registry.lookup(checkRef.name);
               if (reg.requiresInteractiveTerminal) {
                 needsTerminal = true;
+                edgeConditional = true;
+                continue;
+              }
+              if (checkRef.negated) {
+                if (reg.snapshot != null) {
+                  final crash = probeSnapshotCrash(
+                    reg,
+                    SnapshotCheckContext(
+                      graph: graph,
+                      id: id,
+                      action: transition.action,
+                    ),
+                  );
+                  if (crash != null) {
+                    edgeCrash = crash;
+                    break;
+                  }
+                }
+                edgeConditional = true;
                 continue;
               }
               if (reg.snapshot != null) {
-                final diag = reg.snapshot!(
+                final diag = runSnapshotForRead(
+                  reg,
                   SnapshotCheckContext(
                     graph: graph,
                     id: id,
@@ -761,20 +987,32 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
                   ),
                 );
                 if (diag != null) {
-                  edgeUnmet = diag;
+                  if (diag.rule == 'modules.check_failed') {
+                    edgeCrash = diag;
+                  } else {
+                    edgeUnmet = diag;
+                  }
                   break;
                 }
+              } else {
+                edgeConditional = true;
               }
             }
-            if (edgeUnmet != null) break;
+            if (edgeCrash != null || edgeUnmet != null) break;
+          }
+          if (edgeCrash != null) {
+            unmet = edgeCrash;
+            allEdgesBlocked = false;
+            break;
           }
           if (edgeUnmet == null) {
             allEdgesBlocked = false;
+            if (!edgeConditional) break;
           } else {
             firstEdgeUnmet ??= edgeUnmet;
           }
         }
-        if (allEdgesBlocked && firstEdgeUnmet != null) {
+        if (unmet == null && allEdgesBlocked && firstEdgeUnmet != null) {
           unmet = firstEdgeUnmet;
         }
       }
@@ -895,7 +1133,7 @@ bool _isBlockedForMissingChildren({
       command: command,
       needsTerminal: viable.needsTerminal,
     );
-    final readHint = _activeReadStepHint(graph, id);
+    final readHint = formatActiveReadStepHint(id, choice.activeReads);
     final text = readHint == null ? formatted : '$readHint; then $formatted';
     return (text: text, command: command);
   }
@@ -918,26 +1156,24 @@ bool _isBlockedForMissingChildren({
   return (text: '${blocked.unmet!.reason} ($formatted)', command: command);
 }
 
-String? _activeReadStepHint(GraphSnapshot graph, String id) {
-  final kindSpec = graph.kindOf(id);
-  final status = graph.statusOf(id);
-  final state = codeReviewStateOf(graph, id);
-  final submission = state?.latestSubmission;
-  if (submission == null) return null;
-  for (final entry in graph.workflow.readCommands.entries) {
-    final allowed = kindSpec.readStepStatuses[entry.value];
-    if (allowed != null && allowed.contains(status)) {
-      final reviewers = (submission['reviewers'] as List?)
-          ?.whereType<Fields>()
-          .map((r) => r['id'] as String)
-          .toList();
-      final opts =
-          graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
-      if (reviewers != null && reviewers.isNotEmpty && opts.isNotEmpty) {
-        return 'dandori ${entry.key} $id --${opts.first} <role> (reviewers: ${reviewers.join(', ')})';
-      }
-      return 'dandori ${entry.key} $id';
+/// Formats a read-step command hint from already-validated [activeReads]
+/// metadata without parsing hints back into commands.
+String? formatActiveReadStepHint(
+  String id,
+  List<ActiveReadOption> activeReads,
+) {
+  for (final option in activeReads) {
+    if (!option.hasProjectedChoices) continue;
+    if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
+      final choices = option.choiceValues.join(', ');
+      final placeholder =
+          option.choicePlaceholder ?? '<${option.choiceOption}>';
+      final suffix = option.choiceLabel != null
+          ? ' (${option.choiceLabel}: $choices)'
+          : ' ($choices)';
+      return 'dandori ${option.command} $id --${option.choiceOption} $placeholder$suffix';
     }
+    return 'dandori ${option.command} $id';
   }
   return null;
 }
@@ -1033,10 +1269,71 @@ String formatTransitionCommand({
   return parts.join(' ');
 }
 
+String _formatPlainModuleValue(Object? value) {
+  if (value is List || value is Map) {
+    final encoded = jsonEncode(value);
+    final buf = StringBuffer();
+    for (final code in encoded.codeUnits) {
+      if (code >= 0x7F && code <= 0x9F) {
+        buf.write(r'\u');
+        buf.write(code.toRadixString(16).padLeft(4, '0'));
+      } else {
+        buf.writeCharCode(code);
+      }
+    }
+    return buf.toString();
+  }
+  return escapePlainModuleValue(value);
+}
+
+void appendPlainModuleDescriptions({
+  required StringBuffer buffer,
+  required Map<String, Object?> payload,
+  required List<RegisteredDescription> descriptions,
+  String indent = '',
+}) {
+  final extensions = payload['extensions'] as Map<String, Object?>?;
+  for (final desc in descriptions) {
+    if (desc.formatPlain != null) {
+      desc.formatPlain!(buffer, payload, indent);
+      continue;
+    }
+    final labels = desc.plainLabels;
+    for (final key in desc.topLevel) {
+      final value = payload[key];
+      if (value == null) continue;
+      if (labels != null) {
+        final label = labels[key];
+        if (label == null) continue;
+        buffer.writeln(
+          '$indent${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
+        );
+      } else {
+        buffer.writeln(
+          '$indent${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
+        );
+      }
+    }
+    if (desc.namespaced.isNotEmpty && extensions != null) {
+      final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
+      if (nsMap != null) {
+        for (final key in desc.namespaced) {
+          final value = nsMap[key];
+          if (value == null) continue;
+          buffer.writeln(
+            '$indent${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
+          );
+        }
+      }
+    }
+  }
+}
+
 String renderItemPlain(
   Map<String, Object?> payload,
   GraphSnapshot graph, {
   bool includeDesignBodies = true,
+  ModuleTarget target = ModuleTarget.show,
 }) {
   final id = payload['id'] as String;
   final item = graph.byId[id]!.item;
@@ -1049,11 +1346,36 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
-  if (payload['tier'] != null) {
-    buffer.writeln('Tier: ${payload['tier']}');
-  }
-  if (payload['risk'] != null) {
-    buffer.writeln('Risk: ${payload['risk']}');
+  final extensions = payload['extensions'] as Map<String, Object?>?;
+  for (final desc in graph.registry.descriptionsFor(target)) {
+    final labels = desc.plainLabels;
+    for (final key in desc.topLevel) {
+      final value = payload[key];
+      if (value == null) continue;
+      if (labels != null) {
+        final label = labels[key];
+        if (label == null) continue;
+        buffer.writeln(
+          '${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
+        );
+      } else {
+        buffer.writeln(
+          '${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
+        );
+      }
+    }
+    if (desc.namespaced.isNotEmpty && extensions != null) {
+      final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
+      if (nsMap != null) {
+        for (final key in desc.namespaced) {
+          final value = nsMap[key];
+          if (value == null) continue;
+          buffer.writeln(
+            '${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
+          );
+        }
+      }
+    }
   }
   if (payload.containsKey('skill')) {
     final skill = payload['skill'] as Map<String, Object?>?;
@@ -1181,13 +1503,9 @@ String? selectNextReadyTask(
 
 typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
 
-/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
-/// live parent whose children are all closed and that declares a completion
-/// transition; otherwise returns null.
-ParentGuidance? buildWaitingParentGuidanceDetails(
-  GraphSnapshot graph,
-  String id,
-) {
+/// Resolves the target transition for a waiting parent [id], or returns null
+/// if [id] is not awaiting parent completion or test locking.
+TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
   final kindSpec = graph.kindOf(id);
   if (kindSpec.allowedChildren.isEmpty) return null;
   final status = graph.statusOf(id);
@@ -1219,7 +1537,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     graph.workflow,
     kindSpec,
   );
-  final targetTransition = awaitingLock
+  return awaitingLock
       ? lockTransition
       : (status == kindSpec.blockedStatus)
       ? _completionTransitionOf(kindSpec)
@@ -1230,7 +1548,21 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
               loopCounts,
             ) ??
             _completionTransitionOf(kindSpec));
+}
+
+/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
+/// live parent whose children are all closed and that declares a completion
+/// transition; otherwise returns null.
+ParentGuidance? buildWaitingParentGuidanceDetails(
+  GraphSnapshot graph,
+  String id,
+) {
+  final targetTransition = waitingTargetTransitionOf(graph, id);
   if (targetTransition == null) return null;
+
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final stored = graph.byId[id]!;
 
   final responsible = suggestedPersonForRole(graph, id, targetTransition.actor);
   final command = formatTransitionCommand(
@@ -1249,7 +1581,8 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       final reg = graph.registry.lookup(checkName);
       if (reg.requiresInteractiveTerminal) continue;
       if (reg.snapshot != null) {
-        final diag = reg.snapshot!(
+        final diag = runSnapshotForRead(
+          reg,
           SnapshotCheckContext(
             graph: graph,
             id: id,
@@ -1269,17 +1602,18 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
           final gate = graph.workflow.gates[gateId];
           if (gate == null) continue;
           for (final checkRef in gate.checks) {
-            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+            if (graph.registry.contains(checkRef.name)) {
               final reg = graph.registry.lookup(checkRef.name);
               if (reg.requiresInteractiveTerminal) continue;
               if (reg.snapshot != null) {
-                final diag = reg.snapshot!(
-                  SnapshotCheckContext(
-                    graph: graph,
-                    id: id,
-                    action: targetTransition.action,
-                  ),
+                final ctx = SnapshotCheckContext(
+                  graph: graph,
+                  id: id,
+                  action: targetTransition.action,
                 );
+                final diag = checkRef.negated
+                    ? probeSnapshotCrash(reg, ctx)
+                    : runSnapshotForRead(reg, ctx);
                 if (diag != null) {
                   prerequisite = diag.reason;
                   break;
@@ -1294,56 +1628,25 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   }
 
   final parentSkill = buildStepSkillPayload(graph, id);
-  final reviewState = codeReviewStateOf(graph, id);
-  final readHint = _activeReadStepHint(graph, id);
-  final selectedReviewers =
-      (reviewState?.latestSubmission?['reviewers'] as List?)
-          ?.whereType<Fields>()
-          .map((r) => r['id'] as String)
-          .toList();
-  final isCompletionStep =
-      kindSpec.doneStatus != null &&
-      targetTransition.targetStatuses.contains(kindSpec.doneStatus);
-  final ciInfo = (isCompletionStep && reviewState?.latestPassCandidate != null)
-      ? <String, Object?>{
-          'candidate': reviewState!.latestPassCandidate,
-          'runBeforeNextStory': true,
-          'dispatchAtPassHead': true,
-          'conclusion': null,
-        }
-      : null;
-  final openBlockerIds = <String>[
-    if (reviewState != null)
-      for (final list in reviewState.openBlockersByRole.values)
-        for (final b in list)
-          if (b['id'] is String) b['id'] as String,
-  ];
-  final roundLimit = reviewState?.pinnedPolicy?['roundLimit'] as int?;
-
-  return (
-    data: {
-      'id': id,
-      'title': stored.item.title,
-      'kind': kindSpec.name,
-      'revision': stored.revision,
-      'person': responsible,
-      'role': actorRoleLabel(targetTransition.actor),
-      'command': command,
-      'prerequisite': prerequisite,
-      if (readHint != null) 'review': readHint,
-      if (readHint != null &&
-          selectedReviewers != null &&
-          selectedReviewers.isNotEmpty)
-        'reviewers': selectedReviewers,
-      if (ciInfo != null) 'ci': ciInfo,
-      if (openBlockerIds.isNotEmpty) 'openBlockers': openBlockerIds,
-      if (reviewState != null && reviewState.currentRound > 0)
-        'round': reviewState.currentRound,
-      if (roundLimit != null) 'roundLimit': roundLimit,
-      if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
-    },
-    actorRole: targetTransition.actor,
+  final data = <String, Object?>{
+    'id': id,
+    'title': stored.item.title,
+    'kind': kindSpec.name,
+    'revision': stored.revision,
+    'person': responsible,
+    'role': actorRoleLabel(targetTransition.actor),
+    'command': command,
+    'prerequisite': prerequisite,
+    if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
+  };
+  applyModuleDescriptions(
+    payload: data,
+    graph: graph,
+    item: stored.item,
+    id: id,
+    target: ModuleTarget.waiting,
   );
+  return (data: data, actorRole: targetTransition.actor);
 }
 
 /// Builds completion guidance for [id] if it is a live parent whose children
@@ -1402,6 +1705,7 @@ String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
 String renderParentGuidancePlain(
   ParentGuidance guidance, {
   String indent = '',
+  CheckRegistry? registry,
 }) {
   final parent = guidance.data;
   final buffer = StringBuffer();
@@ -1422,18 +1726,42 @@ String renderParentGuidancePlain(
       buffer.writeln('$indent  Skill: none');
     }
   }
-  if (parent['review'] is String) {
-    buffer.writeln('$indent  Review: ${parent['review']}');
-  }
-  if (parent['openBlockers'] is List) {
-    final blockers = (parent['openBlockers'] as List).join(', ');
-    buffer.writeln(
-      '$indent  Open blockers: $blockers (round ${parent['round']}/${parent['roundLimit']})',
-    );
-  }
-  if (parent['ci'] is Map<String, Object?>) {
-    final ci = parent['ci'] as Map<String, Object?>;
-    buffer.writeln('$indent  CI candidate: ${ci['candidate']}');
+  if (registry != null) {
+    final extensions = parent['extensions'] as Map<String, Object?>?;
+    for (final desc in registry.descriptionsFor(ModuleTarget.waiting)) {
+      if (desc.formatPlain != null) {
+        desc.formatPlain!(buffer, parent, indent);
+        continue;
+      }
+      final labels = desc.plainLabels;
+      for (final key in desc.topLevel) {
+        final value = parent[key];
+        if (value == null) continue;
+        if (labels != null) {
+          final label = labels[key];
+          if (label == null) continue;
+          buffer.writeln(
+            '$indent  ${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
+          );
+        } else {
+          buffer.writeln(
+            '$indent  ${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
+          );
+        }
+      }
+      if (desc.namespaced.isNotEmpty && extensions != null) {
+        final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
+        if (nsMap != null) {
+          for (final key in desc.namespaced) {
+            final value = nsMap[key];
+            if (value == null) continue;
+            buffer.writeln(
+              '$indent  ${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
+            );
+          }
+        }
+      }
+    }
   }
   if (prereq != null) {
     buffer.writeln('$indent  Prerequisite: $prereq');
@@ -1447,6 +1775,7 @@ String renderParentGuidancePlain(
 String renderNoReadyPlain(
   Map<String, Object?> payload, {
   List<ParentGuidance> parents = const [],
+  CheckRegistry? registry,
 }) {
   final buffer = StringBuffer();
   buffer.writeln('No ready task: ${payload['reason']}');
@@ -1454,7 +1783,7 @@ String renderNoReadyPlain(
     buffer.writeln();
     buffer.writeln('Parents awaiting completion:');
     for (final parent in parents) {
-      buffer.write(renderParentGuidancePlain(parent));
+      buffer.write(renderParentGuidancePlain(parent, registry: registry));
     }
   }
   return buffer.toString();
@@ -1524,6 +1853,60 @@ String _explainNoReadyTask(
     if (!kindSpec.isLive(status)) continue;
 
     if (isTaskReady(graph, id)) {
+      final act = kindSpec.activationTransition!;
+      Diagnostic? gateCrash;
+      if (act.edges.isNotEmpty) {
+        for (final edge in act.edgesFromStatus(status)) {
+          var edgeFailed = false;
+          var edgeConditional = false;
+          for (final gateId in edge.gates) {
+            final gate = graph.workflow.gates[gateId];
+            if (gate == null) continue;
+            for (final checkRef in gate.checks) {
+              if (!graph.registry.contains(checkRef.name)) {
+                edgeConditional = true;
+                continue;
+              }
+              final reg = graph.registry.lookup(checkRef.name);
+              if (reg.requiresInteractiveTerminal || reg.snapshot == null) {
+                edgeConditional = true;
+                continue;
+              }
+              final ctx = SnapshotCheckContext(
+                graph: graph,
+                id: id,
+                action: act.action,
+              );
+              if (checkRef.negated) {
+                final crash = probeSnapshotCrash(reg, ctx);
+                if (crash != null) {
+                  gateCrash = crash;
+                  break;
+                }
+                edgeConditional = true;
+              } else {
+                final diag = runSnapshotForRead(reg, ctx);
+                if (diag != null) {
+                  if (diag.rule == 'modules.check_failed') {
+                    gateCrash = diag;
+                  } else {
+                    edgeFailed = true;
+                  }
+                  break;
+                }
+              }
+            }
+            if (gateCrash != null || edgeFailed) break;
+          }
+          if (gateCrash != null) break;
+          if (!edgeFailed && !edgeConditional) break;
+        }
+      }
+      if (gateCrash != null) {
+        waitingOnGuardReason ??=
+            'Open item "$id" is not ready: ${gateCrash.reason}';
+        continue;
+      }
       if (person != null && graph.effectiveAssigneeOf(id) != person) {
         readyForOther = true;
       }
@@ -1543,7 +1926,8 @@ String _explainNoReadyTask(
       for (final checkName in act.checks) {
         final reg = graph.registry.lookup(checkName);
         if (reg.snapshot != null) {
-          final diag = reg.snapshot!(
+          final diag = runSnapshotForRead(
+            reg,
             SnapshotCheckContext(graph: graph, id: id, action: act.action),
           );
           if (diag != null) {

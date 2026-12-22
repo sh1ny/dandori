@@ -1,14 +1,18 @@
 import 'dart:convert';
 
-import 'checks.dart';
 import 'codec.dart';
+import 'core/checks.dart';
+import 'core/modules.dart';
 import 'discovery.dart'
     show
         ActiveReadOption,
+        ModuleProjectionException,
         NextTransitionCandidate,
         RequiredInputSpec,
         actorRoleAllowsAgent,
         actorRoleLabel,
+        appendPlainModuleDescriptions,
+        applyModuleDescriptions,
         buildStepSkillPayload,
         selectNextGuidanceChoice;
 import 'graph.dart';
@@ -24,7 +28,6 @@ const List<String> primeRuleIds = [
   'no_manual_edits_or_seals',
   'identify_delegated_writes',
   'follow_skill_and_checks',
-  'seek_independent_review',
   'stop_on_refusal',
   'never_act_for_person_only',
   'reads_are_not_approval',
@@ -40,8 +43,6 @@ const Map<String, String> _primeRuleDescriptions = {
       'Pass --person <NAME> and your own --agent <AGENT> on delegated writes.',
   'follow_skill_and_checks':
       'Follow the indicated step skill and workflow checks.',
-  'seek_independent_review':
-      'Seek an independent reviewer; never review or pass your own work.',
   'stop_on_refusal':
       'Stop and report refusals to the person instead of bypassing them.',
   'never_act_for_person_only': 'Never run or confirm a person-only decision; hand the command to the person.',
@@ -89,17 +90,26 @@ Future<Result> runPrime({
     'rootKinds': rootKinds,
   };
 
+  final List<({String id, String text})> effectiveRules;
+  try {
+    effectiveRules = _resolvePrimeRules(workflow, registry);
+  } on ModuleProjectionException catch (error) {
+    return _primeErrors(code: 1, json: json, diagnostics: [error.diagnostic]);
+  }
+
   if (store == null) {
     return _formatPrimeResult(
       storeState: 'absent',
       person: person,
       personSource: personSource,
+      rules: effectiveRules,
       restrictedActions: restrictedActions,
       createGuidance: createGuidance,
       warnings: warnings,
       agent: const [],
       personOnly: const [],
       waiting: const [],
+      registry: registry,
       json: json,
       session: session,
     );
@@ -173,6 +183,17 @@ Future<Result> runPrime({
     }
 
     final routed = _projectLiveItem(graph: graph, id: id, person: person);
+    try {
+      applyModuleDescriptions(
+        payload: routed.next,
+        graph: graph,
+        item: stored.item,
+        id: id,
+        target: ModuleTarget.prime,
+      );
+    } on ModuleProjectionException catch (error) {
+      return _primeErrors(code: 1, json: json, diagnostics: [error.diagnostic]);
+    }
     final fullRow = {...baseRow, 'next': routed.next};
     switch (routed.group) {
       case _PrimeGroup.agent:
@@ -188,12 +209,14 @@ Future<Result> runPrime({
     storeState: 'present',
     person: person,
     personSource: personSource,
+    rules: effectiveRules,
     restrictedActions: restrictedActions,
     createGuidance: createGuidance,
     warnings: warnings,
     agent: agent,
     personOnly: personOnly,
     waiting: waiting,
+    registry: registry,
     json: json,
     session: session,
   );
@@ -216,12 +239,13 @@ enum _PrimeGroup { agent, personOnly, waiting }
     final primary = choice.activeReads.first;
     final argv = _buildReadArgv(id, primary);
     final missingInputs = <Map<String, Object?>>[
-      if (primary.reviewerRoles.length > 1 && primary.reviewerOption != null)
+      if (primary.choiceValues.length > 1 && primary.choiceOption != null)
         {
-          'field': primary.reviewerOption,
-          'option': '--${primary.reviewerOption}',
-          'placeholder': '<role>',
-          'choices': primary.reviewerRoles,
+          'field': primary.choiceOption,
+          'option': '--${primary.choiceOption}',
+          'placeholder':
+              primary.choicePlaceholder ?? '<${primary.choiceOption}>',
+          'choices': primary.choiceValues,
         },
     ];
     return (
@@ -230,14 +254,12 @@ enum _PrimeGroup { agent, personOnly, waiting }
         'mode': 'read',
         'command': primary.command,
         'argv': argv,
-        'actorRole': 'reviewer',
+        'actorRole': primary.actorRole,
         'requiredPerson': null,
         'requiredAgent': null,
         'terminal': false,
         'missingInputs': missingInputs,
         'diagnosticCodes': const <String>[],
-        if (primary.reviewerRoles.isNotEmpty)
-          'reviewers': primary.reviewerRoles,
         if (choice.activeReads.length > 1)
           'alternatives': [
             for (final alt in choice.activeReads.skip(1))
@@ -363,11 +385,11 @@ enum _PrimeGroup { agent, personOnly, waiting }
 }
 
 List<String> _buildReadArgv(String id, ActiveReadOption option) {
-  if (option.reviewerRoles.isNotEmpty && option.reviewerOption != null) {
-    final roleArg = option.reviewerRoles.length == 1
-        ? option.reviewerRoles.single
-        : '<role>';
-    return [id, '--${option.reviewerOption}', roleArg, '--json'];
+  if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
+    final roleArg = option.choiceValues.length == 1
+        ? option.choiceValues.single
+        : (option.choicePlaceholder ?? '<${option.choiceOption}>');
+    return [id, '--${option.choiceOption}', roleArg, '--json'];
   }
   return [id, '--json'];
 }
@@ -742,24 +764,70 @@ bool _transitionRequiresTerminal(TransitionSpec transition, Workflow workflow) {
   return false;
 }
 
+List<({String id, String text})> _resolvePrimeRules(
+  Workflow workflow,
+  CheckRegistry registry,
+) {
+  final result = <({String id, String text})>[
+    for (final id in primeRuleIds) (id: id, text: _primeRuleDescriptions[id]!),
+  ];
+  if (registry.primeRules.isEmpty) return result;
+  final byAnchor = <String, List<({String id, String text})>>{};
+  for (final rule in registry.primeRules) {
+    final bool matched;
+    try {
+      matched = rule.applies(workflow);
+    } catch (error) {
+      throw ModuleProjectionException(
+        Diagnostic(
+          location: ModuleTarget.prime.name,
+          field: rule.id,
+          rule: 'modules.projection_failed',
+          reason:
+              'Module "${rule.moduleId}" prime rule "${rule.id}" failed for target "${ModuleTarget.prime.name}": $error',
+          repair: 'Fix the module prime rule predicate.',
+        ),
+      );
+    }
+    if (!matched) continue;
+    byAnchor.putIfAbsent(rule.after, () => <({String id, String text})>[]).add((
+      id: rule.id,
+      text: rule.text,
+    ));
+  }
+  if (byAnchor.isEmpty) return result;
+  final ordered = <({String id, String text})>[];
+  for (final base in result) {
+    ordered.add(base);
+    final added = byAnchor[base.id];
+    if (added != null) {
+      ordered.addAll(added);
+    }
+  }
+  return ordered;
+}
+
 Result _formatPrimeResult({
   required String storeState,
   required String? person,
   required String personSource,
+  required List<({String id, String text})> rules,
   required List<Map<String, Object?>> restrictedActions,
   required Map<String, Object?> createGuidance,
   required List<Diagnostic> warnings,
   required List<Map<String, Object?>> agent,
   required List<Map<String, Object?>> personOnly,
   required List<Map<String, Object?>> waiting,
+  required CheckRegistry registry,
   required bool json,
   required bool session,
 }) {
+  final ruleIds = [for (final r in rules) r.id];
   final data = <String, Object?>{
     'store': storeState,
     'person': person,
     'personSource': personSource,
-    'rules': primeRuleIds,
+    'rules': ruleIds,
     'restrictedActions': restrictedActions,
     'createGuidance': createGuidance,
     if (warnings.isNotEmpty) 'warnings': [for (final w in warnings) w.toJson()],
@@ -784,6 +852,7 @@ Result _formatPrimeResult({
         storeState: storeState,
         person: person,
         personSource: personSource,
+        ruleIds: ruleIds,
         createGuidance: createGuidance,
         agent: agent,
         personOnly: personOnly,
@@ -810,8 +879,8 @@ Result _formatPrimeResult({
   }
 
   buffer.writeln('Rules:');
-  for (final id in primeRuleIds) {
-    buffer.writeln('- [$id] ${_primeRuleDescriptions[id]}');
+  for (final rule in rules) {
+    buffer.writeln('- [${rule.id}] ${rule.text}');
   }
 
   if (restrictedActions.isNotEmpty) {
@@ -859,6 +928,12 @@ Result _formatPrimeResult({
           '  Next (${next['mode']}): ${next['reason'] ?? 'unavailable'}',
         );
       }
+      appendPlainModuleDescriptions(
+        buffer: buffer,
+        payload: next,
+        descriptions: registry.descriptionsFor(ModuleTarget.prime),
+        indent: '  ',
+      );
     }
   }
 
@@ -925,6 +1000,7 @@ String _renderSessionBrief({
   required String storeState,
   required String? person,
   required String personSource,
+  required List<String> ruleIds,
   required Map<String, Object?> createGuidance,
   required List<Map<String, Object?>> agent,
   required List<Map<String, Object?>> personOnly,
@@ -937,7 +1013,7 @@ String _renderSessionBrief({
     'Dandori session briefing',
     'Store: $storeState',
     personLine,
-    'Rules: ${primeRuleIds.join(', ')}',
+    'Rules: ${ruleIds.join(', ')}',
     'Counts: agent=${agent.length} personOnly=${personOnly.length} waiting=${waiting.length}',
   ];
 

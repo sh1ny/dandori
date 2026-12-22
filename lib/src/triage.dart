@@ -1,4 +1,6 @@
 import 'codec.dart';
+import 'graph.dart';
+import 'integrity.dart';
 import 'types.dart';
 import 'workflow.dart';
 
@@ -457,4 +459,331 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
   }
 
   return null;
+}
+
+/// Replay state key for pinned proposal acceptance policy and retained risk
+/// floor.
+const String proposalPolicyStateKey = 'proposalPolicy';
+
+/// Replay state for pinned proposal acceptance policy and retained risk floor.
+class ProposalPolicyReplayState {
+  int maxRank = 0;
+  String? maxLevel;
+  List<String> levelSources = const [];
+  Fields? pinnedPolicy;
+  bool ownerAccepted = false;
+}
+
+ProposalPolicyReplayState proposalPolicyStateFor(Map<String, Object?> state) =>
+    state.putIfAbsent(proposalPolicyStateKey, ProposalPolicyReplayState.new)
+        as ProposalPolicyReplayState;
+
+ProposalPolicyReplayState? proposalPolicyStateOf(
+  GraphSnapshot graph,
+  String id,
+) {
+  final replay = graph.replays[id];
+  if (replay == null) return null;
+  final raw = replay.state[proposalPolicyStateKey];
+  return raw is ProposalPolicyReplayState ? raw : null;
+}
+
+const Set<String> validReviewSeverities = {
+  'critical',
+  'major',
+  'moderate',
+  'suggestion',
+};
+const Set<String> blockingReviewSeverities = {'critical', 'major'};
+const Set<String> validReviewClasses = {
+  'behavior',
+  'security',
+  'criterion',
+  'contradiction',
+  'other',
+};
+const Set<String> blockingReviewClasses = {
+  'behavior',
+  'security',
+  'criterion',
+  'contradiction',
+};
+const Set<String> reviewFindingKeys = {
+  'severity',
+  'class',
+  'likelihood',
+  'trigger',
+  'effect',
+  'at',
+};
+const Set<String> reviewCitationKeys = {'side', 'unit', 'line'};
+const Set<String> reviewDecisionKeys = {'id', 'result', 'reason'};
+const Set<String> validReviewDecisionResults = {'open', 'resolved', 'advice'};
+
+/// Escapes ASCII and C1 control characters so untrusted text cannot inject
+/// terminal escapes or structural line breaks into plain output.
+String escapeControlChars(String value) {
+  final buffer = StringBuffer();
+  for (final code in value.codeUnits) {
+    if (code == 0x0A) {
+      buffer.write(r'\n');
+    } else if (code == 0x0D) {
+      buffer.write(r'\r');
+    } else if (code == 0x09) {
+      buffer.write(r'\t');
+    } else if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
+      buffer.write(r'\u');
+      buffer.write(code.toRadixString(16).padLeft(4, '0'));
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return buffer.toString();
+}
+
+bool _hasExactKeys(Map<String, Object?> map, Set<String> expected) =>
+    map.length == expected.length && map.keys.every(expected.contains);
+
+/// Shared blocking rule for both plan review and code review:
+/// a finding in a blocking class blocks when in changed scope at `critical` or
+/// `major`, and outside changed scope only at `critical`.
+bool isBlockingReviewFinding({
+  required String severity,
+  required String findingClass,
+  required bool inChangedScope,
+}) =>
+    blockingReviewClasses.contains(findingClass) &&
+    (inChangedScope
+        ? blockingReviewSeverities.contains(severity)
+        : severity == 'critical');
+
+/// Validated core fields of a review finding (shared by plan and code review),
+/// leaving citation `unit` shape validation to the caller.
+typedef ValidatedReviewFindingCore = ({
+  String severity,
+  String findingClass,
+  String likelihood,
+  String trigger,
+  String effect,
+  String side,
+  int line,
+  Object? unit,
+});
+
+/// Validates the shared finding schema (severity, class, likelihood, trigger,
+/// effect, citation side and line) and returns either the validated fields or a
+/// diagnostic from [fail].
+({ValidatedReviewFindingCore? finding, Diagnostic? diagnostic})
+validateReviewFindingCore(
+  Object? entry, {
+  required String label,
+  required Diagnostic Function(String rule, String reason, String repair) fail,
+  String rulePrefix = 'review',
+}) {
+  if (entry is! Map<String, Object?> ||
+      !_hasExactKeys(entry, reviewFindingKeys)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.finding_shape',
+        '$label must be an object with severity, class, likelihood, trigger, effect, and at.',
+        'Provide all six required fields and no extra keys for $label.',
+      ),
+    );
+  }
+  final severity = entry['severity'];
+  if (severity is! String || !validReviewSeverities.contains(severity)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.finding_severity',
+        '$label has invalid severity "$severity".',
+        'Use one of: critical, major, moderate, suggestion.',
+      ),
+    );
+  }
+  final findingClass = entry['class'];
+  if (findingClass is! String || !validReviewClasses.contains(findingClass)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.finding_class',
+        '$label has invalid class "$findingClass".',
+        'Use one of: behavior, security, criterion, contradiction, other.',
+      ),
+    );
+  }
+  for (final key in const ['likelihood', 'trigger', 'effect']) {
+    final text = entry[key];
+    if (text is! String || text.trim().isEmpty) {
+      return (
+        finding: null,
+        diagnostic: fail(
+          '$rulePrefix.finding_$key',
+          '$label requires a nonblank string for "$key".',
+          'Describe a concrete "$key" for $label.',
+        ),
+      );
+    }
+  }
+  final at = entry['at'];
+  if (at is! Map<String, Object?> || !_hasExactKeys(at, reviewCitationKeys)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.citation_shape',
+        '$label citation "at" must have side, unit, and line.',
+        'Supply exact keys side, unit, and line for "at".',
+      ),
+    );
+  }
+  final side = at['side'];
+  final line = at['line'];
+  if (side is! String || (side != 'old' && side != 'new')) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.citation_side',
+        '$label citation side "$side" must be "old" or "new".',
+        'Cite a valid line on side "new" or "old".',
+      ),
+    );
+  }
+  if (line is! int || line < 1) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.citation_line',
+        '$label citation line "$line" must be a positive integer.',
+        'Use a one-based positive line integer from the review packet.',
+      ),
+    );
+  }
+  return (
+    finding: (
+      severity: severity,
+      findingClass: findingClass,
+      likelihood: entry['likelihood'] as String,
+      trigger: entry['trigger'] as String,
+      effect: entry['effect'] as String,
+      side: side,
+      line: line,
+      unit: at['unit'],
+    ),
+    diagnostic: null,
+  );
+}
+
+/// Owning module ID for named review cycles and step round limits.
+const String cyclesModuleId = 'cycles';
+
+/// Owning module ID for default workflow review settings.
+const String defaultModuleId = 'default';
+
+/// Compiled configuration for one named review cycle.
+typedef CycleConfig = ({String id, int? rounds, int? legacyRounds});
+
+/// Returns the compiled [CycleConfig] for [cycleId] on [workflow], or null if
+/// the `cycles` module is not selected or [cycleId] is undeclared.
+CycleConfig? cycleConfigOf(Workflow workflow, String cycleId) {
+  final raw = workflow.extension(cyclesModuleId, 'reviewCycles');
+  if (raw is! Map) return null;
+  final entry = raw[cycleId];
+  if (entry is! Map) return null;
+  return (
+    id: cycleId,
+    rounds: entry['rounds'] as int?,
+    legacyRounds: entry['legacyRounds'] as int?,
+  );
+}
+
+/// Returns the cycle ID bound to step [stepId] on [workflow], or null.
+String? stepCycleOf(Workflow workflow, String stepId) {
+  final raw = workflow.extension(
+    cyclesModuleId,
+    'cycle',
+    path: 'steps[id=$stepId]',
+  );
+  return raw is String ? raw : null;
+}
+
+/// Returns the explicit `roundLimit` override on step [stepId], or null.
+int? stepRoundLimitOverrideOf(Workflow workflow, String stepId) {
+  final raw = workflow.extension(
+    cyclesModuleId,
+    'roundLimit',
+    path: 'steps[id=$stepId]',
+  );
+  return raw is int ? raw : null;
+}
+
+/// Returns the effective round limit for step [stepId] (preferring step
+/// `roundLimit` over the referenced cycle's `rounds`), or null if unbound.
+int? stepEffectiveRoundLimitOf(Workflow workflow, String stepId) {
+  final cycleId = stepCycleOf(workflow, stepId);
+  if (cycleId == null) return null;
+  final override = stepRoundLimitOverrideOf(workflow, stepId);
+  if (override != null) return override;
+  return cycleConfigOf(workflow, cycleId)?.rounds;
+}
+
+/// Returns the `legacyRounds` fallback for the cycle bound to [stepId], or null.
+int? stepLegacyRoundsOf(Workflow workflow, String stepId) {
+  final cycleId = stepCycleOf(workflow, stepId);
+  if (cycleId == null) return null;
+  return cycleConfigOf(workflow, cycleId)?.legacyRounds;
+}
+
+/// Returns all compiled [ReviewerSpec]s declared on [workflow]'s `default`
+/// module extension slot.
+List<ReviewerSpec> reviewersOf(Workflow workflow) {
+  final raw = workflow.extension(defaultModuleId, 'reviewers');
+  if (raw is! List) return const [];
+  return [
+    for (final item in raw)
+      if (item is Map)
+        ReviewerSpec(
+          id: item['id'] as String,
+          skill: item['skill'] as String,
+          attachments: [
+            for (final att in (item['attachments'] as List))
+              if (att is Map)
+                ReviewerAttachmentSpec(
+                  id: att['id'] as String,
+                  step: att['step'] as String,
+                  when: att['when'] as String,
+                  rank: att['rank'] as int?,
+                ),
+          ],
+        ),
+  ];
+}
+
+/// Returns all `(reviewer, attachment)` pairs attached to [stepId] in
+/// declaration order.
+List<({ReviewerSpec reviewer, ReviewerAttachmentSpec attachment})>
+reviewersForStepOf(Workflow workflow, String stepId) => [
+  for (final r in reviewersOf(workflow))
+    for (final a in r.attachments)
+      if (a.step == stepId) (reviewer: r, attachment: a),
+];
+
+/// Returns the [VerdictRole] for [transition] on [workflow], reading the
+/// shipped `default` transition extension slot and falling back to legacy Dart
+/// [TransitionSpec.verdictRole] when the workflow was not compiled from YAML.
+VerdictRole? transitionVerdictRoleOf(
+  Workflow workflow,
+  TransitionSpec transition,
+) {
+  final tid = transition.id;
+  if (tid != null) {
+    final raw = workflow.extension(
+      defaultModuleId,
+      'verdictRole',
+      path: 'transitions[id=$tid]',
+    );
+    if (raw == 'pass') return VerdictRole.pass;
+    if (raw == 'request') return VerdictRole.request;
+  }
+  return transition.verdictRole;
 }

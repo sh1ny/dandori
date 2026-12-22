@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'core/checks.dart' show CheckRegistry;
+import 'core/modules.dart' show ModuleSectionContext;
+import 'integrity.dart' show Diagnostic;
 import 'json_strict.dart';
 import 'triage.dart';
 import 'types.dart';
@@ -56,6 +60,15 @@ class DesignSectionLines {
   final Map<String, List<String>> blockLines;
 }
 
+/// Format exception carrying a structured [Diagnostic] from a registered
+/// section validator so callers can surface its rule, location, field, reason,
+/// and repair verbatim while preserving [FormatException] compatibility.
+class SectionDiagnosticException extends FormatException {
+  SectionDiagnosticException(this.diagnostic) : super(diagnostic.reason);
+
+  final Diagnostic diagnostic;
+}
+
 /// Format codec abstraction so alternative document formats can be swapped in
 /// without changing the engine or store contracts.
 abstract interface class DocumentCodec {
@@ -82,6 +95,20 @@ abstract interface class DocumentCodec {
   String sha256Hex(String value);
 }
 
+/// Internal codec extension exposing module section validators and registry
+/// bindings without adding members to the public [DocumentCodec] interface.
+abstract interface class RegistryAwareCodec implements DocumentCodec {
+  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators;
+
+  /// Registry pinned to this codec by a configured workflow runner. Passing a
+  /// different explicit registry to engine, graph, or replay calls is rejected.
+  CheckRegistry? get boundRegistry;
+
+  /// Fallback registry supplied by a host compatibility adapter (such as
+  /// [MarkdownCodec]) when callers omit an explicit registry.
+  CheckRegistry? get defaultRegistry;
+}
+
 /// Record validator hook invoked by the codec after structural decoding.
 typedef RecordValidator = void Function(
   Item item,
@@ -89,16 +116,44 @@ typedef RecordValidator = void Function(
   String? planOwner,
 });
 
-class MarkdownCodec implements DocumentCodec {
-  const MarkdownCodec({Workflow? workflow, this.validateRecord})
-    : _workflow = workflow;
+class CoreMarkdownCodec implements DocumentCodec, RegistryAwareCodec {
+  const CoreMarkdownCodec({
+    required Workflow workflow,
+    this.validateRecord,
+    this.sectionValidators = const {},
+    this.boundRegistry,
+  }) : _workflow = workflow;
+
+  /// Protected constructor for host compatibility adapters that resolve a
+  /// deferred workflow getter when [workflow] is omitted.
+  const CoreMarkdownCodec.deferred({
+    Workflow? workflow,
+    this.validateRecord,
+    this.sectionValidators = const {},
+    this.boundRegistry,
+  }) : _workflow = workflow;
 
   final Workflow? _workflow;
 
   @override
-  Workflow get workflow => _workflow ?? defaultWorkflow;
+  Workflow get workflow {
+    final resolved = _workflow;
+    if (resolved == null) {
+      throw StateError('CoreMarkdownCodec requires an explicit Workflow.');
+    }
+    return resolved;
+  }
 
   final RecordValidator? validateRecord;
+
+  @override
+  final Map<String, Object? Function(ModuleSectionContext)> sectionValidators;
+
+  @override
+  final CheckRegistry? boundRegistry;
+
+  @override
+  CheckRegistry? get defaultRegistry => null;
 
   @override
   String sha256Hex(String value) =>
@@ -945,7 +1000,11 @@ class MarkdownCodec implements DocumentCodec {
 
 /// Validates field types, constraints, and section body shapes against the
 /// codec's workflow specification.
-void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
+void validateRecordFieldsAndShapes(
+  Item item,
+  DocumentCodec codec, {
+  Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
+}) {
   final workflow = codec.workflow;
   final fields = item.fields;
 
@@ -1143,9 +1202,19 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
     }
   }
 
+  final recordLocation = item.fields['id'] is String
+      ? item.fields['id'] as String
+      : '<record>';
   for (final spec in kindSpec.sections) {
     final body = item.sections[spec.name]!;
-    validateSectionBody(spec, body, codec, kindSpec: kindSpec);
+    validateSectionBody(
+      spec,
+      body,
+      codec,
+      kindSpec: kindSpec,
+      location: recordLocation,
+      sectionValidators: sectionValidators,
+    );
   }
 
   if (kindSpec.designProfile != null) {
@@ -1205,6 +1274,8 @@ void validateSectionBody(
   String body,
   DocumentCodec codec, {
   KindSpec? kindSpec,
+  String? location,
+  Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
 }) {
   if (body.trim().isEmpty) {
     throw FormatException('Section "${spec.name}" must be nonblank.');
@@ -1214,15 +1285,64 @@ void validateSectionBody(
       'Section "${spec.name}" contains invalid control characters.',
     );
   }
-  switch (spec.shape) {
-    case SectionShape.prose:
+  final shapeId = spec.effectiveShapeId;
+  final effectiveLocation = location ?? spec.name;
+  final effectiveValidators =
+      sectionValidators ??
+      (codec is RegistryAwareCodec ? codec.sectionValidators : const {});
+  final validator = effectiveValidators[shapeId];
+  if (validator != null) {
+    _validateFencesAndNoStructuralHeadings(body, spec.name);
+    final Object? result;
+    try {
+      result = validator(
+        ModuleSectionContext(
+          body: body,
+          location: effectiveLocation,
+          sectionName: spec.name,
+          shapeId: shapeId,
+        ),
+      );
+    } catch (error) {
+      throw SectionDiagnosticException(
+        Diagnostic(
+          location: effectiveLocation,
+          field: spec.name,
+          rule: 'modules.section_validator_failed',
+          reason:
+              'Section validator "$shapeId" for "${spec.name}" threw: $error',
+          repair:
+              'Fix the section validator or supply valid content for "${spec.name}".',
+        ),
+      );
+    }
+    if (result is Future) {
+      unawaited(result.then<void>((_) {}, onError: (_) {}));
+      throw SectionDiagnosticException(
+        Diagnostic(
+          location: effectiveLocation,
+          field: spec.name,
+          rule: 'modules.section_validator_failed',
+          reason:
+              'Section validator "$shapeId" for "${spec.name}" returned a Future; section validators must be synchronous.',
+          repair: 'Return a parsed value or Diagnostic synchronously from the section validator.',
+        ),
+      );
+    }
+    if (result is Diagnostic) {
+      throw SectionDiagnosticException(result);
+    }
+    return;
+  }
+  switch (shapeId) {
+    case 'prose':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
-    case SectionShape.designBlocks:
+    case 'designBlocks':
       codec.parseDesignBlocks(body);
-    case SectionShape.bulletList:
+    case 'bulletList':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateBulletList(body, spec.name);
-    case SectionShape.ratedBulletList:
+    case 'ratedBulletList':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       parseRatedBulletList(
         body,
@@ -1232,16 +1352,25 @@ void validateSectionBody(
         minWork: kindSpec?.minWork,
         maxWork: kindSpec?.maxWork,
       );
-    case SectionShape.openQuestions:
-      _validateFencesAndNoStructuralHeadings(body, spec.name);
-      validateOpenQuestions(body);
-    case SectionShape.labeledFields:
+    case 'labeledFields':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateLabeledFields(body, spec.name, spec.requiredLabels);
-    case SectionShape.triageChecklist:
+    case 'triageChecklist':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
-    case SectionShape.designDetail:
+    case 'designDetail':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
+    default:
+      throw SectionDiagnosticException(
+        Diagnostic(
+          location: effectiveLocation,
+          field: spec.name,
+          rule: 'modules.unknown_shape',
+          reason:
+              'Unknown section shape "$shapeId" for section "${spec.name}".',
+          repair:
+              'Register a section validator for "$shapeId" or select its module.',
+        ),
+      );
   }
 }
 
@@ -1354,42 +1483,6 @@ void _validateBulletList(String body, String sectionName) {
       'Section "$sectionName" must contain at least one "- " item.',
     );
   }
-}
-
-/// Parses Open questions and returns whether any blocking question exists.
-bool validateOpenQuestions(String body) {
-  if (body == 'None.') {
-    return false;
-  }
-  var count = 0;
-  var hasBlocking = false;
-  for (final line in body.split('\n')) {
-    if (line.isEmpty) continue;
-    if (line.startsWith('- [blocking] ')) {
-      if (line.substring('- [blocking] '.length).trim().isEmpty) {
-        throw const FormatException('Blocking question text must be nonblank.');
-      }
-      hasBlocking = true;
-      count++;
-    } else if (line.startsWith('- [nonblocking] ')) {
-      if (line.substring('- [nonblocking] '.length).trim().isEmpty) {
-        throw const FormatException(
-          'Nonblocking question text must be nonblank.',
-        );
-      }
-      count++;
-    } else {
-      throw FormatException(
-        'Invalid Open questions line "$line"; expected "None.", "- [blocking] ...", or "- [nonblocking] ...".',
-      );
-    }
-  }
-  if (count == 0) {
-    throw const FormatException(
-      'Open questions must be "None." or list one or more questions.',
-    );
-  }
-  return hasBlocking;
 }
 
 bool _isValidDesignReferenceSyntax(String ref, Workflow workflow) {

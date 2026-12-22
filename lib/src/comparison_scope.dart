@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'configuration.dart';
+import 'core/configuration_types.dart';
 import 'integrity.dart';
 import 'store.dart'
     show storeDirName, storeIndexFileName, storeLockFileName, storePlansDirName;

@@ -41,3 +41,8 @@ run = "dart run tool/test_target.dart local"
 description = "Run the full Dart test suite (CI=true only)."
 raw_args = true
 run = "dart run tool/test_target.dart all"
+
+[tasks.compare-replay]
+description = "Compare frozen record replay prefixes between two Git SHAs."
+raw_args = true
+run = "dart run tool/compare_workflow_replay.dart"
