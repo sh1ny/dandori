@@ -6,7 +6,6 @@ import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
 import 'release.dart' show releasedChildIdsOf;
-import 'review.dart';
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
 import 'triage.dart';

@@ -86,7 +86,6 @@ const Set<String> _workflowTopLevelKeys = {
   'triageTriggers',
   'designProfiles',
   'ratingScales',
-  'reviewers',
   'raiseRules',
   'kinds',
   'steps',
@@ -165,7 +164,6 @@ const Set<String> _transitionKeys = {
   'optionalFields',
   'bootstrapExtraFields',
   'lockEffect',
-  'verdictRole',
   'writesSections',
   'adviceSection',
   'setsBlocked',
@@ -242,8 +240,6 @@ const Set<String> _readCommandKeys = {
   'options',
   'actorRole',
 };
-const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
-const Set<String> _reviewerAttachmentKeys = {'id', 'step', 'when', 'rank'};
 const Set<String> _stepChoiceKeys = {'id'};
 const Set<String> _raiseRuleKeys = {
   'id',
@@ -993,17 +989,6 @@ class _WorkflowCompiler {
       'clear' => LockEffect.clear,
       'retain' => LockEffect.retain,
       _ => _fail(node, 'Unknown lockEffect "$raw".'),
-    };
-  }
-
-  VerdictRole? _parseVerdictRole(YamlMapNode map) {
-    final node = map['verdictRole'];
-    if (node == null) return null;
-    final raw = _reqString(map, 'verdictRole');
-    return switch (raw) {
-      'pass' => VerdictRole.pass,
-      'request' => VerdictRole.request,
-      _ => _fail(node, 'Unknown verdictRole "$raw".'),
     };
   }
 
@@ -2715,156 +2700,6 @@ class _WorkflowCompiler {
       }
     }
 
-    final validLevelRanks = {for (final l in levels) l.rank};
-    final reviewers = <ReviewerSpec>[];
-    final reviewersById = <String, ReviewerSpec>{};
-    final attachmentsByStep =
-        <
-          String,
-          List<({String reviewerId, ReviewerAttachmentSpec attachment})>
-        >{};
-    final reviewersNode = _optList(root, 'reviewers');
-    if (reviewersNode != null) {
-      for (final item in reviewersNode.items) {
-        final rmap = _asMap(item, 'reviewer');
-        _checkClosedKeys(rmap, _reviewerKeys, 'reviewer');
-        final id = _reqId(rmap, 'id', 'reviewer');
-        if (reviewersById.containsKey(id)) {
-          _fail(rmap, 'Duplicate reviewer ID "$id".');
-        }
-        final skillNode = rmap['skill'];
-        final skillId = _reqString(rmap, 'skill');
-        if (!skillsById.containsKey(skillId)) {
-          _fail(
-            skillNode!,
-            'Reviewer "$id" references unknown skill "$skillId".',
-          );
-        }
-        final attListNode = _reqList(rmap, 'attachments');
-        if (attListNode.items.isEmpty) {
-          _fail(
-            attListNode,
-            'Reviewer "$id" must declare at least one attachment.',
-          );
-        }
-        final attachments = <ReviewerAttachmentSpec>[];
-        final seenAttIds = <String>{};
-        final seenAttSteps = <String>{};
-        for (final aItem in attListNode.items) {
-          final amap = _asMap(aItem, 'reviewer "$id" attachment');
-          _checkClosedKeys(
-            amap,
-            _reviewerAttachmentKeys,
-            'reviewer "$id" attachment',
-          );
-          final aid = _reqId(amap, 'id', 'reviewer "$id" attachment');
-          if (!seenAttIds.add(aid)) {
-            _fail(amap, 'Duplicate attachment ID "$aid" on reviewer "$id".');
-          }
-          final stepNode = amap['step'];
-          final stepId = _reqString(amap, 'step');
-          if (!stepsById.containsKey(stepId)) {
-            _fail(
-              stepNode!,
-              'Reviewer "$id" attachment "$aid" references unknown step "$stepId".',
-            );
-          }
-          if (!seenAttSteps.add(stepId)) {
-            _fail(
-              stepNode!,
-              'Reviewer "$id" cannot attach to step "$stepId" more than once.',
-            );
-          }
-          final whenNode = amap['when'];
-          final when = _reqString(amap, 'when');
-          if (when != 'always' && when != 'minimum') {
-            _fail(
-              whenNode!,
-              'Reviewer "$id" attachment "$aid" when "$when" must be "always" or "minimum".',
-            );
-          }
-          final rankNode = amap['rank'];
-          final rank = _optInt(amap, 'rank');
-          if (when == 'minimum') {
-            if (rank == null) {
-              _fail(
-                amap,
-                'Reviewer "$id" attachment "$aid" with when "minimum" requires a rank.',
-              );
-            }
-            if (!validLevelRanks.contains(rank)) {
-              _fail(
-                rankNode!,
-                'Reviewer "$id" attachment "$aid" rank $rank does not match any declared level rank.',
-              );
-            }
-          } else if (rank != null) {
-            _fail(
-              rankNode!,
-              'Reviewer "$id" attachment "$aid" with when "$when" cannot declare a rank.',
-            );
-          }
-          final att = ReviewerAttachmentSpec(
-            id: aid,
-            step: stepId,
-            when: when,
-            rank: rank,
-          );
-          attachments.add(att);
-          attachmentsByStep.putIfAbsent(stepId, () => []).add((
-            reviewerId: id,
-            attachment: att,
-          ));
-        }
-        final spec = ReviewerSpec(
-          id: id,
-          skill: skillId,
-          attachments: List<ReviewerAttachmentSpec>.unmodifiable(attachments),
-        );
-        reviewers.add(spec);
-        reviewersById[id] = spec;
-      }
-    }
-
-    for (final ps in stepsById.values) {
-      final attached = attachmentsByStep[ps.spec.id] ?? const [];
-      final hasReviewPolicy =
-          ps.spec.selection != null ||
-          ps.spec.choices.isNotEmpty ||
-          ps.spec.release != null ||
-          attached.isNotEmpty;
-      if (hasReviewPolicy) {
-        final hasAlways = attached.any((e) => e.attachment.when == 'always');
-        if (!hasAlways) {
-          _fail(
-            ps.node,
-            'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
-          );
-        }
-        if (ps.spec.release == null) {
-          _fail(
-            ps.node,
-            'Review step "${ps.spec.id}" must declare a release step.',
-          );
-        }
-      }
-      final attachedIds = {for (final e in attached) e.reviewerId};
-      for (final cid in ps.spec.choices) {
-        if (!reviewersById.containsKey(cid)) {
-          _fail(
-            ps.node['choices']!,
-            'Step "${ps.spec.id}" choice "$cid" references unknown reviewer.',
-          );
-        }
-        if (!attachedIds.contains(cid)) {
-          _fail(
-            ps.node['choices']!,
-            'Step "${ps.spec.id}" choice "$cid" is not attached to step "${ps.spec.id}".',
-          );
-        }
-      }
-    }
-
     final raiseRules = <RaiseRuleSpec>[];
     final seenRaiseRuleIds = <String>{};
     final raiseRulesNode = _optList(root, 'raiseRules');
@@ -3391,7 +3226,6 @@ class _WorkflowCompiler {
       }
 
       final lockEffect = _parseLockEffect(tmap);
-      final verdictRole = _parseVerdictRole(tmap);
 
       // writesSections & adviceSection (specified by section ID, resolved to section name).
       final writesSecNode = _optList(tmap, 'writesSections');
@@ -3580,7 +3414,6 @@ class _WorkflowCompiler {
         optionalFields: optionalFields,
         bootstrapExtraFields: bootstrapExtraFields,
         lockEffect: lockEffect,
-        verdictRole: verdictRole,
         writesSections: Set<String>.unmodifiable(writesSectionNames),
         adviceSection: adviceSectionName,
         checks: guardNames,
@@ -4064,7 +3897,6 @@ class _WorkflowCompiler {
       triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
       designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
-      reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
       raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
       policySources: List<({String name, String sha256})>.unmodifiable(
         policySources,

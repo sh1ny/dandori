@@ -510,7 +510,6 @@ class CheckRegistry {
           );
         }
       }
-      final seenVerdictRoles = <(String, VerdictRole)>{};
       for (final transition in kind.effectiveTransitions) {
         if (reservedCommands.contains(transition.action)) {
           throw FormatException(
@@ -525,18 +524,6 @@ class CheckRegistry {
           );
         }
         allTransitions.add(transition.action);
-        if (transition.verdictRole != null) {
-          final fromStatuses = transition.from.isEmpty
-              ? const <String>['']
-              : transition.from;
-          for (final from in fromStatuses) {
-            if (!seenVerdictRoles.add((from, transition.verdictRole!))) {
-              throw FormatException(
-                'Workflow kind "${kind.name}" declares duplicate verdictRole "${transition.verdictRole!.name}" from status "$from".',
-              );
-            }
-          }
-        }
         var optionalStructuredFieldCount = 0;
         for (final fieldName in transition.optionalFields) {
           if (!workflow.evidenceFields.containsKey(fieldName)) {

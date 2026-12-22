@@ -2150,14 +2150,21 @@ transitions:
       contains(containsPair('rule', 'discovery.prefix_syntax')),
     );
 
-    // Valid prefix matching the damaged record surfaces its diagnostic.
-    final shortPrefix = articleId.substring(0, 10);
-    final hitDamaged = await runDisk(['show', shortPrefix]);
-    expect(hitDamaged.code, 1);
-    expect(
-      (jsonDecode(hitDamaged.out) as Fields)['errors'],
-      contains(expectedDiag),
-    );
+    // Valid prefixes (with marker, 8-hex bare, and 32-hex bare) matching the
+    // damaged record surface its diagnostic.
+    for (final idForm in [
+      articleId.substring(0, 10),
+      articleId.substring(2, 10),
+      articleId.substring(2),
+    ]) {
+      final hitDamaged = await runDisk(['show', idForm]);
+      expect(hitDamaged.code, 1, reason: idForm);
+      expect(
+        (jsonDecode(hitDamaged.out) as Fields)['errors'],
+        contains(expectedDiag),
+        reason: idForm,
+      );
+    }
 
     // Valid prefix matching nothing stays discovery.not_found.
     final missPrefix = await runDisk(['show', 'a-00000000']);
@@ -2434,5 +2441,72 @@ transitions:
         ),
       ),
     );
+  });
+
+  test('shipped default module registers packet reviewer options, reviewers and verdictRole in extension slots', () async {
+    final loaded = (await loadWorkflow()) as ConfiguredWorkflowRunner;
+    final registry = loaded.registry;
+    expect(registry.readStep('reviewPacket')?.reviewerOption, 'reviewer');
+    expect(registry.readStep('codeReviewPacket')?.reviewerOption, 'reviewer');
+
+    final rawReviewers = loaded.codec.workflow.extension(
+      'default',
+      'reviewers',
+    );
+    expect(rawReviewers, isA<List>());
+    expect((rawReviewers as List), isNotEmpty);
+
+    final planKind = loaded.codec.workflow.resolveKind('plan', 2)!;
+    final passTransition = planKind.effectiveTransitions.firstWhere(
+      (t) => t.action == 'pass',
+    );
+    expect(
+      loaded.codec.workflow.extension(
+        'default',
+        'verdictRole',
+        path: 'transitions[id=${passTransition.id}]',
+      ),
+      'pass',
+    );
+    final requestTransition = planKind.effectiveTransitions.firstWhere(
+      (t) => t.action == 'request',
+    );
+    expect(
+      loaded.codec.workflow.extension(
+        'default',
+        'verdictRole',
+        path: 'transitions[id=${requestTransition.id}]',
+      ),
+      'request',
+    );
+  });
+
+  test('core-only workflow selection excludes shipped review, proposal, code-review and test-lock handlers', () async {
+    final coreOnlyYaml = '${chapter}modules: []\n';
+    final loaded = (await loadWorkflow(
+      project: source(coreOnlyYaml),
+    )) as ConfiguredWorkflowRunner;
+    final registry = loaded.registry;
+    for (final name in const ['reviewPacket', 'codeReviewPacket']) {
+      expect(registry.readStep(name), isNull, reason: name);
+    }
+    for (final name in const [
+      'reviewVerdict',
+      'reviewAdvice',
+      'distinctReviewer',
+      'noBlockingQuestions',
+      'reviewCycleSubmit',
+      'reviewCycleVerdict',
+      'proposalPolicy',
+      'belowAcceptanceMinimum',
+      'proposalAcceptancePolicy',
+      'codeReviewSubmit',
+      'codeReviewVerdict',
+      'codeReviewFinish',
+      'testLockManifest',
+      'testLocked',
+    ]) {
+      expect(() => registry.lookup(name), throwsFormatException, reason: name);
+    }
   });
 }

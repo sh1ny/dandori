@@ -742,7 +742,6 @@ class Workflow {
     this.steps = const {},
     this.providers = const [],
     this.skills = const [],
-    this.reviewers = const [],
     this.raiseRules = const [],
     this.levels = const [],
     this.triageTriggers = const [],
@@ -781,7 +780,6 @@ class Workflow {
   final Map<String, StepSpec> steps;
   final List<String> providers;
   final List<SkillSpec> skills;
-  final List<ReviewerSpec> reviewers;
   final List<RaiseRuleSpec> raiseRules;
   final List<LevelSpec> levels;
   final List<TriageTriggerSpec> triageTriggers;
@@ -805,18 +803,6 @@ class Workflow {
     }
     return null;
   }
-
-  ReviewerSpec? reviewerById(String id) {
-    for (final r in reviewers) {
-      if (r.id == id) return r;
-    }
-    return null;
-  }
-
-  List<ReviewerSpec> reviewersForStep(String stepId) => [
-    for (final r in reviewers)
-      if (r.attachmentForStep(stepId) != null) r,
-  ];
 
   SkillSpec? skillById(String id) {
     for (final s in skills) {
@@ -972,7 +958,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       steps: workflow.steps,
       providers: workflow.providers,
       skills: workflow.skills,
-      reviewers: workflow.reviewers,
       raiseRules: workflow.raiseRules,
       levels: workflow.levels,
       triageTriggers: workflow.triageTriggers,

@@ -10,6 +10,8 @@ import '../../review.dart';
 import '../../test_lock.dart';
 import 'cycles.dart';
 import 'open_questions.dart';
+import 'plan_review_packet.dart';
+import 'review_config.dart';
 
 const List<String> v1DefaultModuleIds = ['cycles', 'default'];
 
@@ -34,9 +36,14 @@ final InternalWorkflowModule shippedCyclesModule = InternalWorkflowModule(
 
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
+  workflowFields: const {'reviewers': parseReviewersWorkflowField},
+  fragments: shippedDefaultFragments,
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
-  internalWorkflowValidators: const [validateReviewStepCycles],
+  internalWorkflowValidators: const [
+    validateReviewersAndPolicy,
+    validateVerdictRoleUniqueness,
+  ],
   internalChecks: {
     'distinctReviewer': RegisteredCheck(
       nonNegatable: true,
@@ -185,6 +192,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     'reviewPacket': RegisteredReadStep(
       run: runReviewPacketReadStep,
       description: 'Generate the review packet for a submitted item.',
+      reviewerOption: 'reviewer',
     ),
     'codeReviewPacket': RegisteredReadStep(
       run: runCodeReviewPacketReadStep,

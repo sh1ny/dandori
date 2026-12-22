@@ -4979,9 +4979,17 @@ List<Diagnostic> _diagnosticsForUnresolvedTarget(
   final exact = graph.diagnosticsFor(target);
   if (exact.isNotEmpty) return exact;
   if (target.isEmpty) return const [];
+  final hasMarker = target.contains('-');
   final matchingLocations = <String>{
     for (final d in graph.diagnostics)
-      if (d.location.startsWith(target)) d.location,
+      if (hasMarker
+          ? d.location.startsWith(target)
+          : (d.location.startsWith(target) ||
+                (d.location.contains('-') &&
+                    d.location
+                        .substring(d.location.indexOf('-') + 1)
+                        .startsWith(target))))
+        d.location,
   };
   if (matchingLocations.length == 1) {
     return graph.diagnosticsFor(matchingLocations.single);

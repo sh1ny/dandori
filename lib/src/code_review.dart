@@ -11,10 +11,8 @@ import 'codec.dart';
 import 'comparison_scope.dart';
 import 'graph.dart';
 import 'integrity.dart';
-import 'modules/default/cycles.dart';
 import 'json_strict.dart';
 import 'release.dart';
-import 'review.dart';
 import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
@@ -575,7 +573,10 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   }
 
   // Validate choices list.
-  final attachedForStep = workflow.reviewersForStep(reviewStep.id);
+  final attachedForStep = [
+    for (final pair in reviewersForStepOf(workflow, reviewStep.id))
+      pair.reviewer,
+  ];
   final attachedById = <String, ReviewerSpec>{
     for (final r in attachedForStep) r.id: r,
   };
@@ -1906,7 +1907,9 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     });
   }
 
-  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final verdictRole =
+      transitionVerdictRoleOf(ctx.graph.workflow, ctx.transition) ??
+      VerdictRole.request;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final entersRelease =
       verdictRole == VerdictRole.request &&
@@ -2644,7 +2647,9 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
     });
   }
 
-  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final verdictRole =
+      transitionVerdictRoleOf(ctx.workflow, ctx.transition) ??
+      VerdictRole.request;
   if (verdictRole == VerdictRole.request) {
     final routeErr = _validateCodeReleaseRoute(
       ctx: ctx,
