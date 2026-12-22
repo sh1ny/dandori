@@ -2830,26 +2830,64 @@ transitions:
     final runner = (await loadWorkflow()) as ConfiguredWorkflowRunner;
     final s = Project(runner, [planning.proposal()]);
 
-    void verifyReplayParity({
+    void verifyReplayParity(
+      Project proj,
+      ConfiguredWorkflowRunner activeRunner, {
       required String expectedStatus,
+      required int expectedEventCount,
+      required Set<String> expectedLastEventKeys,
+      required int expectedCurrentStatusPosition,
       required int expectedVerdicts,
       required int expectedRounds,
       required int? expectedPinnedLimit,
+      int? expectedPassPosition,
+      Map<String, String> expectedDispositions = const {},
       bool expectPassLocks = false,
     }) {
-      final item = s.item(planning.planId);
-      final raw = runner.codec.encode(item);
-      final decoded = runner.codec.decode(raw);
+      final item = proj.item(planning.planId);
+      final raw = activeRunner.codec.encode(item);
+      final decoded = activeRunner.codec.decode(raw);
+      // Hashes: encoded bytes SHA-256 matches decoded revision and round-trips identically.
+      expect(decoded.revision, activeRunner.codec.sha256Hex(raw));
+      expect(activeRunner.codec.encode(decoded.item), raw);
+
+      // Exact event keys and event count.
+      final events = (item.fields['history'] as List)
+          .cast<Map<String, Object?>>();
+      expect(events, hasLength(expectedEventCount));
+      expect(events.last.keys.toSet(), equals(expectedLastEventKeys));
+      expect(decoded.item.fields['history'], equals(item.fields['history']));
+
       final replay = replayRecordHistory(
         decoded.item,
-        runner.codec,
+        activeRunner.codec,
         planOwner: planning.owner,
-        registry: runner.registry,
+        registry: activeRunner.registry,
       );
       expect(replay.diagnostics, isEmpty);
       expect(replay.status, expectedStatus);
       expect(replay.status, item.fields['status']);
-      expect(replay.activeLocks, item.fields['locks']);
+
+      // Positions.
+      expect(replay.currentStatusPosition, expectedCurrentStatusPosition);
+      expect(replay.latestPassPosition, expectedPassPosition);
+
+      // Lock effects and lock hashes.
+      expect(replay.activeLocks, equals(item.fields['locks']));
+      if (expectPassLocks) {
+        expect(item.fields['locks'], isA<Map>());
+        expect(replay.latestPassLocks, equals(item.fields['locks']));
+        expect(replay.latestPassLocks, isNotNull);
+        expect(
+          (replay.latestPassLocks as Map).values,
+          everyElement(matches(RegExp(r'^[0-9a-f]{64}$'))),
+        );
+      } else {
+        expect(item.fields['locks'], isNull);
+        expect(replay.latestPassLocks, isNull);
+      }
+
+      // Pins (cycle budget pinned on first submit and verdict count).
       final cycleState =
           replay.state[reviewCycleStateKey] as ReviewCycleReplayState?;
       expect(cycleState, isNotNull);
@@ -2857,19 +2895,36 @@ transitions:
       expect(planEntry, isNotNull);
       expect(planEntry!.pinnedRoundLimit, expectedPinnedLimit);
       expect(planEntry.completedVerdicts, expectedVerdicts);
+
+      // Verdict state (completed rounds, stored snapshot, finding dispositions).
       final reviewState = replay.state[reviewStateKey] as ReviewHistoryState?;
       expect(reviewState?.completedRounds ?? 0, expectedRounds);
-      if (expectPassLocks) {
-        expect(replay.latestPassPosition, isNotNull);
-        expect(replay.latestPassLocks, item.fields['locks']);
-        expect(replay.latestPassLocks, isNotNull);
+      if (expectedRounds > 0) {
+        expect(reviewState!.lastSnapshot, isNotEmpty);
       }
+      expect({
+        for (final e in (reviewState?.findingsById ?? const {}).entries)
+          e.key: e.value.disposition,
+      }, equals(expectedDispositions));
     }
 
     // 1. Submit (round 1): pins roundLimit = 3.
     await planning.resubmit(s);
     verifyReplayParity(
+      s,
+      runner,
       expectedStatus: 'review',
+      expectedEventCount: 2,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'person',
+        'agent',
+        'channel',
+        'to',
+        'cyclePolicy',
+      },
+      expectedCurrentStatusPosition: 2,
       expectedVerdicts: 0,
       expectedRounds: 0,
       expectedPinnedLimit: 3,
@@ -2900,7 +2955,7 @@ transitions:
     );
     expect(s.revision(planning.planId), revBeforeRefusal);
 
-    // 4. Request with 1 blocking finding + 1 nonblocking advice-eligible finding.
+    // 4. Request with 2 blocking findings (1.1 to resolve, 1.2 to mark advice).
     await planning.verdict(
       s,
       request: true,
@@ -2917,29 +2972,87 @@ transitions:
       ],
     );
     verifyReplayParity(
+      s,
+      runner,
       expectedStatus: 'draft',
+      expectedEventCount: 3,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'person',
+        'agent',
+        'channel',
+        'to',
+        'reason',
+        'report',
+      },
+      expectedCurrentStatusPosition: 3,
       expectedVerdicts: 1,
       expectedRounds: 1,
       expectedPinnedLimit: 3,
+      expectedDispositions: const {'1.1': 'open', '1.2': 'open'},
     );
 
-    // 5. Revise & resubmit (changed evidence -> round 2 packet includes diff & findings).
-    await planning.resubmit(s, {'What': 'Keep each parcel receipt sealed.'});
+    // 5. Revise (edit section before resubmit) and verify parity.
+    await s.write(
+      'replace',
+      planning.planId,
+      agent: planning.author,
+      args: ['--section', 'What'],
+      text: 'Keep each parcel receipt sealed.',
+    );
+    verifyReplayParity(
+      s,
+      runner,
+      expectedStatus: 'draft',
+      expectedEventCount: 4,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'to',
+        'person',
+        'agent',
+        'channel',
+        'section',
+      },
+      expectedCurrentStatusPosition: 3,
+      expectedVerdicts: 1,
+      expectedRounds: 1,
+      expectedPinnedLimit: 3,
+      expectedDispositions: const {'1.1': 'open', '1.2': 'open'},
+    );
+
+    // 6. Resubmit (round 2) and verify changed evidence in packet + parity.
+    await s.write('submit', planning.planId, agent: planning.author);
     final packet2Run = await s.run(['review', planning.planId, '--json']);
     final packet2 =
         (jsonDecode(packet2Run.out) as Map<String, Object?>)['data']
             as Map<String, Object?>;
     expect(packet2['round'], 2);
+    expect(packet2['submit'], 5);
     expect(packet2['diff'], isNotEmpty);
     expect((packet2['findings'] as List), hasLength(2));
     verifyReplayParity(
+      s,
+      runner,
       expectedStatus: 'review',
+      expectedEventCount: 5,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'person',
+        'agent',
+        'channel',
+        'to',
+      },
+      expectedCurrentStatusPosition: 5,
       expectedVerdicts: 1,
       expectedRounds: 1,
       expectedPinnedLimit: 3,
+      expectedDispositions: const {'1.1': 'open', '1.2': 'open'},
     );
 
-    // 6. Pass with unresolved blocker refuses without writing or spending a round.
+    // 7. Pass with unresolved blocker refuses without writing or spending a round.
     final revBeforePassRefusal = s.revision(planning.planId);
     planning.refused(
       await planning.verdict(s, code: 1),
@@ -2947,7 +3060,8 @@ transitions:
     );
     expect(s.revision(planning.planId), revBeforePassRefusal);
 
-    // 7. Pass resolving blocker (1.1) and marking 1.2 as advice.
+    // 8. Pass resolving blocker (1.1) and marking 1.2 as advice; verify locks,
+    // advice section, approval prompt preview, and replay parity.
     await planning.verdict(
       s,
       decisions: [
@@ -2956,25 +3070,52 @@ transitions:
       ],
     );
     verifyReplayParity(
+      s,
+      runner,
       expectedStatus: 'passed',
+      expectedEventCount: 6,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'person',
+        'agent',
+        'channel',
+        'to',
+        'review',
+        'locks',
+        'report',
+      },
+      expectedCurrentStatusPosition: 6,
+      expectedPassPosition: 6,
       expectedVerdicts: 2,
       expectedRounds: 2,
       expectedPinnedLimit: 3,
+      expectedDispositions: const {'1.1': 'resolved', '1.2': 'advice'},
       expectPassLocks: true,
     );
     final passedItem = s.item(planning.planId);
-    final replayPassed = replayRecordHistory(
-      passedItem,
-      runner.codec,
-      planOwner: planning.owner,
-      registry: runner.registry,
+    expect(passedItem.sections['Notes'], contains('1.2'));
+    final acceptPreview = await s.run([
+      'accept',
+      planning.planId,
+      '--person',
+      planning.owner,
+      '--revision',
+      s.revision(planning.planId),
+      '--dry-run',
+      '--json',
+    ]);
+    final acceptData =
+        (jsonDecode(acceptPreview.out) as Map<String, Object?>)['data']
+            as Map<String, Object?>;
+    expect(
+      (acceptData['advice'] as List).map(
+        (e) => (e as Map<String, Object?>)['id'],
+      ),
+      equals(['1.2']),
     );
-    final passedState =
-        replayPassed.state[reviewStateKey] as ReviewHistoryState;
-    expect(passedState.findingsById['1.1']?.disposition, 'resolved');
-    expect(passedState.findingsById['1.2']?.disposition, 'advice');
 
-    // 8. Fresh per-record replay state: replaying a fresh proposal with the
+    // 9. Fresh per-record replay state: replaying a fresh proposal with the
     // same registry never inherits review state from the passed proposal.
     final freshReplay = replayRecordHistory(
       planning.proposal(),
@@ -2986,8 +3127,8 @@ transitions:
     expect(freshReplay.state[reviewStateKey], isNull);
     expect(freshReplay.state[reviewCycleStateKey], isNull);
 
-    // 9. Merged cap: patch reviewCycles.plan.rounds to 2, exhaust 2 verdicts,
-    // then verify a 3rd submit refuses with review.round_limit without writing.
+    // 10. Merged cap: patch reviewCycles.plan.rounds to 2, exhaust 2 verdicts,
+    // verify parity at cap and that a 3rd submit refuses without writing.
     final cappedRunner = (await loadWorkflow(
       patches: [
         layer('  - {op: set, path: "reviewCycles.plan.rounds", value: 2}'),
@@ -2995,6 +3136,25 @@ transitions:
     )) as ConfiguredWorkflowRunner;
     final capped = Project(cappedRunner, [planning.proposal()]);
     await planning.resubmit(capped);
+    verifyReplayParity(
+      capped,
+      cappedRunner,
+      expectedStatus: 'review',
+      expectedEventCount: 2,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'person',
+        'agent',
+        'channel',
+        'to',
+        'cyclePolicy',
+      },
+      expectedCurrentStatusPosition: 2,
+      expectedVerdicts: 0,
+      expectedRounds: 0,
+      expectedPinnedLimit: 2,
+    );
     await planning.verdict(
       capped,
       request: true,
@@ -3017,17 +3177,55 @@ transitions:
       'review.round_limit',
     );
     expect(capped.revision(planning.planId), revAtCap);
-    final cappedReplay = replayRecordHistory(
-      capped.item(planning.planId),
-      cappedRunner.codec,
-      planOwner: planning.owner,
-      registry: cappedRunner.registry,
+    verifyReplayParity(
+      capped,
+      cappedRunner,
+      expectedStatus: 'draft',
+      expectedEventCount: 6,
+      expectedLastEventKeys: const {
+        'at',
+        'action',
+        'person',
+        'agent',
+        'channel',
+        'to',
+        'reason',
+        'report',
+      },
+      expectedCurrentStatusPosition: 6,
+      expectedVerdicts: 2,
+      expectedRounds: 2,
+      expectedPinnedLimit: 2,
+      expectedDispositions: const {'1.1': 'open'},
     );
-    expect(cappedReplay.diagnostics, isEmpty);
-    final cappedEntry =
-        (cappedReplay.state[reviewCycleStateKey] as ReviewCycleReplayState)
-            .byCycle['plan']!;
-    expect(cappedEntry.pinnedRoundLimit, 2);
-    expect(cappedEntry.completedVerdicts, 2);
+  });
+
+  test('pass replay refuses modified snapshot title with review.snapshot_locks_mismatch', () async {
+    final runner = (await loadWorkflow()) as ConfiguredWorkflowRunner;
+    final s = Project(runner, [planning.proposal()]);
+    await planning.resubmit(s);
+    await planning.verdict(s);
+
+    final passed = s.item(planning.planId);
+    final encoded = runner.codec.encode(passed);
+    final decoded = runner.codec.decode(encoded).item;
+    final events = (decoded.fields['history'] as List)
+        .cast<Map<String, Object?>>();
+    final passEvent = events.last;
+    final report = passEvent['report'] as Map<String, Object?>;
+    final snapshot = (report['snapshot'] as List).cast<Map<String, Object?>>();
+    final titleEntry = snapshot.firstWhere((e) => e['name'] == 'title');
+    titleEntry['text'] = 'Tampered title';
+
+    final replay = replayRecordHistory(
+      decoded,
+      runner.codec,
+      planOwner: planning.owner,
+      registry: runner.registry,
+    );
+    expect(
+      replay.diagnostics.map((d) => d.rule).toList(),
+      equals(['review.snapshot_locks_mismatch']),
+    );
   });
 }
