@@ -1815,4 +1815,141 @@ transitions:
     final checks = (settings['checks'] as List).cast<Map>();
     expect(checks.map((c) => c['id']), ['c2']);
   });
+
+  test('entryFields rejects dual fields+entryFields, non-mapping entries, and append/remove on real ID lists', () async {
+    // 1. Declaring both fields and entryFields is refused at load.
+    final dualMod = WorkflowModule(
+      id: 'dual-frag',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'passes',
+          fields: const {'rounds': ModuleField(type: int)},
+          entryFields: const {'rounds': ModuleField(type: int)},
+          decode: (node) => node.value,
+        ),
+      ],
+    );
+    await expectLater(
+      loadWorkflow(
+        project: source('${chapter}modules: [dual-frag]\n'),
+        modules: [dualMod],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'dual fields and entryFields',
+          allOf(contains('modules.invalid_fragment'), contains('dual-frag')),
+        ),
+      ),
+    );
+
+    // 2. A non-mapping entry inside an entryFields map is refused at compile.
+    final entryMod = WorkflowModule(
+      id: 'entry-only',
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'passes',
+          entryFields: const {'rounds': ModuleField(type: int, required: true)},
+          decode: (node) => node.value,
+        ),
+      ],
+    );
+    final nonMapYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\npasses:\n  draft: 42')}modules: [entry-only]\n';
+    await expectLater(
+      loadWorkflow(project: source(nonMapYaml), modules: [entryMod]),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'non-mapping entry',
+          allOf(contains('modules.type'), contains('passes.draft')),
+        ),
+      ),
+    );
+
+    // 3. Append and remove on a real ID-list key (`checks`) inside an
+    // entryFields entry must fail with modules.immutable (not fall through).
+    final opaqueEntryYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\npasses:\n  draft:\n    rounds: 2\n    checks:\n      - {id: c1}')}modules: [entry-only]\n';
+    for (final (opLine, path) in [
+      (
+        '  - {op: append, path: passes.draft.checks, value: {id: c2}}',
+        'passes.draft.checks',
+      ),
+      (
+        '  - {op: remove, path: "passes.draft.checks[id=c1]"}',
+        'passes.draft.checks[id=c1]',
+      ),
+    ]) {
+      await expectLater(
+        loadWorkflow(
+          project: source(opaqueEntryYaml),
+          modules: [entryMod],
+          patches: [layer(opLine)],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            path,
+            allOf(
+              contains('modules.immutable'),
+              contains('team.yaml'),
+              contains(path),
+            ),
+          ),
+        ),
+        reason: path,
+      );
+    }
+  });
+
+  test('throwing section validator fails create with located diagnostic and writes no record', () async {
+    final boomMod = WorkflowModule(
+      id: 'boom-shape',
+      sectionValidators: {
+        'boomCode': (_) => throw StateError('validator exploded'),
+      },
+    );
+    final s = Project(
+      await loadPress(
+        yaml: newsroom
+            .replaceFirst('[press]', '[press, boom-shape]')
+            .replaceFirst('shape: deskCode', 'shape: boomCode'),
+        catalog: [press(), boomMod],
+      ),
+    );
+    final res = await s.run(
+      [
+        'create',
+        '--kind',
+        'edition',
+        '--summary',
+        'Copy',
+        '--person',
+        owner,
+        '--agent',
+        author,
+        '--text-file',
+        '-',
+      ],
+      text: '# Copy\n\n## Desk\n\nCITY\n',
+      code: 1,
+    );
+    expect(s.store.writes, 0);
+    final errs = (jsonDecode(res.out) as Fields)['errors'] as List;
+    expect(
+      errs,
+      contains(
+        allOf(
+          containsPair('rule', 'modules.section_validator_failed'),
+          containsPair('field', 'Desk'),
+          containsPair('location', isNotEmpty),
+          containsPair('reason', contains('validator exploded')),
+          containsPair('repair', isNotEmpty),
+        ),
+      ),
+    );
+  });
 }

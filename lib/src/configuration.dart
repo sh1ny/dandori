@@ -253,6 +253,7 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
 
   final codec = MarkdownCodec(
     workflow: compiled.workflow,
+    sectionValidators: compiled.registry.sectionValidators,
     validateRecord: (item, codec, {String? planOwner}) => assertRecordIntegrity(
       item,
       codec,

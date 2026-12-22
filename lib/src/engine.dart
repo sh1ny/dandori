@@ -2284,9 +2284,18 @@ class DandoriEngine {
               replacement,
               codec,
               kindSpec: kindSpec,
+              location: id,
             );
             newSections[section] = replacement;
           }
+        } on SectionDiagnosticException catch (error) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [error.diagnostic],
+            ),
+          );
         } on FormatException catch (error) {
           return GuardedDone(
             _errorResult(

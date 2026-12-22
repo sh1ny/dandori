@@ -960,7 +960,10 @@ class _WorkflowCompiler {
     };
   }
 
-  SectionShape _parseShape(YamlMapNode map, String key) {
+  ({SectionShape shape, String shapeId}) _parseShape(
+    YamlMapNode map,
+    String key,
+  ) {
     final node = map[key];
     final raw = _reqString(map, key);
     if (!allowedSectionShapes.contains(raw)) {
@@ -969,7 +972,7 @@ class _WorkflowCompiler {
         '[modules.unknown_shape] Unknown section shape "$raw" at "$key".',
       );
     }
-    return switch (raw) {
+    final shape = switch (raw) {
       'prose' => SectionShape.prose,
       'designBlocks' => SectionShape.designBlocks,
       'bulletList' => SectionShape.bulletList,
@@ -980,6 +983,7 @@ class _WorkflowCompiler {
       'designDetail' => SectionShape.designDetail,
       _ => SectionShape.prose,
     };
+    return (shape: shape, shapeId: raw);
   }
 
   LockEffect _parseLockEffect(YamlMapNode map) {
@@ -2067,7 +2071,9 @@ class _WorkflowCompiler {
           if (!seenSecNames.add(sname)) {
             _fail(smap, 'Duplicate section name "$sname" in format "$fid".');
           }
-          final shape = _parseShape(smap, 'shape');
+          final parsedShape = _parseShape(smap, 'shape');
+          final shape = parsedShape.shape;
+          final shapeId = parsedShape.shapeId;
           final role = _optString(smap, 'role');
           if (role != null && role != 'criteria' && role != 'riskBar') {
             _fail(
@@ -2128,6 +2134,7 @@ class _WorkflowCompiler {
             sname,
             shape,
             id: sid,
+            shapeId: shapeId,
             role: role,
             requiredLabels: requiredLabels,
             ratingScale: ratingScale,

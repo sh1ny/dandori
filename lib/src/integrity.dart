@@ -127,6 +127,22 @@ ReplayResult inspectRecordIntegrity(
   try {
     effectiveRegistry.validateWorkflow(codec.workflow);
     validateRecordFieldsAndShapes(item, codec);
+  } on SectionDiagnosticException catch (error) {
+    return ReplayResult(
+      status: item.fields['status'] is String
+          ? item.fields['status'] as String
+          : '',
+      createAuthor: null,
+      lastAuthor: null,
+      hasActiveLocks: false,
+      activeLocks: null,
+      latestPassPosition: null,
+      latestPassLocks: null,
+      latestPassReview: null,
+      hasGrantedChildren: false,
+      statusBeforeLatestBlock: null,
+      diagnostics: [error.diagnostic],
+    );
   } on FormatException catch (error) {
     return ReplayResult(
       status: item.fields['status'] is String

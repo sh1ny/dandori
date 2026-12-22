@@ -349,6 +349,9 @@ class CheckRegistry {
 
   Set<String> get sectionShapes => _sectionShapes;
 
+  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators =>
+      _sectionValidators;
+
   bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
 
   Object? Function(ModuleSectionContext)? sectionValidator(String shape) =>
@@ -456,6 +459,14 @@ class CheckRegistry {
     }
     final allTransitions = <String>{};
     for (final kind in workflow.allKindSpecs) {
+      for (final section in kind.sections) {
+        final shapeId = section.effectiveShapeId;
+        if (!containsSectionShape(shapeId)) {
+          throw FormatException(
+            '[modules.unknown_shape] Workflow kind "${kind.name}" section "${section.name}" references unknown section shape "$shapeId".',
+          );
+        }
+      }
       final seenVerdictRoles = <(String, VerdictRole)>{};
       for (final transition in kind.effectiveTransitions) {
         if (reservedCommands.contains(transition.action)) {

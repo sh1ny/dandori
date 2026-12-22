@@ -18,6 +18,18 @@ enum SectionShape {
   designDetail,
 }
 
+/// Maps a legacy [SectionShape] alias to its canonical string shape ID.
+String sectionShapeIdOf(SectionShape shape) => switch (shape) {
+  SectionShape.prose => 'prose',
+  SectionShape.designBlocks => 'designBlocks',
+  SectionShape.bulletList => 'bulletList',
+  SectionShape.ratedBulletList => 'ratedBulletList',
+  SectionShape.openQuestions => 'openQuestions',
+  SectionShape.labeledFields => 'labeledFields',
+  SectionShape.triageChecklist => 'triageChecklist',
+  SectionShape.designDetail => 'designDetail',
+};
+
 enum ActorRole {
   author,
   creator,
@@ -393,6 +405,7 @@ class SectionSpec {
     this.name,
     this.shape, {
     this.id,
+    this.shapeId,
     this.role,
     this.requiredLabels = const [],
     this.ratingScale,
@@ -402,10 +415,15 @@ class SectionSpec {
   final String? id;
   final String name;
   final SectionShape shape;
+  final String? shapeId;
   final String? role;
   final List<String> requiredLabels;
   final String? ratingScale;
   final String? defaultText;
+
+  /// Canonical string shape ID, resolving legacy [SectionShape] aliases when
+  /// [shapeId] is omitted.
+  String get effectiveShapeId => shapeId ?? sectionShapeIdOf(shape);
 }
 
 class EditRule {

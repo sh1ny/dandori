@@ -309,6 +309,8 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   final String encoded;
   try {
     encoded = codec.encode(candidate);
+  } on SectionDiagnosticException catch (error) {
+    return (revision: null, diagnostics: [error.diagnostic]);
   } on FormatException catch (error) {
     return (
       revision: null,
@@ -338,6 +340,8 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
     final String childEncoded;
     try {
       childEncoded = codec.encode(child);
+    } on SectionDiagnosticException catch (error) {
+      return (revision: null, diagnostics: [error.diagnostic]);
     } on FormatException catch (error) {
       return (
         revision: null,
@@ -547,6 +551,8 @@ class GuardedCommit {
       final String encoded;
       try {
         encoded = codec.encode(child);
+      } on SectionDiagnosticException catch (error) {
+        return [error.diagnostic];
       } on FormatException catch (error) {
         return [
           Diagnostic(

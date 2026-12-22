@@ -692,7 +692,9 @@ Future<TriggerActionResult> executeTriggerActions({
             );
           }
           try {
-            validateSectionBody(secSpec, body, codec);
+            validateSectionBody(secSpec, body, codec, location: id);
+          } on SectionDiagnosticException catch (error) {
+            return fail(error.diagnostic);
           } on FormatException catch (error) {
             return fail(
               Diagnostic(

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'core/modules.dart' show ModuleSectionContext;
+import 'integrity.dart' show Diagnostic;
 import 'json_strict.dart';
 import 'triage.dart';
 import 'types.dart';
@@ -56,10 +58,21 @@ class DesignSectionLines {
   final Map<String, List<String>> blockLines;
 }
 
+/// Format exception carrying a structured [Diagnostic] from a registered
+/// section validator so callers can surface its rule, location, field, reason,
+/// and repair verbatim while preserving [FormatException] compatibility.
+class SectionDiagnosticException extends FormatException {
+  SectionDiagnosticException(this.diagnostic) : super(diagnostic.reason);
+
+  final Diagnostic diagnostic;
+}
+
 /// Format codec abstraction so alternative document formats can be swapped in
 /// without changing the engine or store contracts.
 abstract interface class DocumentCodec {
   Workflow get workflow;
+
+  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators;
 
   Stored decode(String text, {bool allowDraftEdits = false});
 
@@ -90,8 +103,11 @@ typedef RecordValidator = void Function(
 });
 
 class MarkdownCodec implements DocumentCodec {
-  const MarkdownCodec({Workflow? workflow, this.validateRecord})
-    : _workflow = workflow;
+  const MarkdownCodec({
+    Workflow? workflow,
+    this.validateRecord,
+    this.sectionValidators = const {},
+  }) : _workflow = workflow;
 
   final Workflow? _workflow;
 
@@ -99,6 +115,9 @@ class MarkdownCodec implements DocumentCodec {
   Workflow get workflow => _workflow ?? defaultWorkflow;
 
   final RecordValidator? validateRecord;
+
+  @override
+  final Map<String, Object? Function(ModuleSectionContext)> sectionValidators;
 
   @override
   String sha256Hex(String value) =>
@@ -1143,9 +1162,18 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
     }
   }
 
+  final recordLocation = item.fields['id'] is String
+      ? item.fields['id'] as String
+      : '<record>';
   for (final spec in kindSpec.sections) {
     final body = item.sections[spec.name]!;
-    validateSectionBody(spec, body, codec, kindSpec: kindSpec);
+    validateSectionBody(
+      spec,
+      body,
+      codec,
+      kindSpec: kindSpec,
+      location: recordLocation,
+    );
   }
 
   if (kindSpec.designProfile != null) {
@@ -1205,6 +1233,7 @@ void validateSectionBody(
   String body,
   DocumentCodec codec, {
   KindSpec? kindSpec,
+  String? location,
 }) {
   if (body.trim().isEmpty) {
     throw FormatException('Section "${spec.name}" must be nonblank.');
@@ -1214,15 +1243,48 @@ void validateSectionBody(
       'Section "${spec.name}" contains invalid control characters.',
     );
   }
-  switch (spec.shape) {
-    case SectionShape.prose:
+  final shapeId = spec.effectiveShapeId;
+  final effectiveLocation = location ?? spec.name;
+  final validator = codec.sectionValidators[shapeId];
+  if (validator != null) {
+    _validateFencesAndNoStructuralHeadings(body, spec.name);
+    final Object? result;
+    try {
+      result = validator(
+        ModuleSectionContext(
+          body: body,
+          location: effectiveLocation,
+          sectionName: spec.name,
+          shapeId: shapeId,
+        ),
+      );
+    } catch (error) {
+      throw SectionDiagnosticException(
+        Diagnostic(
+          location: effectiveLocation,
+          field: spec.name,
+          rule: 'modules.section_validator_failed',
+          reason:
+              'Section validator "$shapeId" for "${spec.name}" threw: $error',
+          repair:
+              'Fix the section validator or supply valid content for "${spec.name}".',
+        ),
+      );
+    }
+    if (result is Diagnostic) {
+      throw SectionDiagnosticException(result);
+    }
+    return;
+  }
+  switch (shapeId) {
+    case 'prose':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
-    case SectionShape.designBlocks:
+    case 'designBlocks':
       codec.parseDesignBlocks(body);
-    case SectionShape.bulletList:
+    case 'bulletList':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateBulletList(body, spec.name);
-    case SectionShape.ratedBulletList:
+    case 'ratedBulletList':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       parseRatedBulletList(
         body,
@@ -1232,16 +1294,28 @@ void validateSectionBody(
         minWork: kindSpec?.minWork,
         maxWork: kindSpec?.maxWork,
       );
-    case SectionShape.openQuestions:
+    case 'openQuestions':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       validateOpenQuestions(body);
-    case SectionShape.labeledFields:
+    case 'labeledFields':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
       _validateLabeledFields(body, spec.name, spec.requiredLabels);
-    case SectionShape.triageChecklist:
+    case 'triageChecklist':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
-    case SectionShape.designDetail:
+    case 'designDetail':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
+    default:
+      throw SectionDiagnosticException(
+        Diagnostic(
+          location: effectiveLocation,
+          field: spec.name,
+          rule: 'modules.unknown_shape',
+          reason:
+              'Unknown section shape "$shapeId" for section "${spec.name}".',
+          repair:
+              'Register a section validator for "$shapeId" or select its module.',
+        ),
+      );
   }
 }
 
