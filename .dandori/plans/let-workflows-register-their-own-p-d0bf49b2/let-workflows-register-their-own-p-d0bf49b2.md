@@ -2,7 +2,7 @@
 format: 3
 id: "p-d0bf49b2c86dc49aeb7b1bb87ff6be87"
 kind: "plan"
-status: "accepted"
+status: "done"
 summary: "Register workflow checks, reads, schema, section validators and guidance through one module. Move plan review behind it and prove isolation with an editorial workflow."
 owner: "sh1ny"
 parent: null
@@ -25,8 +25,9 @@ history:
   - {"action":"edit","to":"accepted","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:02Z","section":"Notes"}
   - {"action":"edit","to":"accepted","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:06:02Z","section":"Notes"}
   - {"action":"edit","to":"accepted","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:39:08Z","section":"Notes"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-22T14:41:21Z","reason":"Owner decision on item 607, 2026-12-22. PR 19 merged as a52d80a after all three stories passed Opus 5.6 code review. CI run 51071442616 is green on Linux, macOS and Windows at 1ea7bff. Replay comparison: 220 records, 1019 prefixes, 0 differences. Parts II and III are separate plans."}
 locks: {"Why":"b2755efec6b15b66bec7f61b83ab1bbb53ceba41eaf7f19256c08d3faae1165c","What":"80e9c407f4ff1fcacaf994e63090abaad19d0fd728659abff6088ef0409ce961","Risk":"f5d4c44c6fe29dae2c17e2be198527bfdc102dbb602277270e6d6284a7fbefd8","Plan":"afa5d7bc8f70ee579c6a26f68212dce0e592bd2aa44229bbaaa5a0b9326d011e","Design":"50b1b43fcec62c65f615c2ac699a0f6908106f6dc2e56297b74468079f37dcc3","Acceptance":"a64dd26623ca53d2b0e3e6061aef86e6cd9d9e53cbd66fa4248a487e6c345b52","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","title":"5a656f9c345136c42735c9305e6e0545d122a6de6dd525105141a4a0e7acfb00","summary":"88db0d59a8f7314b6f1c5f48dcc3b5cf159e9bf8612e5e4af0922fb9c85e79ab","identity":"d3fd0ae7ed67860001f6830dabdae784e9b52b677d719beabefb6c230e63b1f3"}
-seal: {"metadata":"210ed351b4b26615c75f8aad5437e6441fb4e051d8f7205a59ab5641c40f9ed0","structure":"b7f9d94e3de8309cb2d434e50a231a1a211ab997ede2d5823729bb20bfbdac40","Why":"b2755efec6b15b66bec7f61b83ab1bbb53ceba41eaf7f19256c08d3faae1165c","What":"80e9c407f4ff1fcacaf994e63090abaad19d0fd728659abff6088ef0409ce961","Risk":"f5d4c44c6fe29dae2c17e2be198527bfdc102dbb602277270e6d6284a7fbefd8","Plan":"afa5d7bc8f70ee579c6a26f68212dce0e592bd2aa44229bbaaa5a0b9326d011e","Design":"50b1b43fcec62c65f615c2ac699a0f6908106f6dc2e56297b74468079f37dcc3","Acceptance":"a64dd26623ca53d2b0e3e6061aef86e6cd9d9e53cbd66fa4248a487e6c345b52","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","Notes":"a7ba046c1950f0d580827abb26129064c49106e5c389c5e90b91d6ba763c6356"}
+seal: {"metadata":"2e61f50df1db4457abb91a8bc51bebcc42e334d34b92b499c4d7de6d26b0ec98","structure":"b7f9d94e3de8309cb2d434e50a231a1a211ab997ede2d5823729bb20bfbdac40","Why":"b2755efec6b15b66bec7f61b83ab1bbb53ceba41eaf7f19256c08d3faae1165c","What":"80e9c407f4ff1fcacaf994e63090abaad19d0fd728659abff6088ef0409ce961","Risk":"f5d4c44c6fe29dae2c17e2be198527bfdc102dbb602277270e6d6284a7fbefd8","Plan":"afa5d7bc8f70ee579c6a26f68212dce0e592bd2aa44229bbaaa5a0b9326d011e","Design":"50b1b43fcec62c65f615c2ac699a0f6908106f6dc2e56297b74468079f37dcc3","Acceptance":"a64dd26623ca53d2b0e3e6061aef86e6cd9d9e53cbd66fa4248a487e6c345b52","Open questions":"6ad83a5b6deafdc2575c868ac1289144220804ed31fc312ae82650c8566d3cd5","Notes":"a7ba046c1950f0d580827abb26129064c49106e5c389c5e90b91d6ba763c6356"}
 ---
 # Let workflows register their own rules and guidance
 
