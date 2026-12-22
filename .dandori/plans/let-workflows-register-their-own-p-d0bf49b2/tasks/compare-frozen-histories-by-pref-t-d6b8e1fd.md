@@ -12,8 +12,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:07Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:22Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T06:18:36Z"}
+  - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T06:29:56Z","section":"Notes"}
 complexity: "complex"
-seal: {"metadata":"e61f83a50394138116e93768846984443bdf62b941416a25f3835f76f77d1bd3","structure":"2416956a80b8d935107f884250632b7c82c01b7195b972222d6f9fe05a8e09bf","Triage":"7aa4e590f9f3ec34e0040706571eca3ba846dac5621b6642feb3fff6d1b080af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"9e768749ebf73006877d91e516d7f060edc58e1ba75aa7aaefe5d7d03e781000","Acceptance":"a34060a83009c2f7e429278322ab9a51b09e8cc03d1872a4ae62af3dcbf97362","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"3fa9d9ea12b7b4e2adb07473c01c77d1720fe798afd15edf3f4ae0e700104ec1","structure":"2416956a80b8d935107f884250632b7c82c01b7195b972222d6f9fe05a8e09bf","Triage":"7aa4e590f9f3ec34e0040706571eca3ba846dac5621b6642feb3fff6d1b080af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"9e768749ebf73006877d91e516d7f060edc58e1ba75aa7aaefe5d7d03e781000","Acceptance":"a34060a83009c2f7e429278322ab9a51b09e8cc03d1872a4ae62af3dcbf97362","Notes":"ad94385d61be835eec0f52e59e049160a0372e3e36d743e83408695237ab228c"}
 ---
 # Compare frozen histories by prefix
 
@@ -52,4 +53,6 @@ Ship the read-only comparison tool and mise task with two SHA inputs and one fro
 
 ## Notes
 
-None.
+Replay comparison runs on frozen store .dandori (sha256: c90f6f7e0178e15c7c88897a139f642b1366097723380aeb91c3e630e8875d4b, 220 records, 991 prefixes):
+- Pinned baseline 6915c8f0abfa7da5d10947be22a45687ea367884 vs candidate 42a4e02afd33bf7cf57b4ce23d537787457db668: 220 records, 991 prefixes, 0 diffs, exit 0.
+- Changed baseline a5f2bab38f873d0031cc4e2d67294e50e106622f vs candidate 42a4e02afd33bf7cf57b4ce23d537787457db668: 220 records, 991 prefixes, 0 diffs, exit 0.
