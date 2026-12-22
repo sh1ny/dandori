@@ -12,8 +12,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:24Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:19Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T00:55:51Z"}
+  - {"action":"edit","to":"active","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:06:05Z","section":"Notes"}
 complexity: "complex"
-seal: {"metadata":"d444cac3bb74f9b2c1806c4586c3467fdfbcb273e0df1bedd5351892ca13df21","structure":"f1894a81d90cde4c3a79987082d281eb8432bc9b5501c865a58b2b0dd5016434","Triage":"833cc8032b71bcdc1fb1409e2bd7fb0f75e2e8eb96bdec43655ce5daef5ad735","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"54401374100e094f2904be1262dc0b3fbf06e785fa20c755a121ef4520888b00","Acceptance":"a89e6b416da504a924d187f917f7eedf53111f1fe415c39435739179640a58ee","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"cea8ca2b0d663f7c55b270ca8ae0972d8343dde7bb8c3ca317498c509cc9af03","structure":"f1894a81d90cde4c3a79987082d281eb8432bc9b5501c865a58b2b0dd5016434","Triage":"833cc8032b71bcdc1fb1409e2bd7fb0f75e2e8eb96bdec43655ce5daef5ad735","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"54401374100e094f2904be1262dc0b3fbf06e785fa20c755a121ef4520888b00","Acceptance":"a89e6b416da504a924d187f917f7eedf53111f1fe415c39435739179640a58ee","Notes":"0e5389dfc646f0a6aa8d9a3c1a3d77fa4c0e6f15a0a1358d3da309cbffdc66d2"}
 ---
 # Compile scoped schema extensions
 
@@ -47,4 +48,4 @@ Give each scope and key one decoder. Resolve cross references after collecting d
 
 ## Notes
 
-None.
+PR #19 review 6451280379 supersedes the staged-refusal criterion. This task stays open until the PR gate. By merge, implement every registration type used by a selected module or refuse it at load, naming the module and unsupported registration. No registration may load silently unused.
