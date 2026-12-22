@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import '../dandori.dart';
 import 'checks.dart' show defaultCheckRegistry;
-import 'configuration.dart' show WorkflowComposer, composeEffectiveWorkflow;
+import 'configuration.dart' show WorkflowComposer;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
 import 'preference.dart';
@@ -52,7 +52,7 @@ typedef ExtractedHostFlags = ({
 Future<int> runCli(
   List<String> arguments, {
   Directory? workingDirectory,
-  WorkflowComposer compose = composeEffectiveWorkflow,
+  WorkflowComposer compose = composeDiskWorkflow,
   Terminal terminal = const StdioTerminal(),
   DateTime Function()? now,
   Store Function(String root)? openStore,
