@@ -1535,6 +1535,232 @@ transitions:
     }
   });
 
+  group('snapshot routes', () {
+    const begin = '{id: begin, from: queued, to: editing}';
+    const printEdge = '{id: print, from: assembling, to: printed}';
+    const fallback = '{id: fallback, from: queued, to: filed}';
+
+    Future<({Project s, String edition, String article})> open({
+      String? check,
+      String? second,
+      bool parent = false,
+      bool dependency = false,
+      bool park = false,
+    }) async {
+      Diagnostic miss(String id, String rule) => Diagnostic(
+        location: id,
+        rule: rule,
+        reason: rule,
+        repair: 'routing.retry',
+      );
+      final routing = WorkflowModule(
+        id: 'routing',
+        checks: {
+          'isOwner': ModuleCheck(
+            snapshot: (ctx) => ctx.actor?.person == owner
+                ? miss(ctx.id, 'routing.owner')
+                : null,
+          ),
+          'allowed': ModuleCheck(snapshot: (_) => null),
+          for (final name in ['first', 'second'])
+            name: ModuleCheck(snapshot: (ctx) => miss(ctx.id, 'routing.$name')),
+          'dependency': ModuleCheck(
+            snapshot: (ctx) => miss(ctx.id, 'graph.dependency_incomplete'),
+          ),
+        },
+      );
+      var yaml = newsroom.replaceFirst('[press]', '[press, routing]');
+      if (dependency) {
+        yaml = yaml.replaceFirst('name: reviewVerdict', 'name: dependency');
+      }
+      if (park) {
+        yaml = yaml.replaceFirst(
+          'transitions:',
+          '''  - {id: parked, formatRef: article-v1, status: parked}
+transitions:
+  - id: park
+    command: park
+    actor: assignee
+    edges: [{id: park, from: queued, to: parked}]''',
+        );
+      }
+      if (parent) {
+        yaml = yaml.replaceFirst('''        readSteps:
+          - {id: inspect-edition, step: deskRead, steps: [assembling]}
+''', '');
+      }
+      final first = parent ? printEdge : begin;
+      String route(String edge, String? name, String gate) =>
+          name == null || name.isEmpty
+          ? edge
+          : edge.replaceFirst('}', ', gates: [$gate]}');
+      yaml = yaml.replaceFirst(
+        first,
+        [
+          route(first, check, 'primary'),
+          if (second != null) route(fallback, second, 'alternate'),
+        ].join(', '),
+      );
+      if (check != null || (second != null && second.isNotEmpty)) {
+        yaml += 'gates:\n';
+        for (final (gate, name) in [
+          ('primary', check),
+          ('alternate', second),
+        ]) {
+          if (name != null && name.isNotEmpty) {
+            yaml += '  - id: $gate\n    checks: [{id: test, name: "$name"}]\n';
+          }
+        }
+      }
+      final s = Project(
+        await loadPress(yaml: yaml, catalog: [press(), routing]),
+      );
+      final edition = await create(s, 'CITY');
+      final article = await create(s, 'CITY', parent: edition);
+      return (s: s, edition: edition, article: article);
+    }
+
+    Future<Fields> hint(Project s, String id, String group) async {
+      final prime = data(await s.run(['prime', '--person', owner]));
+      final matches = rows(prime, group).where((row) => row['id'] == id);
+      expect(matches, hasLength(1), reason: '$group: $id');
+      return matches.single['next'] as Fields;
+    }
+
+    test('actor-dependent negation keeps take conditional', () async {
+      final (:s, :article, edition: _) = await open(check: '!isOwner');
+      final show = data(await s.run(['show', article]));
+      final prime = data(await s.run(['prime', '--person', owner]));
+      expect(
+        data(await s.write('take', article, agent: author))['status'],
+        'editing',
+      );
+      expect(show['next'], isNot(contains('isOwner')));
+      final row = rows(prime, 'agent').singleWhere((r) => r['id'] == article);
+      expect(row['next'], containsPair('command', 'take'));
+      expect(row['next'], containsPair('mode', 'conditional_delegated'));
+    });
+
+    test('actor-dependent negation keeps publish conditional', () async {
+      final (:s, :article, :edition) = await open(
+        check: '!isOwner',
+        parent: true,
+      );
+      await s.write('take', article, agent: author);
+      final filed = data(await s.write('file', article, agent: author));
+      final next = data(await s.run(['next']));
+      final show = data(await s.run(['show', edition]));
+      final prime = data(await s.run(['prime', '--person', owner]));
+      expect(data(await s.write('publish', edition))['status'], 'printed');
+      expect((filed['parent'] as Fields)['prerequisite'], isNull);
+      expect(rows(next, 'parents').single['prerequisite'], isNull);
+      expect(show['next'], isNot(contains('isOwner')));
+      final row = rows(
+        prime,
+        'personOnly',
+      ).singleWhere((r) => r['id'] == edition);
+      expect(row['next'], containsPair('command', 'publish'));
+      expect(row['next'], containsPair('mode', 'conditional_handoff'));
+    });
+
+    test('actor-independent false negation still refuses take', () async {
+      final (:s, :article, edition: _) = await open(check: '!allowed');
+      refused(
+        await s.write('take', article, agent: author, code: 1),
+        'workflow.gate_unmet',
+      );
+      final waiting = await hint(s, article, 'waiting');
+      expect(waiting['diagnosticCodes'], contains('workflow.gate_unmet'));
+      expect(data(await s.run(['show', article]))['next'], contains('allowed'));
+    });
+
+    for (final filtered in [false, true]) {
+      test(
+        'dependency reason survives the ${filtered ? 'person filter' : 'scan'}',
+        () async {
+          final (:s, :article, edition: _) = await open(dependency: true);
+          final waiting = await hint(s, article, 'waiting');
+          expect(
+            waiting['diagnosticCodes'],
+            contains('graph.dependency_incomplete'),
+          );
+          final next = data(
+            await s.run([
+              'next',
+              if (filtered) ...['--person', 'other'],
+            ]),
+          );
+          expect(next['item'], isNull);
+          expect(next['reason'], isA<String>());
+          expect(next['reason'], isNot(contains(article)));
+          expect(next['reason'], isNot(contains('other')));
+        },
+      );
+    }
+
+    test(
+      'an open item outside activation sources gets a fallback ID',
+      () async {
+        final (:s, :article, edition: _) = await open(park: true);
+        await s.write('park', article, agent: author);
+        final next = data(await s.run(['next']));
+        expect(next['item'], isNull);
+        expect(next['reason'], contains(article));
+      },
+    );
+
+    test('a filtered non-active destination is not ready elsewhere', () async {
+      final (:s, :article, edition: _) = await open(check: 'first', second: '');
+      final next = data(await s.run(['next', '--person', 'other']));
+      expect(
+        data(await s.write('take', article, agent: author))['status'],
+        'filed',
+      );
+      expect(next['reason'], contains(article));
+      expect(next['reason'], isNot(contains('routing.first')));
+    });
+
+    test(
+      'an unfiltered scan keeps the first gate refusal in tree order',
+      () async {
+        final (:s, :article, :edition) = await open(check: 'first');
+        final ids = [article, await create(s, 'CITY', parent: edition)]..sort();
+        final next = data(await s.run(['next']));
+        expect(next['reason'], contains(ids.first));
+        expect(next['reason'], isNot(contains(ids.last)));
+      },
+    );
+
+    test('guidance and preview keep only the first ordinary miss', () async {
+      final (:s, :article, edition: _) = await open(
+        check: 'first',
+        second: 'second',
+      );
+      final waiting = await hint(s, article, 'waiting');
+      final show = data(await s.run(['show', article]));
+      final next = data(await s.run(['next']));
+      expect(waiting['diagnosticCodes'], ['routing.first']);
+      for (final reason in [show['next'], next['reason']]) {
+        expect(reason, contains('routing.first'));
+        expect(reason, isNot(contains('routing.second')));
+      }
+    });
+
+    for (final single in [true, false]) {
+      test(
+        'take stays conditional with ${single ? 'one negated gate' : 'two plain routes'}',
+        () async {
+          final (:s, :article, edition: _) = single
+              ? await open(check: '!first')
+              : await open(check: 'allowed', second: '');
+          final action = await hint(s, article, 'agent');
+          expect(action['command'], 'take');
+          expect(action['mode'], 'conditional_delegated');
+        },
+      );
+    }
+  });
+
   group('next reason selection', () {
     String gated(String check) =>
         '${newsroom.replaceFirst('to: editing}', 'to: editing, gates: [ready]}')}gates:\n'
@@ -4737,8 +4963,10 @@ history:
       revA,
     ], json: false)).out;
     expect(closePlain, contains('Parent awaiting completion:'));
-    expect(closePlain, contains('deskCode: CITY'));
-    expect(closePlain, contains('press.matches: true'));
+    expect(
+      const LineSplitter().convert(closePlain),
+      containsAll(['  deskCode: CITY', '  press.matches: true']),
+    );
 
     // 2. When readCommands lists another option before the registered
     //    reviewerOption, show next guidance uses reviewerOption (fails if
