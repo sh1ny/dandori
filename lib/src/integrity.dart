@@ -768,6 +768,7 @@ ReplayResult replayRecordHistory(
             transition: transition,
             statusEntryPosition: currentStatusPosition,
             state: replayState,
+            registry: effectiveRegistry,
           ),
         );
         if (diag != null) {

@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 
 import '../../core/checks.dart';
+import '../../core/modules.dart' show ModuleSectionContext;
 import '../../codec.dart';
 import '../../graph.dart';
 import '../../integrity.dart';
@@ -843,6 +844,7 @@ Diagnostic? replayReviewVerdict(ReplayCheckContext ctx) {
     position: ctx.position,
     kindSpec: ctx.kindSpec,
     codec: ctx.codec,
+    sectionValidators: ctx.registry?.sectionValidators,
   );
   if (validatedSnapshot.diagnostic != null) {
     return validatedSnapshot.diagnostic!;
@@ -1327,6 +1329,7 @@ _validateStoredSnapshot({
   required int position,
   required KindSpec kindSpec,
   required DocumentCodec codec,
+  Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
 }) {
   final workflow = codec.workflow;
   Diagnostic fail(String rule, String reason) => Diagnostic(
@@ -1447,7 +1450,20 @@ _validateStoredSnapshot({
         );
       }
       try {
-        validateSectionBody(sectionSpec, body, codec);
+        validateSectionBody(
+          sectionSpec,
+          body,
+          codec,
+          sectionValidators: sectionValidators,
+        );
+      } on SectionDiagnosticException catch (error) {
+        return (
+          snapshot: null,
+          diagnostic: fail(
+            'review.snapshot_section',
+            'Snapshot section "$name" is invalid: ${error.diagnostic.reason}',
+          ),
+        );
       } on FormatException catch (error) {
         return (
           snapshot: null,

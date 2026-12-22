@@ -30,6 +30,7 @@ class ReplayCheckContext {
     required this.transition,
     required this.statusEntryPosition,
     required this.state,
+    this.registry,
   });
 
   final String id;
@@ -48,6 +49,7 @@ class ReplayCheckContext {
   final TransitionSpec transition;
   final int? statusEntryPosition;
   final Map<String, Object?> state;
+  final CheckRegistry? registry;
 }
 
 class SnapshotCheckContext {

@@ -22,7 +22,7 @@ import 'package:dandori/src/engine.dart' show DandoriEngine;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
 import 'package:dandori/src/integrity.dart'
-    show inspectRecordIntegrity, replayRecordHistory;
+    show assertRecordIntegrity, inspectRecordIntegrity, replayRecordHistory;
 import 'package:dandori/src/modules/default/plan_review_verdict.dart'
     show
         ReviewCycleReplayState,
@@ -4820,6 +4820,135 @@ transitions:
     // skipping it.
     final withoutRegistry = inspectRecordIntegrity(decoded.item, externalCodec);
     expect(withoutRegistry.diagnostics, isNotEmpty);
+
+    // 1b. assertRecordIntegrity forwards registry sectionValidators (fails
+    //     if integrity.dart:105 drops sectionValidators).
+    expect(
+      () => assertRecordIntegrity(
+        decoded.item,
+        externalCodec,
+        registry: pressRunner.registry,
+      ),
+      returnsNormally,
+    );
+
+    // 1c. engine.dart replace forwards registry sectionValidators for a
+    //     plain external codec (fails if engine.dart:2361 drops it).
+    final replaceYaml = newsroom.replaceFirst(
+      '        sections:\n          - {id: desk, name: Desk, shape: deskCode}\n',
+      '        sections:\n          - {id: desk, name: Desk, shape: deskCode}\n        editRules:\n          - {id: edit-desk, steps: [assembling], actor: author, sections: [desk]}\n',
+    );
+    final replaceRunner =
+        await loadPress(yaml: replaceYaml) as ConfiguredWorkflowRunner;
+    final replaceExternal = _MainOnlyExternalCodec(replaceRunner.codec);
+    final sReplace = Project(replaceRunner);
+    final repEid = await create(sReplace, 'CITY');
+    final repRev =
+        data(await sReplace.run(['show', repEid]))['revision'] as String;
+    final extReplaceEngine = DandoriEngine(
+      codec: replaceExternal,
+      registry: replaceRunner.registry,
+    );
+    final repRes = await extReplaceEngine.run(
+      [
+        'replace',
+        repEid,
+        '--section',
+        'Desk',
+        '--text-file',
+        'desk.txt',
+        '--person',
+        owner,
+        '--agent',
+        author,
+        '--revision',
+        repRev,
+        '--json',
+      ],
+      store: sReplace.store,
+      now: () => sReplace.now,
+      terminal: sReplace,
+      readText: (_) async => utf8.encode('CITY\n'),
+    );
+    expect(repRes.code, 0, reason: repRes.out + repRes.err);
+
+    // 1d. graph_eval.dart trigger action forwards registry sectionValidators
+    //     for a plain external codec (fails if graph_eval.dart:700 drops it).
+    final triggerYaml = newsroom.replaceFirst(
+      '  - id: publish\n    command: publish\n',
+      '  - id: publish\n    command: publish\n    writesSections: [desk]\n    triggers:\n      - id: set-desk\n        on: transition\n        actions:\n          - {id: a1, name: writeDesk, outputs: {sections: [desk]}}\n',
+    );
+    final triggerRunner = await loadWorkflow(
+      project: source(triggerYaml),
+      modules: [press()],
+      handlers: [
+        (
+          name: 'writeDesk',
+          kind: 'action',
+          params: const <String, Object?>{},
+          outputs: const <String, Object?>{
+            'sections': ['desk'],
+          },
+          invoke: (_, _) => const <String, Object?>{
+            'sections': {'desk': 'CITY'},
+          },
+        ),
+      ],
+    ) as ConfiguredWorkflowRunner;
+    final sTrig = Project(triggerRunner);
+    final tEid = await create(sTrig, 'CITY');
+    final tAid = await create(sTrig, 'CITY', parent: tEid);
+    await sTrig.write('take', tAid, agent: author);
+    await sTrig.write('file', tAid, agent: author);
+    final tRev = data(await sTrig.run(['show', tEid]))['revision'] as String;
+    final extTrigEngine = DandoriEngine(
+      codec: _MainOnlyExternalCodec(triggerRunner.codec),
+      registry: triggerRunner.registry,
+    );
+    final trigRes = await extTrigEngine.run(
+      ['publish', tEid, '--person', owner, '--revision', tRev, '--json'],
+      store: sTrig.store,
+      now: () => sTrig.now,
+      terminal: sTrig,
+      readText: (_) async => const <int>[],
+    );
+    expect(trigRes.code, 0, reason: trigRes.out + trigRes.err);
+
+    // 1e. plan_review_verdict.dart snapshot validation forwards registry
+    //     sectionValidators for a plain external codec on Open questions
+    //     (fails if plan_review_verdict.dart:1450 drops sectionValidators).
+    final defaultRunner = await loadWorkflow() as ConfiguredWorkflowRunner;
+    final defaultExternal = _MainOnlyExternalCodec(defaultRunner.codec);
+    final sPlan = Project(defaultRunner, [proposal()]);
+    final pid = idOf(proposal());
+    await sPlan.write('submit', pid, agent: author);
+    final passReport = report(sPlan, id: pid);
+    final pRev = data(await sPlan.run(['show', pid]))['revision'] as String;
+    await sPlan.run([
+      'pass',
+      pid,
+      '--person',
+      owner,
+      '--agent',
+      'reviewer-bot',
+      '--revision',
+      pRev,
+      '--review',
+      'Approved',
+      '--text-file',
+      '-',
+    ], text: jsonEncode(passReport));
+    final passedItem = sPlan.store.rows.single.item;
+    final extPlanReplay = inspectRecordIntegrity(
+      passedItem,
+      defaultExternal,
+      registry: defaultRunner.registry,
+    );
+    expect(
+      extPlanReplay.diagnostics,
+      isEmpty,
+      reason: extPlanReplay.diagnostics.map((d) => d.reason).join('; '),
+    );
 
     // 2. prime.dart uses RegisteredReadStep.choicePlaceholder in both argv
     //    and missingInputs when multiple choices are projected (fails if
