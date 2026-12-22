@@ -714,6 +714,7 @@ class ActiveReadOption {
     required this.choiceValues,
     required this.hasProjectedChoices,
     this.choiceLabel,
+    this.choicePlaceholder,
     this.actorRole,
   });
 
@@ -724,6 +725,7 @@ class ActiveReadOption {
   final List<String> choiceValues;
   final bool hasProjectedChoices;
   final String? choiceLabel;
+  final String? choicePlaceholder;
   final String? actorRole;
 }
 
@@ -832,6 +834,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
               : const <String>[],
           hasProjectedChoices: projectedChoices != null,
           choiceLabel: regStep?.choiceLabel,
+          choicePlaceholder: regStep?.choicePlaceholder,
           actorRole:
               graph.workflow.readCommandActorRoles[entry.key] ??
               regStep?.actorRole,
@@ -1163,10 +1166,12 @@ String? formatActiveReadStepHint(
     if (!option.hasProjectedChoices) continue;
     if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
       final choices = option.choiceValues.join(', ');
+      final placeholder =
+          option.choicePlaceholder ?? '<${option.choiceOption}>';
       final suffix = option.choiceLabel != null
           ? ' (${option.choiceLabel}: $choices)'
           : ' ($choices)';
-      return 'dandori ${option.command} $id --${option.choiceOption} <role>$suffix';
+      return 'dandori ${option.command} $id --${option.choiceOption} $placeholder$suffix';
     }
     return 'dandori ${option.command} $id';
   }

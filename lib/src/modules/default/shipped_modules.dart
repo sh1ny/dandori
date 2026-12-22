@@ -226,15 +226,6 @@ bool _workflowUsesIndependentReviewCheck(Workflow workflow) {
       for (final checkName in transition.checks) {
         if (_independentReviewChecks.contains(checkName)) return true;
       }
-      for (final edge in transition.edges) {
-        for (final gateId in edge.gates) {
-          final gate = workflow.gates[gateId];
-          if (gate == null) continue;
-          for (final checkRef in gate.checks) {
-            if (_independentReviewChecks.contains(checkRef.name)) return true;
-          }
-        }
-      }
     }
   }
   return false;
@@ -418,6 +409,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       description: 'Generate the code review packet for a submitted item.',
       choiceOption: 'reviewer',
       choiceLabel: 'reviewers',
+      choicePlaceholder: '<role>',
       actorRole: 'reviewer',
       optionChoices: (graph, id) {
         final submission = codeReviewStateOf(graph, id)?.latestSubmission;

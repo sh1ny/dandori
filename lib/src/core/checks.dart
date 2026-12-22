@@ -301,6 +301,7 @@ class RegisteredReadStep {
     this.description,
     this.choiceOption,
     this.choiceLabel,
+    this.choicePlaceholder,
     this.optionChoices,
     this.actorRole,
   });
@@ -309,6 +310,7 @@ class RegisteredReadStep {
   final String? description;
   final String? choiceOption;
   final String? choiceLabel;
+  final String? choicePlaceholder;
   final ReadOptionChoicesFn? optionChoices;
   final String? actorRole;
 }

@@ -14,8 +14,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:06:06Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:39:13Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:32Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T09:06:05Z","section":"Notes"}
 complexity: "involved"
-seal: {"metadata":"da9144c213ebc89e2b7bae06671da8099b2c0f6984c92f5c2809fd51636efd27","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"cbf3b74eb4fc62b77616a969e7786993ce1596e125f12525be863ee5523f96a6","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"76bd36fc4253ffa708ed51af1000a6e28f7e32dcca35f38e0076e910f046b978"}
 ---
 # Document selection and verify integrated parity
 
@@ -59,4 +60,4 @@ Explain trusted installation, legacy omission, explicit selection and diagnostic
 
 ## Notes
 
-None.
+From 438d545 PR review: docs/workflow-reference.md:57 must document actorRole for readCommands[], including the modules.missing_actor_role refusal and that the role must be listed in roles.

@@ -2474,6 +2474,7 @@ transitions:
     expect(registry.readStep('reviewPacket')?.choiceOption, 'reviewer');
     expect(registry.readStep('codeReviewPacket')?.choiceOption, 'reviewer');
     expect(registry.readStep('codeReviewPacket')?.choiceLabel, 'reviewers');
+    expect(registry.readStep('codeReviewPacket')?.choicePlaceholder, '<role>');
 
     final rawReviewers = loaded.codec.workflow.extension(
       'default',
@@ -4613,7 +4614,7 @@ history:
 
     // 3. Selecting default module with a command named "review" does NOT
     //    activate seek_independent_review unless an independent-review check
-    //    is compiled into a transition or gate.
+    //    is compiled into a transition.
     final namedReviewYaml = chapter.replaceFirst(
       'command: approve',
       'command: review',
@@ -4652,5 +4653,70 @@ history:
       defRules.indexOf('seek_independent_review'),
       defRules.indexOf('follow_skill_and_checks') + 1,
     );
+
+    // 5. Each of the four independent-review bindings activates
+    //    seek_independent_review on its own in a minimal workflow.
+    for (final checkName in const [
+      'distinctReviewer',
+      'codeReviewSubmit',
+      'codeReviewVerdict',
+      'codeReviewAcceptance',
+    ]) {
+      final minimalYaml =
+          '''
+schema: 1
+type: workflow
+id: single-${checkName.toLowerCase()}
+modules: [cycles, default]
+roles: [author, reviewer, owner]
+${checkName == 'codeReviewVerdict' ? 'reviewCycles:\n  code: {rounds: 3, legacyRounds: 3}\n' : ''}evidenceFields:
+  - {id: note, kind: nonblankText, cliOption: reason, placeholder: NOTE}
+  - {id: payload, kind: structuredJson, cliOption: text-file, placeholder: FILE}
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open${checkName == 'codeReviewVerdict' ? ', cycle: code' : ''}}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: act
+    command: act
+    actor: reviewer
+    requiredFields: [payload]
+    guards: [{id: g1, name: $checkName}]
+    edges: [{id: e1, from: open, to: closed}]
+''';
+      final singleCfg = await loadWorkflow(
+        project: source(minimalYaml),
+      ) as ConfiguredWorkflowRunner;
+      final singleBrief = await runPrime(
+        codec: singleCfg.codec,
+        registry: singleCfg.registry,
+        store: null,
+        person: null,
+        personSource: 'ask',
+        json: true,
+      );
+      final singleRules = (data(singleBrief)['rules'] as List).cast<String>();
+      expect(
+        singleRules,
+        contains('seek_independent_review'),
+        reason: 'binding $checkName should activate seek_independent_review',
+      );
+      expect(
+        singleRules.indexOf('seek_independent_review'),
+        singleRules.indexOf('follow_skill_and_checks') + 1,
+        reason: 'binding $checkName anchor order',
+      );
+    }
   });
 }

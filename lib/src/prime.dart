@@ -235,7 +235,8 @@ enum _PrimeGroup { agent, personOnly, waiting }
         {
           'field': primary.choiceOption,
           'option': '--${primary.choiceOption}',
-          'placeholder': '<role>',
+          'placeholder':
+              primary.choicePlaceholder ?? '<${primary.choiceOption}>',
           'choices': primary.choiceValues,
         },
     ];
@@ -379,7 +380,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
   if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
     final roleArg = option.choiceValues.length == 1
         ? option.choiceValues.single
-        : '<role>';
+        : (option.choicePlaceholder ?? '<${option.choiceOption}>');
     return [id, '--${option.choiceOption}', roleArg, '--json'];
   }
   return [id, '--json'];
