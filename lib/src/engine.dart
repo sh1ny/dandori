@@ -1293,7 +1293,11 @@ class DandoriEngine {
     }
     return (
       code: 0,
-      out: renderNoReadyPlain(noReady.payload, parents: noReady.parents),
+      out: renderNoReadyPlain(
+        noReady.payload,
+        parents: noReady.parents,
+        registry: graph.registry,
+      ),
       err: '',
     );
   }
@@ -4779,7 +4783,13 @@ class DandoriEngine {
     final parentId = savedItem.fields['parent'] as String?;
     if (parentId == null) return null;
     if (!afterGraph.byId.containsKey(parentId)) return null;
-    return buildWaitingParentGuidanceDetails(afterGraph, parentId);
+    try {
+      return buildWaitingParentGuidanceDetails(afterGraph, parentId);
+    } on ModuleProjectionException {
+      // The write has already committed; do not fail a committed write due to
+      // an optional post-commit parent hint projection error.
+      return null;
+    }
   }
 
   Result _writeSuccessResult({
@@ -4834,7 +4844,7 @@ class DandoriEngine {
     if (parentHint != null) {
       buffer.writeln();
       buffer.writeln('Parent awaiting completion:');
-      buffer.write(renderParentGuidancePlain(parentHint));
+      buffer.write(renderParentGuidancePlain(parentHint, registry: registry));
     }
     return (
       code: 0,

@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'code_review.dart';
 import 'codec.dart';
 import 'core/checks.dart';
 import 'core/modules.dart';
@@ -805,16 +804,6 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
     );
   }
 
-  final reviewState = codeReviewStateOf(graph, id);
-  final submission = reviewState?.latestSubmission;
-  final reviewers =
-      (submission?['reviewers'] as List?)
-          ?.whereType<Fields>()
-          .map((r) => r['id'])
-          .whereType<String>()
-          .toList() ??
-      const <String>[];
-
   final activeReads = <ActiveReadOption>[];
   for (final entry in graph.workflow.readCommands.entries) {
     final allowed = kindSpec.readStepStatuses[entry.value];
@@ -827,14 +816,17 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
           declaredReviewerOpt != null && opts.contains(declaredReviewerOpt)
           ? declaredReviewerOpt
           : null;
+      final projectedChoices = regStep?.optionChoices?.call(graph, id);
       activeReads.add(
         ActiveReadOption(
           command: entry.key,
           step: entry.value,
           options: opts,
           reviewerOption: reviewerOption,
-          reviewerRoles: reviewerOption != null ? reviewers : const <String>[],
-          hasCodeSubmission: submission != null,
+          reviewerRoles: reviewerOption != null && projectedChoices != null
+              ? projectedChoices
+              : const <String>[],
+          hasCodeSubmission: projectedChoices != null,
         ),
       );
     }
@@ -1130,7 +1122,7 @@ bool _isBlockedForMissingChildren({
       command: command,
       needsTerminal: viable.needsTerminal,
     );
-    final readHint = _activeReadStepHint(graph, id);
+    final readHint = formatActiveReadStepHint(id, choice.activeReads);
     final text = readHint == null ? formatted : '$readHint; then $formatted';
     return (text: text, command: command);
   }
@@ -1153,26 +1145,18 @@ bool _isBlockedForMissingChildren({
   return (text: '${blocked.unmet!.reason} ($formatted)', command: command);
 }
 
-String? _activeReadStepHint(GraphSnapshot graph, String id) {
-  final kindSpec = graph.kindOf(id);
-  final status = graph.statusOf(id);
-  final state = codeReviewStateOf(graph, id);
-  final submission = state?.latestSubmission;
-  if (submission == null) return null;
-  for (final entry in graph.workflow.readCommands.entries) {
-    final allowed = kindSpec.readStepStatuses[entry.value];
-    if (allowed != null && allowed.contains(status)) {
-      final reviewers = (submission['reviewers'] as List?)
-          ?.whereType<Fields>()
-          .map((r) => r['id'] as String)
-          .toList();
-      final opts =
-          graph.workflow.readCommandOptions[entry.key] ?? const <String>[];
-      if (reviewers != null && reviewers.isNotEmpty && opts.isNotEmpty) {
-        return 'dandori ${entry.key} $id --${opts.first} <role> (reviewers: ${reviewers.join(', ')})';
-      }
-      return 'dandori ${entry.key} $id';
+/// Formats a read-step command hint from already-validated [activeReads]
+/// metadata without parsing hints back into commands.
+String? formatActiveReadStepHint(
+  String id,
+  List<ActiveReadOption> activeReads,
+) {
+  for (final option in activeReads) {
+    if (!option.hasCodeSubmission) continue;
+    if (option.reviewerRoles.isNotEmpty && option.reviewerOption != null) {
+      return 'dandori ${option.command} $id --${option.reviewerOption} <role> (reviewers: ${option.reviewerRoles.join(', ')})';
     }
+    return 'dandori ${option.command} $id';
   }
   return null;
 }
@@ -1459,13 +1443,9 @@ String? selectNextReadyTask(
 
 typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
 
-/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
-/// live parent whose children are all closed and that declares a completion
-/// transition; otherwise returns null.
-ParentGuidance? buildWaitingParentGuidanceDetails(
-  GraphSnapshot graph,
-  String id,
-) {
+/// Resolves the target transition for a waiting parent [id], or returns null
+/// if [id] is not awaiting parent completion or test locking.
+TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
   final kindSpec = graph.kindOf(id);
   if (kindSpec.allowedChildren.isEmpty) return null;
   final status = graph.statusOf(id);
@@ -1497,7 +1477,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     graph.workflow,
     kindSpec,
   );
-  final targetTransition = awaitingLock
+  return awaitingLock
       ? lockTransition
       : (status == kindSpec.blockedStatus)
       ? _completionTransitionOf(kindSpec)
@@ -1508,7 +1488,21 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
               loopCounts,
             ) ??
             _completionTransitionOf(kindSpec));
+}
+
+/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
+/// live parent whose children are all closed and that declares a completion
+/// transition; otherwise returns null.
+ParentGuidance? buildWaitingParentGuidanceDetails(
+  GraphSnapshot graph,
+  String id,
+) {
+  final targetTransition = waitingTargetTransitionOf(graph, id);
   if (targetTransition == null) return null;
+
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+  final stored = graph.byId[id]!;
 
   final responsible = suggestedPersonForRole(graph, id, targetTransition.actor);
   final command = formatTransitionCommand(
@@ -1574,56 +1568,25 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   }
 
   final parentSkill = buildStepSkillPayload(graph, id);
-  final reviewState = codeReviewStateOf(graph, id);
-  final readHint = _activeReadStepHint(graph, id);
-  final selectedReviewers =
-      (reviewState?.latestSubmission?['reviewers'] as List?)
-          ?.whereType<Fields>()
-          .map((r) => r['id'] as String)
-          .toList();
-  final isCompletionStep =
-      kindSpec.doneStatus != null &&
-      targetTransition.targetStatuses.contains(kindSpec.doneStatus);
-  final ciInfo = (isCompletionStep && reviewState?.latestPassCandidate != null)
-      ? <String, Object?>{
-          'candidate': reviewState!.latestPassCandidate,
-          'runBeforeNextStory': true,
-          'dispatchAtPassHead': true,
-          'conclusion': null,
-        }
-      : null;
-  final openBlockerIds = <String>[
-    if (reviewState != null)
-      for (final list in reviewState.openBlockersByRole.values)
-        for (final b in list)
-          if (b['id'] is String) b['id'] as String,
-  ];
-  final roundLimit = reviewState?.pinnedPolicy?['roundLimit'] as int?;
-
-  return (
-    data: {
-      'id': id,
-      'title': stored.item.title,
-      'kind': kindSpec.name,
-      'revision': stored.revision,
-      'person': responsible,
-      'role': actorRoleLabel(targetTransition.actor),
-      'command': command,
-      'prerequisite': prerequisite,
-      if (readHint != null) 'review': readHint,
-      if (readHint != null &&
-          selectedReviewers != null &&
-          selectedReviewers.isNotEmpty)
-        'reviewers': selectedReviewers,
-      if (ciInfo != null) 'ci': ciInfo,
-      if (openBlockerIds.isNotEmpty) 'openBlockers': openBlockerIds,
-      if (reviewState != null && reviewState.currentRound > 0)
-        'round': reviewState.currentRound,
-      if (roundLimit != null) 'roundLimit': roundLimit,
-      if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
-    },
-    actorRole: targetTransition.actor,
+  final data = <String, Object?>{
+    'id': id,
+    'title': stored.item.title,
+    'kind': kindSpec.name,
+    'revision': stored.revision,
+    'person': responsible,
+    'role': actorRoleLabel(targetTransition.actor),
+    'command': command,
+    'prerequisite': prerequisite,
+    if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
+  };
+  applyModuleDescriptions(
+    payload: data,
+    graph: graph,
+    item: stored.item,
+    id: id,
+    target: ModuleTarget.waiting,
   );
+  return (data: data, actorRole: targetTransition.actor);
 }
 
 /// Builds completion guidance for [id] if it is a live parent whose children
@@ -1682,6 +1645,7 @@ String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
 String renderParentGuidancePlain(
   ParentGuidance guidance, {
   String indent = '',
+  CheckRegistry? registry,
 }) {
   final parent = guidance.data;
   final buffer = StringBuffer();
@@ -1702,18 +1666,42 @@ String renderParentGuidancePlain(
       buffer.writeln('$indent  Skill: none');
     }
   }
-  if (parent['review'] is String) {
-    buffer.writeln('$indent  Review: ${parent['review']}');
-  }
-  if (parent['openBlockers'] is List) {
-    final blockers = (parent['openBlockers'] as List).join(', ');
-    buffer.writeln(
-      '$indent  Open blockers: $blockers (round ${parent['round']}/${parent['roundLimit']})',
-    );
-  }
-  if (parent['ci'] is Map<String, Object?>) {
-    final ci = parent['ci'] as Map<String, Object?>;
-    buffer.writeln('$indent  CI candidate: ${ci['candidate']}');
+  if (registry != null) {
+    final extensions = parent['extensions'] as Map<String, Object?>?;
+    for (final desc in registry.descriptionsFor(ModuleTarget.waiting)) {
+      if (desc.formatPlain != null) {
+        desc.formatPlain!(buffer, parent, indent);
+        continue;
+      }
+      final labels = desc.plainLabels;
+      for (final key in desc.topLevel) {
+        final value = parent[key];
+        if (value == null) continue;
+        if (labels != null) {
+          final label = labels[key];
+          if (label == null) continue;
+          buffer.writeln(
+            '$indent  ${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
+          );
+        } else {
+          buffer.writeln(
+            '$indent  ${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
+          );
+        }
+      }
+      if (desc.namespaced.isNotEmpty && extensions != null) {
+        final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
+        if (nsMap != null) {
+          for (final key in desc.namespaced) {
+            final value = nsMap[key];
+            if (value == null) continue;
+            buffer.writeln(
+              '$indent  ${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
+            );
+          }
+        }
+      }
+    }
   }
   if (prereq != null) {
     buffer.writeln('$indent  Prerequisite: $prereq');
@@ -1727,6 +1715,7 @@ String renderParentGuidancePlain(
 String renderNoReadyPlain(
   Map<String, Object?> payload, {
   List<ParentGuidance> parents = const [],
+  CheckRegistry? registry,
 }) {
   final buffer = StringBuffer();
   buffer.writeln('No ready task: ${payload['reason']}');
@@ -1734,7 +1723,7 @@ String renderNoReadyPlain(
     buffer.writeln();
     buffer.writeln('Parents awaiting completion:');
     for (final parent in parents) {
-      buffer.write(renderParentGuidancePlain(parent));
+      buffer.write(renderParentGuidancePlain(parent, registry: registry));
     }
   }
   return buffer.toString();

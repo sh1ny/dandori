@@ -254,8 +254,6 @@ enum _PrimeGroup { agent, personOnly, waiting }
         'terminal': false,
         'missingInputs': missingInputs,
         'diagnosticCodes': const <String>[],
-        if (primary.reviewerRoles.isNotEmpty)
-          'reviewers': primary.reviewerRoles,
         if (choice.activeReads.length > 1)
           'alternatives': [
             for (final alt in choice.activeReads.skip(1))

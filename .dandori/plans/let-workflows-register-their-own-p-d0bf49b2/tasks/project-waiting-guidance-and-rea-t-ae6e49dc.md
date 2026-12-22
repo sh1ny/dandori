@@ -2,7 +2,7 @@
 format: 2
 id: "t-ae6e49dcae72662ecd83656bf071756d"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Project waiting guidance and read choices"
 parent: "s-81e0d4c17d4d15335a1025d8e6d7544a"
 depends: ["t-6afb2baa072be09e47194bd3ba12d33e"]
@@ -10,8 +10,9 @@ design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:42Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:29Z","section":"Acceptance"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T08:33:54Z"}
 complexity: "complex"
-seal: {"metadata":"7907bdf4d798e18a7c1431a38027d96338eb76dd6233f317bbeac970adf73deb","structure":"7e99b00bad950051b4f5329b419d0ffbf8314953d5eb5165b620bb001ee9527a","Triage":"75e9c2815da54cccd6d92e2450f7daa8e1900edac1bae083f90294a54d33a567","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"42433e1e12e38359d8e352c249123f8c1d1724de58d82cff079a0a2981f7694a","Acceptance":"e1d7aa73b837fc10adbacb0821cd0569e33f69eb9a39077a8d79c94c369f335c","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"671ca46faa04fcb4e2cd571b57c42dd8b1c6a51f49d2d20bf731f1525dfc2764","structure":"7e99b00bad950051b4f5329b419d0ffbf8314953d5eb5165b620bb001ee9527a","Triage":"75e9c2815da54cccd6d92e2450f7daa8e1900edac1bae083f90294a54d33a567","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"42433e1e12e38359d8e352c249123f8c1d1724de58d82cff079a0a2981f7694a","Acceptance":"e1d7aa73b837fc10adbacb0821cd0569e33f69eb9a39077a8d79c94c369f335c","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Project waiting guidance and read choices
 

@@ -290,16 +290,23 @@ typedef ReadStepResult = ({
 
 typedef ReadStepFn = FutureOr<ReadStepResult> Function(ReadStepContext ctx);
 
+typedef ReadOptionChoicesFn = List<String>? Function(
+  GraphSnapshot graph,
+  String id,
+);
+
 class RegisteredReadStep {
   const RegisteredReadStep({
     required this.run,
     this.description,
     this.reviewerOption,
+    this.optionChoices,
   });
 
   final ReadStepFn run;
   final String? description;
   final String? reviewerOption;
+  final ReadOptionChoicesFn? optionChoices;
 }
 
 /// Context passed to a module-registered locked-record phase check during
@@ -329,6 +336,12 @@ typedef InternalDescribeFn = ModuleDescriptionOutput Function(
   ModuleTarget target,
 );
 
+typedef PlainDescriptionFormatter = void Function(
+  StringBuffer buffer,
+  Map<String, Object?> payload,
+  String indent,
+);
+
 /// Registered item or guidance description backed by either a public
 /// [ModuleDescription] or an internal engine-aware description callback.
 class RegisteredDescription {
@@ -339,6 +352,7 @@ class RegisteredDescription {
     this.namespaced = const [],
     this.after,
     this.plainLabels,
+    this.formatPlain,
     required this.describe,
   });
 
@@ -348,6 +362,7 @@ class RegisteredDescription {
   final List<String> namespaced;
   final String? after;
   final Map<String, String>? plainLabels;
+  final PlainDescriptionFormatter? formatPlain;
   final InternalDescribeFn describe;
 }
 
@@ -1300,7 +1315,6 @@ const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
     'terminal',
     'missingInputs',
     'diagnosticCodes',
-    'reviewers',
     'alternatives',
     'inspect',
     'allowedChildren',
@@ -1350,7 +1364,6 @@ const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
     'terminal',
     'missingInputs',
     'diagnosticCodes',
-    'reviewers',
     'alternatives',
     'inspect',
     'allowedChildren',
@@ -1436,6 +1449,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         plainLabels: desc.plainLabels == null
             ? null
             : Map<String, String>.unmodifiable(desc.plainLabels!),
+        formatPlain: desc.formatPlain,
         describe: desc.describe,
       ),
     );

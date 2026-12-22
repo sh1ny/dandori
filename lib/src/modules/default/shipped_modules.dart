@@ -4,6 +4,11 @@ library;
 import '../../code_review.dart';
 import '../../core/checks.dart';
 import '../../core/modules.dart';
+import '../../discovery.dart'
+    show
+        formatActiveReadStepHint,
+        selectNextGuidanceChoice,
+        waitingTargetTransitionOf;
 import '../../graph.dart';
 import '../../integrity.dart';
 import '../../release.dart';
@@ -74,6 +79,105 @@ ModuleDescriptionOutput _describeDefaultItemTriage(
   );
 }
 
+ModuleDescriptionOutput _describeDefaultWaitingParent(
+  GraphSnapshot graph,
+  Item item,
+  String id,
+  ModuleTarget target,
+) {
+  final kindSpec = graph.kindOf(id);
+  final targetTransition = waitingTargetTransitionOf(graph, id);
+  final reviewState = codeReviewStateOf(graph, id);
+  final choice = selectNextGuidanceChoice(graph, id);
+  final readHint = formatActiveReadStepHint(id, choice.activeReads);
+  final selectedReviewers =
+      (reviewState?.latestSubmission?['reviewers'] as List?)
+          ?.whereType<Fields>()
+          .map((r) => r['id'] as String)
+          .toList();
+  final isCompletionStep =
+      targetTransition != null &&
+      kindSpec.doneStatus != null &&
+      targetTransition.targetStatuses.contains(kindSpec.doneStatus);
+  final ciInfo = (isCompletionStep && reviewState?.latestPassCandidate != null)
+      ? <String, Object?>{
+          'candidate': reviewState!.latestPassCandidate,
+          'runBeforeNextStory': true,
+          'dispatchAtPassHead': true,
+          'conclusion': null,
+        }
+      : null;
+  final openBlockerIds = <String>[
+    if (reviewState != null)
+      for (final list in reviewState.openBlockersByRole.values)
+        for (final b in list)
+          if (b['id'] is String) b['id'] as String,
+  ];
+  final roundLimit = reviewState?.pinnedPolicy?['roundLimit'] as int?;
+
+  return (
+    topLevel: <String, Object?>{
+      if (readHint != null) 'review': readHint,
+      if (readHint != null &&
+          selectedReviewers != null &&
+          selectedReviewers.isNotEmpty)
+        'reviewers': selectedReviewers,
+      if (ciInfo != null) 'ci': ciInfo,
+      if (openBlockerIds.isNotEmpty) 'openBlockers': openBlockerIds,
+      if (reviewState != null && reviewState.currentRound > 0)
+        'round': reviewState.currentRound,
+      if (roundLimit != null) 'roundLimit': roundLimit,
+    },
+    namespaced: const <String, Object?>{},
+  );
+}
+
+void _formatDefaultWaitingPlain(
+  StringBuffer buffer,
+  Map<String, Object?> parent,
+  String indent,
+) {
+  if (parent['review'] is String) {
+    buffer.writeln('$indent  Review: ${parent['review']}');
+  }
+  if (parent['openBlockers'] is List) {
+    final blockers = (parent['openBlockers'] as List).join(', ');
+    buffer.writeln(
+      '$indent  Open blockers: $blockers (round ${parent['round']}/${parent['roundLimit']})',
+    );
+  }
+  if (parent['ci'] is Map<String, Object?>) {
+    final ci = parent['ci'] as Map<String, Object?>;
+    buffer.writeln('$indent  CI candidate: ${ci['candidate']}');
+  }
+}
+
+ModuleDescriptionOutput _describeDefaultPrimeReadReviewers(
+  GraphSnapshot graph,
+  Item item,
+  String id,
+  ModuleTarget target,
+) {
+  final choice = selectNextGuidanceChoice(graph, id);
+  if (choice.activeReads.isEmpty) {
+    return (
+      topLevel: const <String, Object?>{},
+      namespaced: const <String, Object?>{},
+    );
+  }
+  final primary = choice.activeReads.first;
+  if (primary.reviewerRoles.isEmpty) {
+    return (
+      topLevel: const <String, Object?>{},
+      namespaced: const <String, Object?>{},
+    );
+  }
+  return (
+    topLevel: <String, Object?>{'reviewers': primary.reviewerRoles},
+    namespaced: const <String, Object?>{},
+  );
+}
+
 final List<RegisteredDescription> _shippedDefaultDescriptions = [
   for (final target in const [ModuleTarget.show, ModuleTarget.next])
     RegisteredDescription(
@@ -84,6 +188,28 @@ final List<RegisteredDescription> _shippedDefaultDescriptions = [
       plainLabels: const {'tier': 'Tier', 'risk': 'Risk'},
       describe: _describeDefaultItemTriage,
     ),
+  RegisteredDescription(
+    moduleId: 'default',
+    target: ModuleTarget.waiting,
+    topLevel: const [
+      'review',
+      'reviewers',
+      'ci',
+      'openBlockers',
+      'round',
+      'roundLimit',
+    ],
+    after: 'prerequisite',
+    formatPlain: _formatDefaultWaitingPlain,
+    describe: _describeDefaultWaitingParent,
+  ),
+  RegisteredDescription(
+    moduleId: 'default',
+    target: ModuleTarget.prime,
+    topLevel: const ['reviewers'],
+    after: 'diagnosticCodes',
+    describe: _describeDefaultPrimeReadReviewers,
+  ),
 ];
 
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
@@ -251,6 +377,16 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       run: runCodeReviewPacketReadStep,
       description: 'Generate the code review packet for a submitted item.',
       reviewerOption: 'reviewer',
+      optionChoices: (graph, id) {
+        final submission = codeReviewStateOf(graph, id)?.latestSubmission;
+        if (submission == null) return null;
+        return (submission['reviewers'] as List?)
+                ?.whereType<Fields>()
+                .map((r) => r['id'])
+                .whereType<String>()
+                .toList() ??
+            const <String>[];
+      },
     ),
   },
 );

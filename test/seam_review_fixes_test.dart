@@ -4139,7 +4139,6 @@ history:
         'terminal',
         'missingInputs',
         'diagnosticCodes',
-        'reviewers',
         'alternatives',
         'inspect',
         'allowedChildren',
@@ -4188,7 +4187,6 @@ history:
         'terminal',
         'missingInputs',
         'diagnosticCodes',
-        'reviewers',
         'alternatives',
         'inspect',
         'allowedChildren',
@@ -4421,5 +4419,114 @@ history:
     expect(defPlain, isNot(contains('\ntier: ')));
     expect(defPlain, isNot(contains('\nrisk: ')));
     expect(defPlain, isNot(contains('\ntriage: ')));
+  });
+
+  test('waiting parent and prime read projections own review fields and keep editorial parents clean', () async {
+    // Waiting editorial parent carries press fields and no review keys.
+    final sPress = Project(await loadPress());
+    final e = await create(sPress, 'CITY');
+    final a = await create(sPress, 'CITY', parent: e);
+    await sPress.write('take', a, agent: author);
+    await sPress.write('file', a, agent: author);
+    final waitingJson = data(await sPress.run(['next']));
+    final waitingParent = rows(waitingJson, 'parents').single;
+    expect(waitingParent['id'], e);
+    expect(waitingParent['deskCode'], 'CITY');
+    expect(waitingParent['extensions'], {
+      'press': {'matches': true},
+    });
+    for (final key in [
+      'review',
+      'reviewers',
+      'ci',
+      'openBlockers',
+      'round',
+      'roundLimit',
+    ]) {
+      expect(waitingParent.containsKey(key), isFalse, reason: key);
+    }
+    final waitingPlain = (await sPress.run(['next'], json: false)).out;
+    expect(waitingPlain, contains('deskCode: CITY'));
+    expect(waitingPlain, contains('press.matches: true'));
+    expect(waitingPlain, isNot(contains('Review:')));
+
+    // Custom module without default can claim waiting review slot; with
+    // default it collides with modules.duplicate_slot.
+    final waitingClaimer = WorkflowModule(
+      id: 'wait-claim',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.waiting,
+          topLevel: const ['review'],
+          describe: (_) => (
+            topLevel: const {'review': 'custom-wait'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final sCustom = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, wait-claim]'),
+        catalog: [press(), waitingClaimer],
+      ),
+    );
+    final ce = await create(sCustom, 'CITY');
+    final ca = await create(sCustom, 'CITY', parent: ce);
+    await sCustom.write('take', ca, agent: author);
+    await sCustom.write('file', ca, agent: author);
+    final customParent = rows(
+      data(await sCustom.run(['next'])),
+      'parents',
+    ).single;
+    expect(customParent['review'], 'custom-wait');
+
+    await expectLater(
+      loadWorkflow(
+        project: source('${chapter}modules: [cycles, default, wait-claim]\n'),
+        modules: [waitingClaimer],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'duplicate waiting slot',
+          allOf(
+            contains('modules.duplicate_slot'),
+            contains('review'),
+            contains('default'),
+            contains('wait-claim'),
+          ),
+        ),
+      ),
+    );
+
+    // Broken waiting description fails next cleanly without publishing data.
+    final brokenWait = WorkflowModule(
+      id: 'broken-wait',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.waiting,
+          topLevel: const ['flag'],
+          describe: (_) => throw StateError('boom in waiting'),
+        ),
+      ],
+    );
+    final sBroken = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, broken-wait]'),
+        catalog: [press(), brokenWait],
+      ),
+    );
+    final be = await create(sBroken, 'CITY');
+    final ba = await create(sBroken, 'CITY', parent: be);
+    await sBroken.write('take', ba, agent: author);
+    await sBroken.write('file', ba, agent: author);
+    final wResp =
+        jsonDecode((await sBroken.run(['next'], code: 1)).out) as Fields;
+    expect(wResp['data'], isNull);
+    expect(
+      (wResp['errors'] as List).map((e) => (e as Map)['rule']),
+      contains('modules.projection_failed'),
+    );
   });
 }
