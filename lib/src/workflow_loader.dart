@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'checks.dart';
 import 'codec.dart';
 import 'configuration.dart';
+import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
 import 'skills.dart';
@@ -58,6 +59,7 @@ const Set<String> _workflowTopLevelKeys = {
   'schema',
   'type',
   'id',
+  'modules',
   'formatVersion',
   'summaryMaxScalarLength',
   'summaryFieldName',
@@ -271,9 +273,22 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   List<WorkflowHandler> handlers = const [],
   List<HandlerSpec> extraHandlers = const [],
   Map<String, List<int>> resources = const {},
+  List<WorkflowModule> modules = const [],
   CheckRegistry? baseRegistry,
 }) {
-  final compiler = _WorkflowCompiler(root);
+  final selectedModules = resolveModuleSelection(
+    baseDocument: root,
+    catalog: [...shippedModuleCatalog, ...modules],
+    defaultSelection: v1DefaultModuleIds,
+  );
+  final effectiveBaseRegistry =
+      baseRegistry ?? buildRegistryForModules(selectedModules);
+
+  final compiler = _WorkflowCompiler(
+    root,
+    allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
+    knownChecks: effectiveBaseRegistry,
+  );
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
@@ -281,9 +296,7 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     for (final h in handlers) parseWorkflowHandlerSpec(h),
     ...extraHandlers,
   ];
-  final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers(
-    allHandlers,
-  );
+  final registry = effectiveBaseRegistry.extendWithHandlers(allHandlers);
 
   compiler.validateHandlersAndContracts(
     resolvedSkills.workflow,
@@ -311,11 +324,25 @@ compileWorkflowNodeAsync(
   List<WorkflowHandler> handlers = const [],
   Map<String, List<int>> resources = const {},
   List<({String name, String sha256})> policySources = const [],
+  List<WorkflowModule> modules = const [],
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
-  final compiler = _WorkflowCompiler(root, policySources: policySources);
+  final selectedModules = resolveModuleSelection(
+    baseDocument: root,
+    catalog: [...shippedModuleCatalog, ...modules],
+    defaultSelection: v1DefaultModuleIds,
+  );
+  final effectiveBaseRegistry =
+      baseRegistry ?? buildRegistryForModules(selectedModules);
+
+  final compiler = _WorkflowCompiler(
+    root,
+    policySources: policySources,
+    allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
+    knownChecks: effectiveBaseRegistry,
+  );
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
 
@@ -325,7 +352,7 @@ compileWorkflowNodeAsync(
   final pluginHandlers = await resolveProviders(
     resolvedSkills.workflow.providers,
   );
-  final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers([
+  final registry = effectiveBaseRegistry.extendWithHandlers([
     ...localHandlers,
     ...pluginHandlers,
   ]);
@@ -352,8 +379,20 @@ compileWorkflowNodeForSetup(
   YamlMapNode root, {
   Map<String, List<int>> resources = const {},
   List<({String name, String sha256})> policySources = const [],
+  List<WorkflowModule> modules = const [],
 }) {
-  final compiler = _WorkflowCompiler(root, policySources: policySources);
+  final selectedModules = resolveModuleSelection(
+    baseDocument: root,
+    catalog: [...shippedModuleCatalog, ...modules],
+    defaultSelection: v1DefaultModuleIds,
+  );
+  final effectiveBaseRegistry = buildRegistryForModules(selectedModules);
+  final compiler = _WorkflowCompiler(
+    root,
+    policySources: policySources,
+    allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
+    knownChecks: effectiveBaseRegistry,
+  );
   final parsed = compiler.compile();
   return resolveWorkflowSkills(parsed.workflow, resources);
 }
@@ -670,10 +709,17 @@ class _CompiledIntermediate {
 }
 
 class _WorkflowCompiler {
-  _WorkflowCompiler(this.root, {this.policySources = const []});
+  _WorkflowCompiler(
+    this.root, {
+    this.policySources = const [],
+    this.allowedSectionShapes = coreSectionShapes,
+    this.knownChecks,
+  });
 
   final YamlMapNode root;
   final List<({String name, String sha256})> policySources;
+  final Set<String> allowedSectionShapes;
+  final CheckRegistry? knownChecks;
 
   Never _fail(YamlNode node, String message) {
     throw FormatException('${node.location}: $message');
@@ -876,6 +922,12 @@ class _WorkflowCompiler {
   SectionShape _parseShape(YamlMapNode map, String key) {
     final node = map[key];
     final raw = _reqString(map, key);
+    if (!allowedSectionShapes.contains(raw)) {
+      _fail(
+        node!,
+        '[modules.unknown_shape] Unknown section shape "$raw" at "$key".',
+      );
+    }
     return switch (raw) {
       'prose' => SectionShape.prose,
       'designBlocks' => SectionShape.designBlocks,
@@ -885,7 +937,7 @@ class _WorkflowCompiler {
       'labeledFields' => SectionShape.labeledFields,
       'triageChecklist' => SectionShape.triageChecklist,
       'designDetail' => SectionShape.designDetail,
-      _ => _fail(node!, 'Unknown section shape "$raw".'),
+      _ => SectionShape.prose,
     };
   }
 
@@ -3077,6 +3129,12 @@ class _WorkflowCompiler {
           final params = _optParams(gmap, 'guard "$gid"');
           guards.add(GuardSpec(id: gid, name: gname, params: params));
           guardNodes.add(gmap);
+          if (knownChecks != null && !knownChecks!.contains(gname)) {
+            _fail(
+              gmap,
+              '[modules.unknown_check] Transition "$tid" guards entry "$gid" references unknown check "$gname".',
+            );
+          }
         }
       }
 
@@ -3901,7 +3959,7 @@ class _WorkflowCompiler {
         if (core == null) {
           _fail(
             gnode,
-            'Transition "${pt.id}" guard "${guard.id}" references unknown core check "${guard.name}".',
+            '[modules.unknown_check] Transition "${pt.id}" guards entry "${guard.id}" references unknown check "${guard.name}".',
           );
         }
         if (guard.params.isNotEmpty) {

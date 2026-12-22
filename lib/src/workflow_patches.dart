@@ -226,6 +226,12 @@ void _applyOperation(
 
   final leaf = segments.last;
 
+  if (segments.length == 1 && leaf.key == 'modules') {
+    fail(
+      '[modules.immutable] Field "modules" is immutable and cannot be modified by "$op".',
+    );
+  }
+
   switch (op) {
     case 'set':
       if (leaf.idSelector != null) {

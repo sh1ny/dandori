@@ -9,6 +9,26 @@ import 'src/types.dart';
 import 'src/workflow.dart';
 
 export 'src/codec.dart' show DocumentCodec, MarkdownCodec;
+export 'src/integrity.dart' show ActorPair, Diagnostic;
+export 'src/core/modules.dart'
+    show
+        ModuleCheck,
+        ModuleDescribeContext,
+        ModuleDescription,
+        ModuleDescriptionOutput,
+        ModuleGraphNode,
+        ModuleGraphView,
+        ModuleReadContext,
+        ModuleReadOutput,
+        ModuleReadStep,
+        ModuleReplayContext,
+        ModuleRule,
+        ModuleSchemaNode,
+        ModuleSectionContext,
+        ModuleSnapshotContext,
+        ModuleTarget,
+        ModuleWorkflowView,
+        WorkflowModule;
 export 'src/types.dart';
 export 'src/workflow.dart' show Workflow, defaultWorkflow;
 export 'src/configuration.dart'

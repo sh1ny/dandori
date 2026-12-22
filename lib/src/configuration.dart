@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import 'checks.dart';
 import 'codec.dart';
+import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'git_comparison.dart';
 import 'integrity.dart';
@@ -96,6 +97,7 @@ EffectiveWorkflow composeEffectiveWorkflow({
   String? projectDiskPath,
   List<WorkflowSource> patches = const [],
   List<String> patchDiskPaths = const [],
+  List<WorkflowModule> modules = const [],
 }) {
   if (patchDiskPaths.isNotEmpty && patchDiskPaths.length != patches.length) {
     throw ArgumentError(
@@ -166,6 +168,12 @@ EffectiveWorkflow composeEffectiveWorkflow({
     patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
+  resolveModuleSelection(
+    baseDocument: baseNode,
+    catalog: [...shippedModuleCatalog, ...modules],
+    defaultSelection: v1DefaultModuleIds,
+  );
+
   yaml_subset.YamlMapNode effectiveNode = baseNode;
   AppliedPatchSummary? patchSummary;
   if (patchNodes.isNotEmpty) {
@@ -191,6 +199,7 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
   ComparisonSource? comparison,
   List<WorkflowSource> resources = const [],
   List<WorkflowHandler> handlers = const [],
+  List<WorkflowModule> modules = const [],
   Map<String, String> plugins = const {},
   PluginHost? host,
   Future<List<WorkflowSource>> Function() Function(
@@ -224,6 +233,7 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
       handlers: handlers,
       resources: resourceBytes,
       policySources: effective.policySources,
+      modules: modules,
       resolveProviders: (providers) => resolveAndDescribePlugins(
         requiredProviders: providers,
         grants: plugins,
@@ -293,6 +303,7 @@ Future<ConfiguredWorkflow> loadWorkflow({
   List<WorkflowSource> resources = const [],
   List<WorkflowSource> patches = const [],
   List<WorkflowHandler> handlers = const [],
+  List<WorkflowModule> modules = const [],
   Map<String, String> plugins = const {},
   PluginHost? host,
   Future<List<WorkflowSource>> Function()? rereadSources,
@@ -301,12 +312,14 @@ Future<ConfiguredWorkflow> loadWorkflow({
   final effective = composeEffectiveWorkflow(
     project: project,
     patches: patches,
+    modules: modules,
   );
   return loadComposedWorkflow(
     effective,
     comparison: comparison,
     resources: resources,
     handlers: handlers,
+    modules: modules,
     plugins: plugins,
     host: host,
     buildRereadSources: rereadSources == null ? null : (_) => rereadSources,

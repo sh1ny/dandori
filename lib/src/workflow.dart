@@ -753,6 +753,7 @@ class Workflow {
     this.designProfiles = const [],
     this.ratingScales = const [],
     this.policySources = const [],
+    this.extensions = const {},
     this.fromYaml = false,
   });
 
@@ -789,7 +790,10 @@ class Workflow {
   final List<DesignProfileSpec> designProfiles;
   final List<RatingScaleSpec> ratingScales;
   final List<({String name, String sha256})> policySources;
+  final Map<String, Map<String, Object?>> extensions;
   final bool fromYaml;
+
+  Object? extension(String moduleId, String key) => extensions[moduleId]?[key];
 
   ReviewerSpec? reviewerById(String id) {
     for (final r in reviewers) {
@@ -963,5 +967,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       designProfiles: workflow.designProfiles,
       ratingScales: workflow.ratingScales,
       policySources: workflow.policySources,
+      extensions: workflow.extensions,
       fromYaml: workflow.fromYaml,
     );

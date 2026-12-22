@@ -3,6 +3,7 @@ import 'dart:async';
 import 'codec.dart';
 import 'code_review.dart';
 import 'configuration.dart';
+import 'core/modules.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'release.dart';
@@ -311,12 +312,19 @@ class CheckRegistry {
     this._checks, {
     Map<String, RegisteredReadStep> readSteps = const {},
     Map<String, HandlerSpec> handlers = const {},
+    Set<String> sectionShapes = coreSectionShapes,
   }) : _readSteps = readSteps,
-       _handlers = handlers;
+       _handlers = handlers,
+       _sectionShapes = sectionShapes;
 
   final Map<String, RegisteredCheck> _checks;
   final Map<String, RegisteredReadStep> _readSteps;
   final Map<String, HandlerSpec> _handlers;
+  final Set<String> _sectionShapes;
+
+  Set<String> get sectionShapes => _sectionShapes;
+
+  bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
 
   RegisteredCheck? operator [](String name) => _checks[name];
 
@@ -338,7 +346,7 @@ class CheckRegistry {
           _readSteps.containsKey(h.name) ||
           nextHandlers.containsKey(h.name)) {
         throw FormatException(
-          'Duplicate or shadowing workflow handler registration "${h.name}".',
+          '[modules.shadow] Duplicate or shadowing workflow handler registration "${h.name}".',
         );
       }
       nextHandlers[h.name] = h;
@@ -347,6 +355,7 @@ class CheckRegistry {
       _checks,
       readSteps: _readSteps,
       handlers: Map<String, HandlerSpec>.unmodifiable(nextHandlers),
+      sectionShapes: _sectionShapes,
     );
   }
 
@@ -557,450 +566,538 @@ class CheckRegistry {
   }
 }
 
-final CheckRegistry defaultCheckRegistry = CheckRegistry(
-  {
-    'structuralValid': RegisteredCheck(
-      nonNegatable: true,
-      snapshot: (ctx) {
-        final stored = ctx.graph.byId[ctx.id]!;
-        final replay = inspectRecordIntegrity(
-          stored.item,
-          ctx.graph.codec,
-          planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
+const Set<String> coreSectionShapes = {
+  'prose',
+  'designBlocks',
+  'bulletList',
+  'ratedBulletList',
+  'labeledFields',
+  'triageChecklist',
+  'designDetail',
+};
+
+const Set<String> shippedDefaultSectionShapes = {'openQuestions'};
+
+const List<String> v1DefaultModuleIds = ['cycles', 'default'];
+
+const List<WorkflowModule> shippedModuleCatalog = [
+  WorkflowModule(id: 'cycles'),
+  WorkflowModule(id: 'default'),
+];
+
+final CheckRegistry coreCheckRegistry = CheckRegistry({
+  'structuralValid': RegisteredCheck(
+    nonNegatable: true,
+    snapshot: (ctx) {
+      final stored = ctx.graph.byId[ctx.id]!;
+      final replay = inspectRecordIntegrity(
+        stored.item,
+        ctx.graph.codec,
+        planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
+      );
+      return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
+    },
+  ),
+  'locksMatchLatestPass': RegisteredCheck(
+    nonNegatable: true,
+    replay: (ctx) {
+      final passFieldName = _findFieldByKind(
+        ctx.workflow,
+        EvidenceKind.passPosition,
+      );
+      final passRef = passFieldName == null ? null : ctx.event[passFieldName];
+      if (passRef is! int ||
+          ctx.latestPassPosition == null ||
+          passRef != ctx.latestPassPosition) {
+        return Diagnostic(
+          location: ctx.id,
+          field: ctx.fieldLabel,
+          rule: 'evidence.pass_ref',
+          reason:
+              'Action "${ctx.action}" at event ${ctx.position} references pass "$passRef", expected ${ctx.latestPassPosition}.',
+          repair: 'Reference the exact one-based position of the immediately preceding pass.',
         );
-        return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
-      },
-    ),
-    'distinctReviewer': RegisteredCheck(
-      nonNegatable: true,
-      replay: (ctx) {
-        if (ctx.lastAuthor != null && ctx.actor == ctx.lastAuthor) {
-          return Diagnostic(
-            location: ctx.id,
-            field: ctx.fieldLabel,
-            rule: 'evidence.self_review',
-            reason:
-                'Reviewer (${ctx.actor.person}, ${ctx.actor.agent}) matches latest author at event ${ctx.position}.',
-            repair:
-                'Have a distinct person or agent review and pass the proposal.',
-          );
-        }
-        return null;
-      },
-      snapshot: (ctx) {
-        final replay = ctx.graph.replays[ctx.id];
-        if (ctx.actor != null &&
-            replay?.lastAuthor != null &&
-            ctx.actor == replay!.lastAuthor) {
-          return Diagnostic(
-            location: ctx.id,
-            field: 'person',
-            rule: 'evidence.self_review',
-            reason:
-                'Self-review refused: actor (${ctx.actor!.person}, ${ctx.actor!.agent}) authored or submitted the latest revision.',
-            repair:
-                'Have another person or agent review and pass the proposal.',
-          );
-        }
-        return null;
-      },
-    ),
-    'noBlockingQuestions': RegisteredCheck(
-      stateInvariant: true,
-      snapshot: (ctx) {
-        final kindSpec = ctx.graph.kindOf(ctx.id);
-        final qSpec = kindSpec.openQuestionsSection;
-        if (qSpec == null) return null;
-        final body = ctx.graph.byId[ctx.id]!.item.sections[qSpec.name];
-        if (body == null) return null;
-        if (validateOpenQuestions(body)) {
-          return Diagnostic(
-            location: ctx.id,
-            field: qSpec.name,
-            rule: 'states.blocking_questions',
-            reason:
-                'Cannot run "${ctx.action}" on "${ctx.id}" while blocking open questions remain.',
-            repair: 'Resolve and remove all [blocking] questions before continuing.',
-          );
-        }
-        return null;
-      },
-    ),
-    'locksMatchLatestPass': RegisteredCheck(
-      nonNegatable: true,
-      replay: (ctx) {
-        final passFieldName = _findFieldByKind(
-          ctx.workflow,
-          EvidenceKind.passPosition,
+      }
+      return null;
+    },
+    snapshot: (ctx) {
+      final stored = ctx.graph.byId[ctx.id]!;
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      final replay = ctx.graph.replays[ctx.id];
+      final currentLocks = parseLocksMap(
+        stored.item.fields['locks'],
+        kindSpec,
+        ctx.graph.workflow,
+      );
+      final computed = ctx.graph.codec.computeLocks(stored.item);
+      if (currentLocks == null ||
+          replay?.latestPassLocks == null ||
+          !lockMapsEqual(currentLocks, replay!.latestPassLocks!) ||
+          !lockMapsEqual(currentLocks, computed)) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'locks',
+          rule: 'digests.pass_mismatch',
+          reason: 'Plan locks do not match the latest passing review.',
+          repair: 'Revise the plan and obtain a fresh pass.',
         );
-        final passRef = passFieldName == null ? null : ctx.event[passFieldName];
-        if (passRef is! int ||
-            ctx.latestPassPosition == null ||
-            passRef != ctx.latestPassPosition) {
-          return Diagnostic(
-            location: ctx.id,
-            field: ctx.fieldLabel,
-            rule: 'evidence.pass_ref',
-            reason:
-                'Action "${ctx.action}" at event ${ctx.position} references pass "$passRef", expected ${ctx.latestPassPosition}.',
-            repair: 'Reference the exact one-based position of the immediately preceding pass.',
-          );
-        }
-        return null;
-      },
-      snapshot: (ctx) {
-        final stored = ctx.graph.byId[ctx.id]!;
-        final kindSpec = ctx.graph.kindOf(ctx.id);
-        final replay = ctx.graph.replays[ctx.id];
-        final currentLocks = parseLocksMap(
-          stored.item.fields['locks'],
-          kindSpec,
-          ctx.graph.workflow,
+      }
+      return null;
+    },
+  ),
+  'immediatelyAfterPass': RegisteredCheck(
+    nonNegatable: true,
+    replay: (ctx) {
+      if (ctx.latestPassPosition == null ||
+          ctx.position != ctx.latestPassPosition! + 1) {
+        return Diagnostic(
+          location: ctx.id,
+          field: ctx.fieldLabel,
+          rule: 'evidence.pass_order',
+          reason:
+              'Action "${ctx.action}" at event ${ctx.position} must immediately follow the latest pass event.',
+          repair: 'Re-submit and obtain a fresh pass before accepting.',
         );
-        final computed = ctx.graph.codec.computeLocks(stored.item);
-        if (currentLocks == null ||
-            replay?.latestPassLocks == null ||
-            !lockMapsEqual(currentLocks, replay!.latestPassLocks!) ||
-            !lockMapsEqual(currentLocks, computed)) {
+      }
+      return null;
+    },
+    snapshot: (ctx) {
+      final stored = ctx.graph.byId[ctx.id]!;
+      final replay = ctx.graph.replays[ctx.id];
+      final historyLen = (stored.item.fields['history'] as List).length;
+      if (replay?.latestPassPosition == null ||
+          replay!.latestPassPosition != historyLen) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'history',
+          rule: 'evidence.pass_order',
+          reason:
+              'Cannot run "${ctx.action}" on "${ctx.id}" because events occurred after the latest pass.',
+          repair: 'Obtain a fresh pass before continuing.',
+        );
+      }
+      return null;
+    },
+  ),
+  'terminalConfirm': RegisteredCheck(
+    requiresInteractiveTerminal: true,
+    nonNegatable: true,
+    snapshot: (ctx) {
+      if (ctx.terminal != null && !ctx.terminal!.interactive) {
+        return Diagnostic(
+          location: ctx.id,
+          rule: 'commands.terminal_required',
+          reason:
+              'Action "${ctx.action}" requires an interactive terminal; non-terminal stdin is refused.',
+          repair:
+              'Run "dandori ${ctx.action} ${ctx.id}" interactively at a terminal.',
+        );
+      }
+      return null;
+    },
+  ),
+  'noBlockedAncestor': RegisteredCheck(
+    snapshot: (ctx) {
+      if (ctx.graph.hasBlockedAncestor(ctx.id)) {
+        return Diagnostic(
+          location: ctx.id,
+          rule: 'states.blocked_ancestor',
+          reason:
+              'Cannot run "${ctx.action}" on "${ctx.id}" while an ancestor is blocked.',
+          repair: 'Resume the blocked ancestor before continuing.',
+        );
+      }
+      return null;
+    },
+  ),
+  'allDependenciesDone': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final deps = (ctx.graph.byId[ctx.id]!.item.fields['depends'] as List)
+          .cast<String>();
+      for (final depId in deps) {
+        if (!ctx.graph.byId.containsKey(depId)) continue;
+        final depKind = ctx.graph.kindOf(depId);
+        final depStatus = ctx.graph.statusOf(depId);
+        if (depKind.doneStatus == null || depStatus != depKind.doneStatus) {
+          final expected = depKind.doneStatus == null
+              ? 'a completed status'
+              : '"${depKind.doneStatus}"';
           return Diagnostic(
             location: ctx.id,
-            field: 'locks',
-            rule: 'digests.pass_mismatch',
-            reason: 'Plan locks do not match the latest passing review.',
-            repair: 'Revise the plan and obtain a fresh pass.',
-          );
-        }
-        return null;
-      },
-    ),
-    'immediatelyAfterPass': RegisteredCheck(
-      nonNegatable: true,
-      replay: (ctx) {
-        if (ctx.latestPassPosition == null ||
-            ctx.position != ctx.latestPassPosition! + 1) {
-          return Diagnostic(
-            location: ctx.id,
-            field: ctx.fieldLabel,
-            rule: 'evidence.pass_order',
+            field: 'depends',
+            rule: 'graph.unfinished_dependency',
             reason:
-                'Action "${ctx.action}" at event ${ctx.position} must immediately follow the latest pass event.',
-            repair: 'Re-submit and obtain a fresh pass before accepting.',
-          );
-        }
-        return null;
-      },
-      snapshot: (ctx) {
-        final stored = ctx.graph.byId[ctx.id]!;
-        final replay = ctx.graph.replays[ctx.id];
-        final historyLen = (stored.item.fields['history'] as List).length;
-        if (replay?.latestPassPosition == null ||
-            replay!.latestPassPosition != historyLen) {
-          return Diagnostic(
-            location: ctx.id,
-            field: 'history',
-            rule: 'evidence.pass_order',
-            reason:
-                'Cannot run "${ctx.action}" on "${ctx.id}" because events occurred after the latest pass.',
-            repair: 'Obtain a fresh pass before continuing.',
-          );
-        }
-        return null;
-      },
-    ),
-    'terminalConfirm': RegisteredCheck(
-      requiresInteractiveTerminal: true,
-      nonNegatable: true,
-      snapshot: (ctx) {
-        if (ctx.terminal != null && !ctx.terminal!.interactive) {
-          return Diagnostic(
-            location: ctx.id,
-            rule: 'commands.terminal_required',
-            reason:
-                'Action "${ctx.action}" requires an interactive terminal; non-terminal stdin is refused.',
+                'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not $expected.',
             repair:
-                'Run "dandori ${ctx.action} ${ctx.id}" interactively at a terminal.',
+                'Complete "$depId" before running "${ctx.action}" on "${ctx.id}".',
           );
         }
-        return null;
-      },
-    ),
-    'noBlockedAncestor': RegisteredCheck(
-      snapshot: (ctx) {
-        if (ctx.graph.hasBlockedAncestor(ctx.id)) {
+      }
+      return null;
+    },
+  ),
+  'parentChildrenComplete': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      if (kindSpec.allowedChildren.isEmpty) return null;
+      final stored = ctx.graph.byId[ctx.id];
+      if (stored != null) {
+        final releasedIds = releasedChildIdsOf(stored.item);
+        if (releasedIds != null) {
+          final missing = [
+            for (final cid in releasedIds)
+              if (!ctx.graph.byId.containsKey(cid)) cid,
+          ];
+          if (missing.isNotEmpty) {
+            return Diagnostic(
+              location: ctx.id,
+              field: 'status',
+              rule: 'graph.missing_released_child',
+              reason:
+                  '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
+              repair:
+                  'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
+            );
+          }
+        }
+      }
+      final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
+      if (children.isEmpty) {
+        final doneLabel = kindSpec.doneStatus == null
+            ? 'completed'
+            : '"${kindSpec.doneStatus}"';
+        return Diagnostic(
+          location: ctx.id,
+          field: 'status',
+          rule: 'graph.no_done_child',
+          reason:
+              '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one $doneLabel child.',
+          repair:
+              'Create and complete at least one child under "${ctx.id}", or close it.',
+        );
+      }
+      var doneCount = 0;
+      for (final childId in children) {
+        if (!ctx.graph.byId.containsKey(childId)) continue;
+        final childKind = ctx.graph.kindOf(childId);
+        final childStatus = ctx.graph.statusOf(childId);
+        if (childKind.isLive(childStatus)) {
           return Diagnostic(
             location: ctx.id,
-            rule: 'states.blocked_ancestor',
+            field: 'status',
+            rule: 'graph.live_child',
             reason:
-                'Cannot run "${ctx.action}" on "${ctx.id}" while an ancestor is blocked.',
-            repair: 'Resume the blocked ancestor before continuing.',
+                '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+            repair:
+                'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
           );
         }
-        return null;
-      },
-    ),
-    'allDependenciesDone': RegisteredCheck(
-      stateInvariant: true,
-      snapshot: (ctx) {
-        final deps = (ctx.graph.byId[ctx.id]!.item.fields['depends'] as List)
+        if (childKind.doneStatus != null &&
+            childStatus == childKind.doneStatus) {
+          doneCount++;
+        }
+      }
+      if (doneCount == 0) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'status',
+          rule: 'graph.no_done_child',
+          reason:
+              'Every child of "${kindSpec.name}" "${ctx.id}" was dropped; "${ctx.action}" requires at least one completed child.',
+          repair:
+              'Add and finish a child under "${ctx.id}", or drop "${ctx.id}".',
+        );
+      }
+      return null;
+    },
+  ),
+  'noLiveChildren': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      if (kindSpec.allowedChildren.isEmpty) return null;
+      for (final childId
+          in ctx.graph.childrenByParent[ctx.id] ?? const <String>[]) {
+        if (!ctx.graph.byId.containsKey(childId)) continue;
+        final childKind = ctx.graph.kindOf(childId);
+        final childStatus = ctx.graph.statusOf(childId);
+        if (childKind.isLive(childStatus)) {
+          return Diagnostic(
+            location: ctx.id,
+            field: 'status',
+            rule: 'graph.live_child',
+            reason:
+                '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
+            repair:
+                'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
+          );
+        }
+      }
+      return null;
+    },
+  ),
+  'noLiveDependants': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final sortedIds = ctx.graph.byId.keys.toList()..sort();
+      for (final otherId in sortedIds) {
+        if (otherId == ctx.id) continue;
+        final otherKind = ctx.graph.kindOf(otherId);
+        if (!otherKind.isLive(ctx.graph.statusOf(otherId))) continue;
+        final deps = (ctx.graph.byId[otherId]!.item.fields['depends'] as List)
             .cast<String>();
-        for (final depId in deps) {
-          if (!ctx.graph.byId.containsKey(depId)) continue;
-          final depKind = ctx.graph.kindOf(depId);
-          final depStatus = ctx.graph.statusOf(depId);
-          if (depKind.doneStatus == null || depStatus != depKind.doneStatus) {
-            final expected = depKind.doneStatus == null
-                ? 'a completed status'
-                : '"${depKind.doneStatus}"';
-            return Diagnostic(
-              location: ctx.id,
-              field: 'depends',
-              rule: 'graph.unfinished_dependency',
-              reason:
-                  'Item "${ctx.id}" depends on "$depId" which is "$depStatus", not $expected.',
-              repair:
-                  'Complete "$depId" before running "${ctx.action}" on "${ctx.id}".',
-            );
-          }
-        }
-        return null;
-      },
-    ),
-    'parentChildrenComplete': RegisteredCheck(
-      stateInvariant: true,
-      snapshot: (ctx) {
-        final kindSpec = ctx.graph.kindOf(ctx.id);
-        if (kindSpec.allowedChildren.isEmpty) return null;
-        final stored = ctx.graph.byId[ctx.id];
-        if (stored != null) {
-          final releasedIds = releasedChildIdsOf(stored.item);
-          if (releasedIds != null) {
-            final missing = [
-              for (final cid in releasedIds)
-                if (!ctx.graph.byId.containsKey(cid)) cid,
-            ];
-            if (missing.isNotEmpty) {
-              return Diagnostic(
-                location: ctx.id,
-                field: 'status',
-                rule: 'graph.missing_released_child',
-                reason:
-                    '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
-                repair:
-                    'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
-              );
-            }
-          }
-        }
-        final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
-        if (children.isEmpty) {
-          final doneLabel = kindSpec.doneStatus == null
-              ? 'completed'
-              : '"${kindSpec.doneStatus}"';
+        if (deps.contains(ctx.id)) {
           return Diagnostic(
             location: ctx.id,
-            field: 'status',
-            rule: 'graph.no_done_child',
-            reason:
-                '"${kindSpec.name}" "${ctx.id}" has no children; "${ctx.action}" requires at least one $doneLabel child.',
+            field: 'depends',
+            rule: 'graph.live_dependant',
+            reason: 'Live item "$otherId" still depends on "${ctx.id}".',
             repair:
-                'Create and complete at least one child under "${ctx.id}", or close it.',
+                'Drop or finish "$otherId" before running "${ctx.action}" on "${ctx.id}".',
           );
         }
-        var doneCount = 0;
-        for (final childId in children) {
-          if (!ctx.graph.byId.containsKey(childId)) continue;
-          final childKind = ctx.graph.kindOf(childId);
-          final childStatus = ctx.graph.statusOf(childId);
-          if (childKind.isLive(childStatus)) {
-            return Diagnostic(
-              location: ctx.id,
-              field: 'status',
-              rule: 'graph.live_child',
-              reason:
-                  '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
-              repair:
-                  'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
-            );
-          }
-          if (childKind.doneStatus != null &&
-              childStatus == childKind.doneStatus) {
-            doneCount++;
-          }
-        }
-        if (doneCount == 0) {
-          return Diagnostic(
-            location: ctx.id,
-            field: 'status',
-            rule: 'graph.no_done_child',
-            reason:
-                'Every child of "${kindSpec.name}" "${ctx.id}" was dropped; "${ctx.action}" requires at least one completed child.',
-            repair:
-                'Add and finish a child under "${ctx.id}", or drop "${ctx.id}".',
-          );
-        }
-        return null;
-      },
-    ),
-    'noLiveChildren': RegisteredCheck(
-      stateInvariant: true,
-      snapshot: (ctx) {
-        final kindSpec = ctx.graph.kindOf(ctx.id);
-        if (kindSpec.allowedChildren.isEmpty) return null;
-        for (final childId
-            in ctx.graph.childrenByParent[ctx.id] ?? const <String>[]) {
-          if (!ctx.graph.byId.containsKey(childId)) continue;
-          final childKind = ctx.graph.kindOf(childId);
-          final childStatus = ctx.graph.statusOf(childId);
-          if (childKind.isLive(childStatus)) {
-            return Diagnostic(
-              location: ctx.id,
-              field: 'status',
-              rule: 'graph.live_child',
-              reason:
-                  '"${kindSpec.name}" "${ctx.id}" still has live child "$childId" (status "$childStatus").',
-              repair:
-                  'Finish or drop live child "$childId" before running "${ctx.action}" on "${ctx.id}".',
-            );
-          }
-        }
-        return null;
-      },
-    ),
-    'noLiveDependants': RegisteredCheck(
-      stateInvariant: true,
-      snapshot: (ctx) {
-        final sortedIds = ctx.graph.byId.keys.toList()..sort();
-        for (final otherId in sortedIds) {
-          if (otherId == ctx.id) continue;
-          final otherKind = ctx.graph.kindOf(otherId);
-          if (!otherKind.isLive(ctx.graph.statusOf(otherId))) continue;
-          final deps = (ctx.graph.byId[otherId]!.item.fields['depends'] as List)
-              .cast<String>();
-          if (deps.contains(ctx.id)) {
-            return Diagnostic(
-              location: ctx.id,
-              field: 'depends',
-              rule: 'graph.live_dependant',
-              reason: 'Live item "$otherId" still depends on "${ctx.id}".',
-              repair:
-                  'Drop or finish "$otherId" before running "${ctx.action}" on "${ctx.id}".',
-            );
-          }
-        }
-        return null;
-      },
-    ),
-    'reviewVerdict': RegisteredCheck(
-      nonNegatable: true,
-      requiresCycleOnSourceStep: true,
-      replay: replayReviewVerdict,
-      prepare: prepareReviewVerdict,
-    ),
-    'reviewCycleSubmit': RegisteredCheck(
-      nonNegatable: true,
-      requiresCycleOnTargetStep: true,
-      requiresOptionalStructuredField: true,
-      replay: replayReviewCycleSubmit,
-      prepare: prepareReviewCycleSubmit,
-    ),
-    'reviewCycleVerdict': RegisteredCheck(
-      nonNegatable: true,
-      requiresCycleOnSourceStep: true,
-      replay: replayReviewCycleVerdict,
-    ),
-    'reviewAdvice': RegisteredCheck(
-      nonNegatable: true,
-      augmentPrompt: augmentAcceptWithReviewAdvice,
-    ),
-    'proposalPolicy': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayProposalPolicy,
-      prepare: prepareProposalPolicy,
-    ),
-    'belowAcceptanceMinimum': RegisteredCheck(
-      snapshot: checkBelowAcceptanceMinimum,
-    ),
-    'proposalAcceptancePolicy': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayProposalAcceptancePolicy,
-      augmentPrompt: augmentAcceptWithProposalPolicy,
-    ),
-    'needsCodeAcceptance': RegisteredCheck(snapshot: checkNeedsCodeAcceptance),
-    'codeReviewAcceptance': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayCodeReviewAcceptance,
-      prepareApprovalAsync: prepareCodeReviewAcceptanceAsync,
-    ),
-    'codeReviewSubmit': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayCodeReviewSubmit,
-      prepareAsync: prepareCodeReviewSubmitAsync,
-    ),
-    'codeReviewVerdict': RegisteredCheck(
-      nonNegatable: true,
-      requiresCycleOnSourceStep: true,
-      replay: replayCodeReviewVerdict,
-      prepareAsync: prepareCodeReviewVerdictAsync,
-    ),
-    'codeReviewReassign': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayCodeReviewReassign,
-      prepare: prepareCodeReviewReassign,
-    ),
-    'codeReviewAuthorize': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayCodeReviewAuthorize,
-    ),
-    'codeReviewRevise': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayCodeReviewRevise,
-    ),
-    'codeReviewFinish': RegisteredCheck(
-      nonNegatable: true,
-      replay: replayCodeReviewFinish,
-      prepareAsync: prepareCodeReviewFinishAsync,
-    ),
-    'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
-    'testLockManifest': RegisteredCheck(
-      nonNegatable: true,
-      snapshot: checkTestLockManifestSnapshot,
-      replay: replayTestLockManifest,
-      prepareAsync: prepareTestLockManifestAsync,
-    ),
-    'testLockGrant': RegisteredCheck(
-      nonNegatable: true,
-      snapshot: checkTestLockGrantSnapshot,
-      replay: replayTestLockGrant,
-      prepareApprovalAsync: prepareTestLockGrantAsync,
-    ),
-    'testLockUpgrade': RegisteredCheck(
-      nonNegatable: true,
-      snapshot: checkTestLockUpgradeSnapshot,
-      replay: replayTestLockUpgrade,
-      prepareAsync: prepareTestLockUpgradeAsync,
-    ),
-    'ancestorTestLocked': RegisteredCheck(
-      nonNegatable: true,
-      stateInvariant: true,
-      snapshot: checkAncestorTestLocked,
-    ),
-    'testLocked': RegisteredCheck(
-      nonNegatable: true,
-      stateInvariant: true,
-      snapshot: checkTestLocked,
-    ),
-  },
-  readSteps: {
-    'reviewPacket': RegisteredReadStep(
-      run: runReviewPacketReadStep,
-      description: 'Generate the review packet for a submitted item.',
-    ),
-    'codeReviewPacket': RegisteredReadStep(
-      run: runCodeReviewPacketReadStep,
-      description: 'Generate the code review packet for a submitted item.',
-      reviewerOption: 'reviewer',
-    ),
-  },
+      }
+      return null;
+    },
+  ),
+});
+
+final Map<String, RegisteredCheck> _shippedCyclesChecks = {
+  'reviewCycleSubmit': RegisteredCheck(
+    nonNegatable: true,
+    requiresCycleOnTargetStep: true,
+    requiresOptionalStructuredField: true,
+    replay: replayReviewCycleSubmit,
+    prepare: prepareReviewCycleSubmit,
+  ),
+  'reviewCycleVerdict': RegisteredCheck(
+    nonNegatable: true,
+    requiresCycleOnSourceStep: true,
+    replay: replayReviewCycleVerdict,
+  ),
+};
+
+final Map<String, RegisteredCheck> _shippedDefaultChecks = {
+  'distinctReviewer': RegisteredCheck(
+    nonNegatable: true,
+    replay: (ctx) {
+      if (ctx.lastAuthor != null && ctx.actor == ctx.lastAuthor) {
+        return Diagnostic(
+          location: ctx.id,
+          field: ctx.fieldLabel,
+          rule: 'evidence.self_review',
+          reason:
+              'Reviewer (${ctx.actor.person}, ${ctx.actor.agent}) matches latest author at event ${ctx.position}.',
+          repair:
+              'Have a distinct person or agent review and pass the proposal.',
+        );
+      }
+      return null;
+    },
+    snapshot: (ctx) {
+      final replay = ctx.graph.replays[ctx.id];
+      if (ctx.actor != null &&
+          replay?.lastAuthor != null &&
+          ctx.actor == replay!.lastAuthor) {
+        return Diagnostic(
+          location: ctx.id,
+          field: 'person',
+          rule: 'evidence.self_review',
+          reason:
+              'Self-review refused: actor (${ctx.actor!.person}, ${ctx.actor!.agent}) authored or submitted the latest revision.',
+          repair: 'Have another person or agent review and pass the proposal.',
+        );
+      }
+      return null;
+    },
+  ),
+  'noBlockingQuestions': RegisteredCheck(
+    stateInvariant: true,
+    snapshot: (ctx) {
+      final kindSpec = ctx.graph.kindOf(ctx.id);
+      final qSpec = kindSpec.openQuestionsSection;
+      if (qSpec == null) return null;
+      final body = ctx.graph.byId[ctx.id]!.item.sections[qSpec.name];
+      if (body == null) return null;
+      if (validateOpenQuestions(body)) {
+        return Diagnostic(
+          location: ctx.id,
+          field: qSpec.name,
+          rule: 'states.blocking_questions',
+          reason:
+              'Cannot run "${ctx.action}" on "${ctx.id}" while blocking open questions remain.',
+          repair:
+              'Resolve and remove all [blocking] questions before continuing.',
+        );
+      }
+      return null;
+    },
+  ),
+  'reviewVerdict': RegisteredCheck(
+    nonNegatable: true,
+    requiresCycleOnSourceStep: true,
+    replay: replayReviewVerdict,
+    prepare: prepareReviewVerdict,
+  ),
+  'reviewAdvice': RegisteredCheck(
+    nonNegatable: true,
+    augmentPrompt: augmentAcceptWithReviewAdvice,
+  ),
+  'proposalPolicy': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayProposalPolicy,
+    prepare: prepareProposalPolicy,
+  ),
+  'belowAcceptanceMinimum': RegisteredCheck(
+    snapshot: checkBelowAcceptanceMinimum,
+  ),
+  'proposalAcceptancePolicy': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayProposalAcceptancePolicy,
+    augmentPrompt: augmentAcceptWithProposalPolicy,
+  ),
+  'needsCodeAcceptance': RegisteredCheck(snapshot: checkNeedsCodeAcceptance),
+  'codeReviewAcceptance': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayCodeReviewAcceptance,
+    prepareApprovalAsync: prepareCodeReviewAcceptanceAsync,
+  ),
+  'codeReviewSubmit': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayCodeReviewSubmit,
+    prepareAsync: prepareCodeReviewSubmitAsync,
+  ),
+  'codeReviewVerdict': RegisteredCheck(
+    nonNegatable: true,
+    requiresCycleOnSourceStep: true,
+    replay: replayCodeReviewVerdict,
+    prepareAsync: prepareCodeReviewVerdictAsync,
+  ),
+  'codeReviewReassign': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayCodeReviewReassign,
+    prepare: prepareCodeReviewReassign,
+  ),
+  'codeReviewAuthorize': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayCodeReviewAuthorize,
+  ),
+  'codeReviewRevise': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayCodeReviewRevise,
+  ),
+  'codeReviewFinish': RegisteredCheck(
+    nonNegatable: true,
+    replay: replayCodeReviewFinish,
+    prepareAsync: prepareCodeReviewFinishAsync,
+  ),
+  'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
+  'testLockManifest': RegisteredCheck(
+    nonNegatable: true,
+    snapshot: checkTestLockManifestSnapshot,
+    replay: replayTestLockManifest,
+    prepareAsync: prepareTestLockManifestAsync,
+  ),
+  'testLockGrant': RegisteredCheck(
+    nonNegatable: true,
+    snapshot: checkTestLockGrantSnapshot,
+    replay: replayTestLockGrant,
+    prepareApprovalAsync: prepareTestLockGrantAsync,
+  ),
+  'testLockUpgrade': RegisteredCheck(
+    nonNegatable: true,
+    snapshot: checkTestLockUpgradeSnapshot,
+    replay: replayTestLockUpgrade,
+    prepareAsync: prepareTestLockUpgradeAsync,
+  ),
+  'ancestorTestLocked': RegisteredCheck(
+    nonNegatable: true,
+    stateInvariant: true,
+    snapshot: checkAncestorTestLocked,
+  ),
+  'testLocked': RegisteredCheck(
+    nonNegatable: true,
+    stateInvariant: true,
+    snapshot: checkTestLocked,
+  ),
+};
+
+final Map<String, RegisteredReadStep> _shippedDefaultReadSteps = {
+  'reviewPacket': RegisteredReadStep(
+    run: runReviewPacketReadStep,
+    description: 'Generate the review packet for a submitted item.',
+  ),
+  'codeReviewPacket': RegisteredReadStep(
+    run: runCodeReviewPacketReadStep,
+    description: 'Generate the code review packet for a submitted item.',
+    reviewerOption: 'reviewer',
+  ),
+};
+
+/// Builds a frozen [CheckRegistry] from [coreCheckRegistry] plus [selected]
+/// workflow modules in selection order, rejecting collisions within each
+/// namespace.
+CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
+  final checks = Map<String, RegisteredCheck>.from(coreCheckRegistry._checks);
+  final readSteps = Map<String, RegisteredReadStep>.from(
+    coreCheckRegistry._readSteps,
+  );
+  final shapes = Set<String>.from(coreCheckRegistry._sectionShapes);
+
+  void addChecks(String moduleId, Map<String, RegisteredCheck> entries) {
+    for (final entry in entries.entries) {
+      if (checks.containsKey(entry.key)) {
+        throw FormatException(
+          '[modules.duplicate_owner] Duplicate check "${entry.key}" registered by module "$moduleId".',
+        );
+      }
+      checks[entry.key] = entry.value;
+    }
+  }
+
+  void addReadSteps(String moduleId, Map<String, RegisteredReadStep> entries) {
+    for (final entry in entries.entries) {
+      if (readSteps.containsKey(entry.key)) {
+        throw FormatException(
+          '[modules.duplicate_owner] Duplicate read step "${entry.key}" registered by module "$moduleId".',
+        );
+      }
+      readSteps[entry.key] = entry.value;
+    }
+  }
+
+  void addShapes(String moduleId, Iterable<String> names) {
+    for (final name in names) {
+      if (!shapes.add(name)) {
+        throw FormatException(
+          '[modules.duplicate_owner] Duplicate section shape "$name" registered by module "$moduleId".',
+        );
+      }
+    }
+  }
+
+  for (final module in selected) {
+    if (module.id == 'cycles') {
+      addChecks(module.id, _shippedCyclesChecks);
+    } else if (module.id == 'default') {
+      addChecks(module.id, _shippedDefaultChecks);
+      addReadSteps(module.id, _shippedDefaultReadSteps);
+      addShapes(module.id, shippedDefaultSectionShapes);
+    }
+    addShapes(module.id, module.sectionValidators.keys);
+  }
+
+  return CheckRegistry(
+    Map<String, RegisteredCheck>.unmodifiable(checks),
+    readSteps: Map<String, RegisteredReadStep>.unmodifiable(readSteps),
+    sectionShapes: Set<String>.unmodifiable(shapes),
+  );
+}
+
+final CheckRegistry defaultCheckRegistry = buildRegistryForModules(
+  shippedModuleCatalog,
 );
 
 String? _findFieldByKind(Workflow workflow, EvidenceKind kind) {
