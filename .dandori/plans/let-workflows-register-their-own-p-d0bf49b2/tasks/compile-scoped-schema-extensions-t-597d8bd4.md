@@ -2,7 +2,7 @@
 format: 2
 id: "t-597d8bd41a89cbce2b026e50c10fee29"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Compile scoped schema extensions"
 parent: "s-849e27852ef5ab24478c2f2c06f82a86"
 depends: ["t-4c32e7b7baba92e4c801873782a984a7"]
@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:03Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:24Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:19Z","section":"Acceptance"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T00:55:51Z"}
 complexity: "complex"
-seal: {"metadata":"82c549be82e0f2924b542bdc00cf555b1c08945e91d5fbcca792d817cc86c651","structure":"f1894a81d90cde4c3a79987082d281eb8432bc9b5501c865a58b2b0dd5016434","Triage":"833cc8032b71bcdc1fb1409e2bd7fb0f75e2e8eb96bdec43655ce5daef5ad735","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"54401374100e094f2904be1262dc0b3fbf06e785fa20c755a121ef4520888b00","Acceptance":"a89e6b416da504a924d187f917f7eedf53111f1fe415c39435739179640a58ee","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"d444cac3bb74f9b2c1806c4586c3467fdfbcb273e0df1bedd5351892ca13df21","structure":"f1894a81d90cde4c3a79987082d281eb8432bc9b5501c865a58b2b0dd5016434","Triage":"833cc8032b71bcdc1fb1409e2bd7fb0f75e2e8eb96bdec43655ce5daef5ad735","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"54401374100e094f2904be1262dc0b3fbf06e785fa20c755a121ef4520888b00","Acceptance":"a89e6b416da504a924d187f917f7eedf53111f1fe415c39435739179640a58ee","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Compile scoped schema extensions
 

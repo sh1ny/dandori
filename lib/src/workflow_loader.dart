@@ -11,6 +11,7 @@ import 'core/checks.dart';
 import 'core/modules.dart';
 import 'default_workflow_bundle.dart';
 import 'engine.dart';
+import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
 import 'test_lock.dart';
 import 'types.dart';
@@ -296,6 +297,7 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     root,
     allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
     knownChecks: effectiveBaseRegistry,
+    selectedModules: selectedModules,
   );
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
@@ -351,6 +353,7 @@ compileWorkflowNodeAsync(
     policySources: policySources,
     allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
     knownChecks: effectiveBaseRegistry,
+    selectedModules: selectedModules,
   );
   final parsed = compiler.compile();
   final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
@@ -402,6 +405,7 @@ compileWorkflowNodeForSetup(
     policySources: policySources,
     allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
     knownChecks: effectiveBaseRegistry,
+    selectedModules: selectedModules,
   );
   final parsed = compiler.compile();
   return resolveWorkflowSkills(parsed.workflow, resources);
@@ -724,12 +728,14 @@ class _WorkflowCompiler {
     this.policySources = const [],
     this.allowedSectionShapes = coreSectionShapes,
     this.knownChecks,
+    this.selectedModules = const [],
   });
 
   final YamlMapNode root;
   final List<({String name, String sha256})> policySources;
   final Set<String> allowedSectionShapes;
   final CheckRegistry? knownChecks;
+  final List<WorkflowModule> selectedModules;
 
   Never _fail(YamlNode node, String message) {
     throw FormatException('${node.location}: $message');
@@ -1112,7 +1118,63 @@ class _WorkflowCompiler {
   }
 
   _CompiledIntermediate compile() {
-    _checkClosedKeys(root, _workflowTopLevelKeys, 'workflow document');
+    final moduleFieldOwners =
+        <
+          String,
+          ({String moduleId, Object? Function(ModuleSchemaNode) decoder})
+        >{};
+    for (final module in selectedModules) {
+      for (final entry in module.workflowFields.entries) {
+        final key = entry.key;
+        if (_workflowTopLevelKeys.contains(key) ||
+            moduleFieldOwners.containsKey(key)) {
+          _failAt(
+            root.sourceName,
+            root.lineOf(key),
+            '[modules.duplicate_owner] Duplicate workflow field "$key" registered by module "${module.id}".',
+          );
+        }
+        moduleFieldOwners[key] = (moduleId: module.id, decoder: entry.value);
+      }
+    }
+    final allowedTopLevelKeys = {
+      ..._workflowTopLevelKeys,
+      ...moduleFieldOwners.keys,
+    };
+    for (final key in root.entries.keys) {
+      if (!allowedTopLevelKeys.contains(key)) {
+        _failAt(
+          root.sourceName,
+          root.lineOf(key),
+          '[modules.unknown_field] Unknown key "$key" in workflow document.',
+        );
+      }
+    }
+    final extensionsByModule = <String, Map<String, Object?>>{};
+    for (final entry in moduleFieldOwners.entries) {
+      final key = entry.key;
+      final owner = entry.value;
+      final node = root[key];
+      if (node == null) continue;
+      final schemaNode = ModuleSchemaNode(
+        value: node.toPlain(),
+        location: node.location,
+        path: key,
+        sourceName: node.sourceName,
+        line: node.line,
+      );
+      final decoded = owner.decoder(schemaNode);
+      if (decoded is Diagnostic) {
+        throw FormatException(
+          '[${decoded.rule}] ${decoded.location}: ${decoded.field ?? key}: ${decoded.reason}',
+        );
+      }
+      extensionsByModule.putIfAbsent(owner.moduleId, () => {})[key] = decoded;
+    }
+    final workflowExtensions = Map<String, Map<String, Object?>>.unmodifiable({
+      for (final entry in extensionsByModule.entries)
+        entry.key: Map<String, Object?>.unmodifiable(entry.value),
+    });
 
     final schemaNode = root['schema'];
     final schema = _reqInt(root, 'schema');
@@ -3904,6 +3966,7 @@ class _WorkflowCompiler {
       policySources: List<({String name, String sha256})>.unmodifiable(
         policySources,
       ),
+      extensions: workflowExtensions,
       fromYaml: true,
     );
 

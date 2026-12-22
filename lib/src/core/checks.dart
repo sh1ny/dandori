@@ -327,16 +327,23 @@ class CheckRegistry {
     Set<String> sectionShapes = coreSectionShapes,
     Map<String, Object? Function(ModuleSectionContext)> sectionValidators =
         const {},
+    List<({String moduleId, ModuleDescription description})> descriptions =
+        const [],
+    List<({String moduleId, ModuleRule rule})> primeRules = const [],
   }) : _readSteps = readSteps,
        _handlers = handlers,
        _sectionShapes = sectionShapes,
-       _sectionValidators = sectionValidators;
+       _sectionValidators = sectionValidators,
+       _descriptions = descriptions,
+       _primeRules = primeRules;
 
   final Map<String, RegisteredCheck> _checks;
   final Map<String, RegisteredReadStep> _readSteps;
   final Map<String, HandlerSpec> _handlers;
   final Set<String> _sectionShapes;
   final Map<String, Object? Function(ModuleSectionContext)> _sectionValidators;
+  final List<({String moduleId, ModuleDescription description})> _descriptions;
+  final List<({String moduleId, ModuleRule rule})> _primeRules;
 
   Set<String> get sectionShapes => _sectionShapes;
 
@@ -344,6 +351,15 @@ class CheckRegistry {
 
   Object? Function(ModuleSectionContext)? sectionValidator(String shape) =>
       _sectionValidators[shape];
+
+  List<({String moduleId, ModuleDescription description})> descriptionsFor(
+    ModuleTarget target,
+  ) => [
+    for (final entry in _descriptions)
+      if (entry.description.target == target) entry,
+  ];
+
+  List<({String moduleId, ModuleRule rule})> get primeRules => _primeRules;
 
   RegisteredCheck? operator [](String name) => _checks[name];
 
@@ -376,6 +392,8 @@ class CheckRegistry {
       handlers: Map<String, HandlerSpec>.unmodifiable(nextHandlers),
       sectionShapes: _sectionShapes,
       sectionValidators: _sectionValidators,
+      descriptions: _descriptions,
+      primeRules: _primeRules,
     );
   }
 
@@ -976,6 +994,9 @@ RegisteredReadStep _adaptModuleReadStep(ModuleReadStep step) =>
       },
     );
 
+ModuleWorkflowView workflowViewForModule(Workflow workflow) =>
+    _ImmutableWorkflowView(workflow);
+
 /// Builds a frozen [CheckRegistry] from [coreCheckRegistry] plus [selected]
 /// workflow modules in selection order, rejecting collisions within each
 /// namespace without branching on module identity.
@@ -986,6 +1007,8 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
   );
   final shapes = Set<String>.from(coreCheckRegistry._sectionShapes);
   final validators = <String, Object? Function(ModuleSectionContext)>{};
+  final descriptions = <({String moduleId, ModuleDescription description})>[];
+  final primeRules = <({String moduleId, ModuleRule rule})>[];
 
   void addChecks(String moduleId, Map<String, RegisteredCheck> entries) {
     for (final entry in entries.entries) {
@@ -1041,6 +1064,12 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       addShapes(module.id, module.sectionValidators.keys);
       validators.addAll(module.sectionValidators);
     }
+    for (final desc in module.descriptions) {
+      descriptions.add((moduleId: module.id, description: desc));
+    }
+    for (final rule in module.primeRules) {
+      primeRules.add((moduleId: module.id, rule: rule));
+    }
   }
 
   return CheckRegistry(
@@ -1051,6 +1080,13 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         Map<String, Object? Function(ModuleSectionContext)>.unmodifiable(
           validators,
         ),
+    descriptions:
+        List<({String moduleId, ModuleDescription description})>.unmodifiable(
+          descriptions,
+        ),
+    primeRules: List<({String moduleId, ModuleRule rule})>.unmodifiable(
+      primeRules,
+    ),
   );
 }
 

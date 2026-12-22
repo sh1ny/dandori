@@ -169,16 +169,23 @@ EffectiveWorkflow composeEffectiveWorkflow({
     patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
-  resolveModuleSelection(
+  final selectedModules = resolveModuleSelection(
     baseDocument: baseNode,
     catalog: [...shippedModuleCatalog, ...modules],
     defaultSelection: v1DefaultModuleIds,
   );
+  final moduleWorkflowFields = {
+    for (final m in selectedModules) ...m.workflowFields.keys,
+  };
 
   yaml_subset.YamlMapNode effectiveNode = baseNode;
   AppliedPatchSummary? patchSummary;
   if (patchNodes.isNotEmpty) {
-    patchSummary = applyPatchLayers(baseNode, patchNodes);
+    patchSummary = applyPatchLayers(
+      baseNode,
+      patchNodes,
+      moduleWorkflowFields: moduleWorkflowFields,
+    );
     effectiveNode = patchSummary.document;
   }
 

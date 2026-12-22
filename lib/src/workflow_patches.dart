@@ -97,8 +97,9 @@ YamlNode cloneYamlNode(YamlNode node) => switch (node) {
 /// operations in order to a private copy of [base].
 AppliedPatchSummary applyPatchLayers(
   YamlMapNode base,
-  List<YamlMapNode> patchDocs,
-) {
+  List<YamlMapNode> patchDocs, {
+  Set<String> moduleWorkflowFields = const {},
+}) {
   final working = cloneYamlNode(base) as YamlMapNode;
   String? lastLayer;
   int? lastOpIndex;
@@ -114,7 +115,13 @@ AppliedPatchSummary applyPatchLayers(
           '${patchDoc.sourceName}:${rawOp.line}: operation [$i] must be a mapping.',
         );
       }
-      _applyOperation(working, patchDoc.sourceName, i, rawOp);
+      _applyOperation(
+        working,
+        patchDoc.sourceName,
+        i,
+        rawOp,
+        moduleWorkflowFields: moduleWorkflowFields,
+      );
       lastLayer = patchDoc.sourceName;
       lastOpIndex = i;
       lastOpLine = rawOp.line;
@@ -161,8 +168,9 @@ void _applyOperation(
   YamlMapNode root,
   String layerName,
   int opIndex,
-  YamlMapNode opMap,
-) {
+  YamlMapNode opMap, {
+  Set<String> moduleWorkflowFields = const {},
+}) {
   Never fail(String message, [int? line]) {
     throw FormatException(
       '$layerName:${line ?? opMap.line}: Patch operation [$opIndex]: $message',
@@ -245,7 +253,20 @@ void _applyOperation(
         );
       }
       final existing = current.entries[leaf.key];
-      if (existing == null) {
+      final isModuleWorkflowField =
+          segments.length == 1 && moduleWorkflowFields.contains(leaf.key);
+      if (isModuleWorkflowField) {
+        if (existing != null && existing is! YamlScalarNode) {
+          fail(
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+          );
+        }
+        if (valueNode is! YamlScalarNode) {
+          fail('Operation "set" on "$rawPath" requires a scalar value.');
+        }
+        current.entries[leaf.key] = cloneYamlNode(valueNode);
+        current.keyLines[leaf.key] = opMap.line;
+      } else if (existing == null) {
         String? containerKey;
         if (segments.length >= 2 &&
             segments[segments.length - 2].idSelector != null) {

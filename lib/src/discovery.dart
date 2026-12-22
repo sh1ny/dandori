@@ -1,6 +1,7 @@
-import 'checks.dart';
 import 'code_review.dart';
 import 'codec.dart';
+import 'core/checks.dart';
+import 'core/modules.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
@@ -422,7 +423,11 @@ Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
   return {'id': skill.id, 'version': skill.version, 'hint': setupInstallHint};
 }
 
-Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
+Map<String, Object?> buildItemPayload(
+  GraphSnapshot graph,
+  String id, {
+  ModuleTarget target = ModuleTarget.show,
+}) {
   final stored = graph.byId[id]!;
   final item = stored.item;
   final kindSpec = graph.kindOf(id);
@@ -495,7 +500,7 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
       : triage?.effectiveLevel.id;
   final skill = buildStepSkillPayload(graph, id);
 
-  return {
+  final payload = <String, Object?>{
     'id': id,
     'revision': stored.revision,
     if (customFields.isNotEmpty) 'fields': customFields,
@@ -519,6 +524,46 @@ Map<String, Object?> buildItemPayload(GraphSnapshot graph, String id) {
     'next': guidance.text,
     if (guidance.command != null) 'command': guidance.command,
   };
+  applyModuleDescriptions(
+    payload: payload,
+    graph: graph,
+    item: item,
+    target: target,
+  );
+  return payload;
+}
+
+void applyModuleDescriptions({
+  required Map<String, Object?> payload,
+  required GraphSnapshot graph,
+  required Item item,
+  required ModuleTarget target,
+}) {
+  final registered = graph.registry.descriptionsFor(target);
+  if (registered.isEmpty) return;
+  final frozenItem = freezeItemForModule(item);
+  final workflowView = workflowViewForModule(graph.workflow);
+  final extensions = <String, Map<String, Object?>>{};
+  for (final entry in registered) {
+    final output = entry.description.describe(
+      ModuleDescribeContext(
+        target: target,
+        item: frozenItem,
+        workflow: workflowView,
+      ),
+    );
+    for (final kv in output.topLevel.entries) {
+      payload[kv.key] = kv.value;
+    }
+    if (output.namespaced.isNotEmpty) {
+      extensions
+          .putIfAbsent(entry.moduleId, () => <String, Object?>{})
+          .addAll(output.namespaced);
+    }
+  }
+  if (extensions.isNotEmpty) {
+    payload['extensions'] = extensions;
+  }
 }
 
 /// Active read command declared for an item's current format and status.
