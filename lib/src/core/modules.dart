@@ -87,6 +87,7 @@ class ModuleSchemaNode {
     required this.path,
     required this.sourceName,
     required this.line,
+    this.present = true,
   });
 
   final Object? value;
@@ -94,6 +95,7 @@ class ModuleSchemaNode {
   final String path;
   final String sourceName;
   final int line;
+  final bool present;
 }
 
 /// Pure validation input passed to module section validators.

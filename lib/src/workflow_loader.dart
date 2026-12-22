@@ -1261,6 +1261,7 @@ class _WorkflowCompiler {
         path: fullPath,
         sourceName: node?.sourceName ?? map.sourceName,
         line: node?.line ?? map.line,
+        present: node != null,
       );
       final Object? decoded;
       try {
