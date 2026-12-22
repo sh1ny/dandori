@@ -1574,7 +1574,10 @@ transitions:
       },
     );
 
-    Future<Project> withRefusals({bool Function(String)? allow}) async {
+    Future<Project> withRefusals({
+      bool Function(String)? allow,
+      bool canHold = false,
+    }) async {
       final checks = WorkflowModule(
         id: 'routing',
         checks: {
@@ -1586,12 +1589,19 @@ transitions:
           ),
         },
       );
-      return Project(
-        await loadPress(
-          yaml: gated('permit').replaceFirst('[press]', '[press, routing]'),
-          catalog: [press(), checks],
-        ),
-      );
+      var yaml = gated('permit').replaceFirst('[press]', '[press, routing]');
+      if (canHold) {
+        yaml = yaml.replaceFirst(
+          'transitions:',
+          '''  - {id: held, formatRef: article-v1, status: held, role: blocked}
+transitions:
+  - id: hold
+    command: hold
+    actor: assignee
+    edges: [{id: pause, from: queued, to: held}]''',
+        );
+      }
+      return Project(await loadPress(yaml: yaml, catalog: [press(), checks]));
     }
 
     test('active work takes priority over a gate refusal', () async {
@@ -1612,34 +1622,70 @@ transitions:
       expect(both['reason'], alone['reason']);
     });
 
+    const editor = 'another-editor';
+    Future<String> createForEditor(Project s, String edition) async {
+      final result = await s.run([
+        'create',
+        '--kind',
+        'article',
+        '--summary',
+        'Copy',
+        '--person',
+        owner,
+        '--agent',
+        author,
+        '--text-file',
+        '-',
+        '--parent',
+        edition,
+        '--assignee',
+        editor,
+      ], text: '# Copy\n\n## Desk\n\nCITY\n');
+      return data(result)['id'] as String;
+    }
+
+    test(
+      'ready work for another person takes priority over active work',
+      () async {
+        final s = Project(await loadPress());
+        final e = await create(s, 'CITY');
+        final ready = await createForEditor(s, e);
+        expect(data(await s.run(['next', '--person', editor]))['id'], ready);
+        final alone = data(await s.run(['next', '--person', owner]));
+        expect(alone['reason'], contains(owner));
+        final active = await create(s, 'CITY', parent: e);
+        await s.write('take', active, agent: author);
+        final both = data(await s.run(['next', '--person', owner]));
+        expect(both['item'], isNull);
+        expect(both['reason'], alone['reason']);
+      },
+    );
+
+    test('blocked work takes priority over a gate refusal', () async {
+      final s = await withRefusals(canHold: true);
+      final e = await create(s, 'CITY');
+      final blocked = await create(s, 'CITY', parent: e);
+      final held = data(await s.write('hold', blocked, agent: author));
+      expect(held['status'], 'held');
+      final alone = data(await s.run(['next']));
+      final refusedId = await create(s, 'CITY', parent: e);
+      refused(
+        await s.write('take', refusedId, agent: author, code: 1),
+        'modules.check_failed',
+      );
+      final both = data(await s.run(['next']));
+      expect(both['item'], isNull);
+      expect(both['reason'], isA<String>());
+      expect(both['reason'], alone['reason']);
+    });
+
     test(
       'the first refusal in tree order wins across a person filter',
       () async {
         final s = await withRefusals();
         final e = await create(s, 'CITY');
         final own = await create(s, 'CITY', parent: e);
-        const editor = 'another-editor';
-        final otherId =
-            data(
-                  await s.run([
-                    'create',
-                    '--kind',
-                    'article',
-                    '--summary',
-                    'Copy',
-                    '--person',
-                    owner,
-                    '--agent',
-                    author,
-                    '--text-file',
-                    '-',
-                    '--parent',
-                    e,
-                    '--assignee',
-                    editor,
-                  ], text: '# Copy\n\n## Desk\n\nCITY\n'),
-                )['id']
-                as String;
+        final otherId = await createForEditor(s, e);
         // Siblings without a release order sort by full ID, not creation time.
         final ids = [own, otherId]..sort();
         final person = ids.last == own ? owner : editor;
