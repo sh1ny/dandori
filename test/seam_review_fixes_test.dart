@@ -34,6 +34,13 @@ import 'package:dandori/src/workflow.dart'
         withReadCommands;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
+import '../tool/compare_workflow_replay.dart'
+    show
+        compareReplayPrefixes,
+        defaultReplayStateMapping,
+        inventoryFrozenStore,
+        runReplayComparison,
+        verifyInventoryCounts;
 import 'support/editorial.dart' show EditorialHost, grants;
 import 'support/planning.dart' as planning;
 import 'support/seam_internal.dart'
@@ -3226,6 +3233,209 @@ transitions:
     expect(
       replay.diagnostics.map((d) => d.rule).toList(),
       equals(['review.snapshot_locks_mismatch']),
+    );
+  });
+
+  test('compare_workflow_replay refuses empty store, duplicate ID, workflow.yaml, count mismatch, and unmapped keys with non-zero exits', () async {
+    final tmp = await Directory.systemTemp.createTemp('dandori-compare-unit-');
+    addTearDown(() async {
+      if (tmp.existsSync()) {
+        await tmp.delete(recursive: true);
+      }
+    });
+
+    // 1. Empty store refuses via inventoryFrozenStore and CLI exit code 1.
+    final emptyDir = await Directory('${tmp.path}/empty').create();
+    expect(
+      () => inventoryFrozenStore(emptyDir),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'empty store',
+          contains('zero records'),
+        ),
+      ),
+    );
+    final emptyCli = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'tool/compare_workflow_replay.dart',
+      'HEAD',
+      'HEAD',
+      emptyDir.path,
+    ], workingDirectory: Directory.current.path);
+    expect(emptyCli.exitCode, 1);
+    expect(emptyCli.stderr as String, contains('zero records'));
+
+    // 2. Duplicate ID across two synthetic records names ID and both paths.
+    final dupDir = await Directory('${tmp.path}/dup/plans/p-a')
+        .create(recursive: true);
+    const syntheticRecord = '''---
+format: 1
+id: p-11111111111111111111111111111111
+kind: plan
+status: draft
+summary: Synthetic test record
+owner: alex
+history:
+  - {action: create, to: draft, person: alex, channel: cli, at: "2026-01-01T00:00:00Z"}
+---
+# Synthetic
+''';
+    await File('${dupDir.path}/first.md').writeAsString(syntheticRecord);
+    await File('${dupDir.path}/second.md').writeAsString(syntheticRecord);
+    expect(
+      () => inventoryFrozenStore(Directory('${tmp.path}/dup')),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'duplicate ID',
+          allOf(
+            contains('p-11111111111111111111111111111111'),
+            contains('first.md'),
+            contains('second.md'),
+          ),
+        ),
+      ),
+    );
+    final dupCli = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'tool/compare_workflow_replay.dart',
+      'HEAD',
+      'HEAD',
+      '${tmp.path}/dup',
+    ], workingDirectory: Directory.current.path);
+    expect(dupCli.exitCode, 1);
+    expect(
+      dupCli.stderr as String,
+      allOf(
+        contains('p-11111111111111111111111111111111'),
+        contains('first.md'),
+        contains('second.md'),
+      ),
+    );
+
+    // 3. Store with custom workflow.yaml is refused.
+    final customWfDir = await Directory('${tmp.path}/custom_wf').create();
+    await File('${customWfDir.path}/workflow.yaml').writeAsString('id: x\n');
+    expect(
+      () => inventoryFrozenStore(customWfDir),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'custom workflow',
+          contains('workflow.yaml'),
+        ),
+      ),
+    );
+
+    // 4. Independent record and prefix count mismatches refuse.
+    expect(
+      () => verifyInventoryCounts(
+        expectedRecords: 2,
+        expectedPrefixes: 3,
+        baselineInv: const [
+          {'id': 'a'},
+        ],
+        candidateInv: const [
+          {'id': 'a'},
+          {'id': 'b'},
+        ],
+        baselineRows: const [
+          {'id': 'a', 'position': 1},
+          {'id': 'a', 'position': 2},
+          {'id': 'b', 'position': 1},
+        ],
+        candidateRows: const [
+          {'id': 'a', 'position': 1},
+          {'id': 'a', 'position': 2},
+          {'id': 'b', 'position': 1},
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'record count mismatch',
+          contains('Record count mismatch'),
+        ),
+      ),
+    );
+    expect(
+      () => verifyInventoryCounts(
+        expectedRecords: 1,
+        expectedPrefixes: 2,
+        baselineInv: const [
+          {'id': 'a'},
+        ],
+        candidateInv: const [
+          {'id': 'a'},
+        ],
+        baselineRows: const [
+          {'id': 'a', 'position': 1},
+        ],
+        candidateRows: const [
+          {'id': 'a', 'position': 1},
+          {'id': 'a', 'position': 2},
+        ],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'prefix count mismatch',
+          contains('Prefix count mismatch'),
+        ),
+      ),
+    );
+
+    // 5. Unmapped state key refuses and runReplayComparison returns 0 / 1.
+    final okRow = <Map<String, Object?>>[
+      {
+        'id': 'p-11111111111111111111111111111111',
+        'position': 1,
+        'status': 'draft',
+        'state': <String, Object?>{},
+      },
+    ];
+    final diffRow = <Map<String, Object?>>[
+      {
+        'id': 'p-11111111111111111111111111111111',
+        'position': 1,
+        'status': 'review',
+        'state': <String, Object?>{},
+      },
+    ];
+    final unmappedRow = <Map<String, Object?>>[
+      {
+        'id': 'p-11111111111111111111111111111111',
+        'position': 1,
+        'status': 'draft',
+        'state': <String, Object?>{'mystery': 1},
+      },
+    ];
+    expect(
+      await runReplayComparison(okRow, okRow, defaultReplayStateMapping),
+      0,
+    );
+    expect(
+      await runReplayComparison(okRow, diffRow, defaultReplayStateMapping),
+      1,
+    );
+    expect(
+      () => compareReplayPrefixes(
+        unmappedRow,
+        unmappedRow,
+        defaultReplayStateMapping,
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unmapped key',
+          allOf(
+            contains('mystery'),
+            contains('p-11111111111111111111111111111111'),
+            contains('1'),
+          ),
+        ),
+      ),
     );
   });
 }

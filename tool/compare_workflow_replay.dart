@@ -259,34 +259,157 @@ Future<int> runReplayComparison(
 }
 
 /// Computes a deterministic read-only inventory of all markdown records in
-/// [storeDir] (`relativePath -> sha256`), plus an overall digest.
-({List<Map<String, String>> files, String digest}) inventoryFrozenStore(
-  Directory storeDir,
-) {
+/// [storeDir] (`relativePath -> sha256`), an independent record/prefix count,
+/// and an overall digest over every file in [storeDir].
+///
+/// Refuses an empty store (zero records), duplicate record IDs, or a store
+/// containing a custom `workflow.yaml`.
+({
+  List<Map<String, String>> files,
+  int recordCount,
+  int expectedPrefixes,
+  String digest,
+})
+inventoryFrozenStore(Directory storeDir) {
   if (!storeDir.existsSync()) {
     throw FormatException('Frozen store path does not exist: ${storeDir.path}');
   }
+  final customWorkflow = File(p.join(storeDir.path, 'workflow.yaml'));
+  if (customWorkflow.existsSync()) {
+    throw FormatException(
+      'Frozen store "${storeDir.path}" contains workflow.yaml, which is not '
+      'supported by default-workflow replay comparison.',
+    );
+  }
   final absRoot = p.normalize(storeDir.absolute.path);
-  final entries = <Map<String, String>>[];
+  final plansDir = Directory(p.join(storeDir.path, 'plans'));
+  final hasPlansDir = plansDir.existsSync();
+  final absPlans = p.normalize(plansDir.absolute.path);
+
+  final allEntries = <Map<String, String>>[];
+  final recordEntries = <Map<String, String>>[];
+  final pathById = <String, String>{};
+  var expectedPrefixes = 0;
+
   for (final entity in storeDir.listSync(recursive: true, followLinks: false)) {
     if (entity is! File) continue;
-    if (!entity.path.toLowerCase().endsWith('.md')) continue;
-    final rel = p
-        .relative(p.normalize(entity.absolute.path), from: absRoot)
-        .replaceAll('\\', '/');
+    final absFile = p.normalize(entity.absolute.path);
+    final rel = p.relative(absFile, from: absRoot).replaceAll('\\', '/');
     final bytes = entity.readAsBytesSync();
     final blobSha = sha256.convert(bytes).toString();
-    entries.add({'path': rel, 'sha256': blobSha});
+    allEntries.add({'path': rel, 'sha256': blobSha});
+
+    final isMd = absFile.toLowerCase().endsWith('.md');
+    final inRecordTree = !hasPlansDir || p.isWithin(absPlans, absFile);
+    if (isMd && inRecordTree) {
+      final parsed = _scanFrontMatter(utf8.decode(bytes), rel);
+      if (pathById.containsKey(parsed.id)) {
+        throw FormatException(
+          'Duplicate record ID "${parsed.id}" in "${pathById[parsed.id]}" and "$rel".',
+        );
+      }
+      pathById[parsed.id] = rel;
+      recordEntries.add({'id': parsed.id, 'path': rel, 'sha256': blobSha});
+      expectedPrefixes += parsed.historyCount;
+    }
   }
-  entries.sort((a, b) => a['path']!.compareTo(b['path']!));
+  if (recordEntries.isEmpty) {
+    throw FormatException(
+      'Frozen store "${storeDir.path}" contains zero records.',
+    );
+  }
+  allEntries.sort((a, b) => a['path']!.compareTo(b['path']!));
+  recordEntries.sort((a, b) => a['id']!.compareTo(b['id']!));
   final overall = sha256
       .convert(
         utf8.encode(
-          entries.map((e) => '${e['path']}:${e['sha256']}').join('\n'),
+          allEntries.map((e) => '${e['path']}:${e['sha256']}').join('\n'),
         ),
       )
       .toString();
-  return (files: entries, digest: overall);
+  return (
+    files: recordEntries,
+    recordCount: recordEntries.length,
+    expectedPrefixes: expectedPrefixes,
+    digest: overall,
+  );
+}
+
+({String id, int historyCount}) _scanFrontMatter(
+  String content,
+  String relPath,
+) {
+  final lines = content.replaceAll('\r\n', '\n').split('\n');
+  if (lines.isEmpty || lines.first != '---') {
+    throw FormatException(
+      'Record "$relPath" is missing leading "---" front matter.',
+    );
+  }
+  String? id;
+  var inHistory = false;
+  var count = 0;
+  for (var i = 1; i < lines.length; i++) {
+    final line = lines[i];
+    if (line == '---') break;
+    if (line.startsWith('id:')) {
+      final raw = line.substring(3).trim();
+      id = raw.replaceAll('"', '').replaceAll("'", '');
+    }
+    if (inHistory) {
+      if (line.startsWith('  - ')) {
+        count++;
+      } else if (line.isNotEmpty && !line.startsWith(' ')) {
+        inHistory = false;
+      }
+    }
+    if (line == 'history:') {
+      inHistory = true;
+    }
+  }
+  if (id == null || id.isEmpty) {
+    throw FormatException('Record "$relPath" is missing an "id" field.');
+  }
+  if (count == 0) {
+    throw FormatException(
+      'Record "$relPath" has zero history events in front matter.',
+    );
+  }
+  return (id: id, historyCount: count);
+}
+
+/// Validates that [baselineInv], [candidateInv], [baselineRows], and
+/// [candidateRows] match the independently counted [expectedRecords] and
+/// [expectedPrefixes] from the frozen store inventory.
+void verifyInventoryCounts({
+  required int expectedRecords,
+  required int expectedPrefixes,
+  required List<Map<String, Object?>> baselineInv,
+  required List<Map<String, Object?>> candidateInv,
+  required List<Map<String, Object?>> baselineRows,
+  required List<Map<String, Object?>> candidateRows,
+}) {
+  if (expectedRecords <= 0 || expectedPrefixes <= 0) {
+    throw FormatException(
+      'Refusing empty replay comparison: expectedRecords=$expectedRecords, '
+      'expectedPrefixes=$expectedPrefixes.',
+    );
+  }
+  if (baselineInv.length != expectedRecords ||
+      candidateInv.length != expectedRecords) {
+    throw FormatException(
+      'Record count mismatch against frozen inventory: '
+      'expected=$expectedRecords, baseline=${baselineInv.length}, '
+      'candidate=${candidateInv.length}.',
+    );
+  }
+  if (baselineRows.length != expectedPrefixes ||
+      candidateRows.length != expectedPrefixes) {
+    throw FormatException(
+      'Prefix count mismatch against frozen inventory: '
+      'expected=$expectedPrefixes, baseline=${baselineRows.length}, '
+      'candidate=${candidateRows.length}.',
+    );
+  }
 }
 
 Future<void> _exportGitSnapshot({
@@ -371,6 +494,7 @@ Object? _adaptStateValue(String key, Object? value, String id, int position) {
             fid: <String, Object?>{
               'id': value.findingsById[fid]!.id,
               'round': value.findingsById[fid]!.round,
+              'position': value.findingsById[fid]!.position,
               'severity': value.findingsById[fid]!.severity,
               'findingClass': value.findingsById[fid]!.findingClass,
               'likelihood': value.findingsById[fid]!.likelihood,
@@ -379,6 +503,7 @@ Object? _adaptStateValue(String key, Object? value, String id, int position) {
               'at': value.findingsById[fid]!.at,
               'disposition': value.findingsById[fid]!.disposition,
               'decisions': value.findingsById[fid]!.decisions,
+              'adviceReason': value.findingsById[fid]!.adviceReason,
             },
         },
       };
@@ -502,6 +627,11 @@ Future<void> main(List<String> args) async {
   }
   final storeDir = Directory(args[0]);
   final absRoot = p.normalize(storeDir.absolute.path);
+  if (File(p.join(storeDir.path, 'workflow.yaml')).existsSync()) {
+    throw FormatException(
+      'Frozen store "\${storeDir.path}" contains workflow.yaml, which is not supported.',
+    );
+  }
   final configured = await loadWorkflow();
   final codec = configured.codec;
 
@@ -513,11 +643,15 @@ Future<void> main(List<String> args) async {
       files.add(entity);
     }
   }
+  if (files.isEmpty) {
+    throw FormatException('Frozen store "\${storeDir.path}" contains zero records.');
+  }
   files.sort((a, b) => a.path.compareTo(b.path));
 
   final inventory = <Map<String, String>>[];
   final storedRecords = <Stored>[];
   final byId = <String, Stored>{};
+  final pathById = <String, String>{};
   final rawSealById = <String, Object?>{};
 
   for (final file in files) {
@@ -527,9 +661,15 @@ Future<void> main(List<String> args) async {
     final decoded = codec.decode(text);
     final id = decoded.item.fields['id'] as String;
     final rel = p.relative(p.normalize(file.absolute.path), from: absRoot).replaceAll('\\\\', '/');
+    if (byId.containsKey(id)) {
+      throw FormatException(
+        'Duplicate record ID "\$id" in "\${pathById[id]}" and "\$rel".',
+      );
+    }
     inventory.add({'id': id, 'path': rel, 'blobSha256': blobSha});
     storedRecords.add(decoded);
     byId[id] = decoded;
+    pathById[id] = rel;
     rawSealById[id] = decoded.item.fields['seal'];
   }
   inventory.sort((a, b) => a['id']!.compareTo(b['id']!));
@@ -734,98 +874,112 @@ Future<void> main(List<String> args) async {
   final frozenStorePath = p.normalize(Directory(positional[2]).absolute.path);
   final storeDir = Directory(frozenStorePath);
 
-  final baselineSha = await _resolveGitSha(repoDir, baselineRef);
-  final candidateSha = await _resolveGitSha(repoDir, candidateRef);
-  final beforeInventory = inventoryFrozenStore(storeDir);
+  try {
+    final baselineSha = await _resolveGitSha(repoDir, baselineRef);
+    final candidateSha = await _resolveGitSha(repoDir, candidateRef);
+    final beforeInventory = inventoryFrozenStore(storeDir);
 
-  final baselineResult = await _runSnapshotProbe(
-    repoDir: repoDir,
-    sha: baselineSha,
-    frozenStorePath: frozenStorePath,
-    label: 'baseline',
-  );
-  final candidateResult = await _runSnapshotProbe(
-    repoDir: repoDir,
-    sha: candidateSha,
-    frozenStorePath: frozenStorePath,
-    label: 'candidate',
-  );
-
-  final afterInventory = inventoryFrozenStore(storeDir);
-  if (beforeInventory.digest != afterInventory.digest) {
-    stderr.writeln(
-      'Frozen store digest changed during comparison '
-      '(before=${beforeInventory.digest}, after=${afterInventory.digest}).',
+    final baselineResult = await _runSnapshotProbe(
+      repoDir: repoDir,
+      sha: baselineSha,
+      frozenStorePath: frozenStorePath,
+      label: 'baseline',
     );
+    final candidateResult = await _runSnapshotProbe(
+      repoDir: repoDir,
+      sha: candidateSha,
+      frozenStorePath: frozenStorePath,
+      label: 'candidate',
+    );
+
+    final afterInventory = inventoryFrozenStore(storeDir);
+    if (beforeInventory.digest != afterInventory.digest) {
+      stderr.writeln(
+        'Frozen store digest changed during comparison '
+        '(before=${beforeInventory.digest}, after=${afterInventory.digest}).',
+      );
+      exit(1);
+    }
+
+    final baselinePolicy = (baselineResult['policySources'] as List)
+        .cast<Map<String, Object?>>();
+    final candidatePolicy = (candidateResult['policySources'] as List)
+        .cast<Map<String, Object?>>();
+    final baselineInv = (baselineResult['inventory'] as List)
+        .cast<Map<String, Object?>>();
+    final candidateInv = (candidateResult['inventory'] as List)
+        .cast<Map<String, Object?>>();
+    final baselineRows = (baselineResult['rows'] as List)
+        .cast<Map<String, Object?>>();
+    final candidateRows = (candidateResult['rows'] as List)
+        .cast<Map<String, Object?>>();
+
+    verifyInventoryCounts(
+      expectedRecords: beforeInventory.recordCount,
+      expectedPrefixes: beforeInventory.expectedPrefixes,
+      baselineInv: baselineInv,
+      candidateInv: candidateInv,
+      baselineRows: baselineRows,
+      candidateRows: candidateRows,
+    );
+
+    final inventoryDiffs = <Map<String, Object?>>[];
+    _diffValues(
+      id: 'policy',
+      position: 0,
+      path: 'policySources',
+      left: baselinePolicy,
+      right: candidatePolicy,
+      out: inventoryDiffs,
+    );
+    _diffValues(
+      id: 'inventory',
+      position: 0,
+      path: 'inventory',
+      left: baselineInv,
+      right: candidateInv,
+      out: inventoryDiffs,
+    );
+
+    final prefixDiffs = compareReplayPrefixes(
+      baselineRows,
+      candidateRows,
+      defaultReplayStateMapping,
+    );
+    final allDiffs = [...inventoryDiffs, ...prefixDiffs];
+    final summary = <String, Object?>{
+      'baseline': baselineSha,
+      'candidate': candidateSha,
+      'store': frozenStorePath,
+      'storeDigest': beforeInventory.digest,
+      'records': beforeInventory.recordCount,
+      'prefixes': beforeInventory.expectedPrefixes,
+      'differences': allDiffs,
+      'ok': allDiffs.isEmpty,
+    };
+
+    if (jsonOutput) {
+      stdout.writeln(jsonEncode(summary));
+    } else {
+      stdout
+        ..writeln('Baseline:  $baselineSha')
+        ..writeln('Candidate: $candidateSha')
+        ..writeln(
+          'Store:     $frozenStorePath (sha256: ${beforeInventory.digest})',
+        )
+        ..writeln('Records:   ${beforeInventory.recordCount}')
+        ..writeln('Prefixes:  ${beforeInventory.expectedPrefixes}')
+        ..writeln('Diffs:     ${allDiffs.length}');
+      for (final d in allDiffs) {
+        stdout.writeln(
+          '  - ${d['id']}@${d['position']} ${d['field']}: '
+          'baseline=${d['baseline']} candidate=${d['candidate']}',
+        );
+      }
+    }
+    exit(allDiffs.isEmpty ? 0 : 1);
+  } on FormatException catch (e) {
+    stderr.writeln(e.message);
     exit(1);
   }
-
-  final baselinePolicy = (baselineResult['policySources'] as List)
-      .cast<Map<String, Object?>>();
-  final candidatePolicy = (candidateResult['policySources'] as List)
-      .cast<Map<String, Object?>>();
-  final baselineInv = (baselineResult['inventory'] as List)
-      .cast<Map<String, Object?>>();
-  final candidateInv = (candidateResult['inventory'] as List)
-      .cast<Map<String, Object?>>();
-  final baselineRows = (baselineResult['rows'] as List)
-      .cast<Map<String, Object?>>();
-  final candidateRows = (candidateResult['rows'] as List)
-      .cast<Map<String, Object?>>();
-
-  final inventoryDiffs = <Map<String, Object?>>[];
-  _diffValues(
-    id: 'policy',
-    position: 0,
-    path: 'policySources',
-    left: baselinePolicy,
-    right: candidatePolicy,
-    out: inventoryDiffs,
-  );
-  _diffValues(
-    id: 'inventory',
-    position: 0,
-    path: 'inventory',
-    left: baselineInv,
-    right: candidateInv,
-    out: inventoryDiffs,
-  );
-
-  final prefixDiffs = compareReplayPrefixes(
-    baselineRows,
-    candidateRows,
-    defaultReplayStateMapping,
-  );
-  final allDiffs = [...inventoryDiffs, ...prefixDiffs];
-  final summary = <String, Object?>{
-    'baseline': baselineSha,
-    'candidate': candidateSha,
-    'store': frozenStorePath,
-    'storeDigest': beforeInventory.digest,
-    'records': baselineInv.length,
-    'prefixes': baselineRows.length,
-    'differences': allDiffs,
-    'ok': allDiffs.isEmpty,
-  };
-
-  if (jsonOutput) {
-    stdout.writeln(jsonEncode(summary));
-  } else {
-    stdout
-      ..writeln('Baseline:  $baselineSha')
-      ..writeln('Candidate: $candidateSha')
-      ..writeln(
-        'Store:     $frozenStorePath (sha256: ${beforeInventory.digest})',
-      )
-      ..writeln('Records:   ${baselineInv.length}')
-      ..writeln('Prefixes:  ${baselineRows.length}')
-      ..writeln('Diffs:     ${allDiffs.length}');
-    for (final d in allDiffs) {
-      stdout.writeln(
-        '  - ${d['id']}@${d['position']} ${d['field']}: '
-        'baseline=${d['baseline']} candidate=${d['candidate']}',
-      );
-    }
-  }
-  exit(allDiffs.isEmpty ? 0 : 1);
 }
