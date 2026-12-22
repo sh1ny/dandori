@@ -1,6 +1,9 @@
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:dandori/src/core/checks.dart'
     show debugModuleGraphViewBuildCount;
+import 'package:dandori/src/discovery.dart' show isTaskReady;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
+import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 import 'support/editorial.dart' show EditorialHost, grants;
@@ -1229,5 +1232,396 @@ transitions:
         reason: 'negated=$negated',
       );
     }
+  });
+
+  test('fragment-owned paths refuse set, append and remove unless targeting a declared patchable leaf', () async {
+    final mod = WorkflowModule(
+      id: 'frag-own',
+      workflowFields: {'desk': (node) => node.value as String},
+      fragments: [
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'edition',
+          decode: (node) => node.value,
+        ),
+        ModuleFragment(
+          scope: ModuleScope.workflow,
+          key: 'editions',
+          decode: (node) => node.value,
+        ),
+        ModuleFragment(
+          scope: ModuleScope.kind,
+          key: 'meta',
+          fields: const {
+            'copies': ModuleField(type: int, patchable: false),
+            'note': ModuleField(type: String, patchable: true),
+          },
+          decode: (node) => node.value,
+        ),
+      ],
+    );
+
+    final baseYaml =
+        '${chapter.replaceFirst('id: publishing', 'id: publishing\ndesk: CITY\neditions:\n  - {id: e1, copies: 1}').replaceFirst('  - id: chapter\n', '  - id: chapter\n    meta: {copies: 1}\n').replaceFirst('status: draft}', 'status: draft, edition: {copies: 1, nested: {deep: 1}, rules: [{id: r1, label: one}]}}')}modules: [frag-own]\n';
+
+    // workflowFields scalar set still succeeds.
+    final okWf = await loadWorkflow(
+      project: source(baseYaml),
+      modules: [mod],
+      patches: [layer('  - {op: set, path: desk, value: ARTS}')],
+    ) as ConfiguredWorkflowRunner;
+    expect(okWf.codec.workflow.extension('frag-own', 'desk'), 'ARTS');
+
+    // Declared patchable leaf in a fragment still succeeds.
+    final okLeaf = await loadWorkflow(
+      project: source(baseYaml),
+      modules: [mod],
+      patches: [
+        layer('  - {op: set, path: "kinds[id=chapter].meta.note", value: hi}'),
+      ],
+    ) as ConfiguredWorkflowRunner;
+    expect(
+      (okLeaf.codec.workflow.extension(
+        'frag-own',
+        'meta',
+        path: 'kinds[id=chapter]',
+      ) as Map)['note'],
+      'hi',
+    );
+
+    // All unauthorized set, append, and remove paths entering fragment-owned keys
+    // (both mapping and list shapes) must fail with layer and path.
+    final refused = <(String, String)>[
+      (
+        '  - {op: set, path: "steps[id=writing].edition.copies", value: 9}',
+        'steps[id=writing].edition.copies',
+      ),
+      (
+        '  - {op: set, path: "steps[id=writing].edition.nested.deep", value: 9}',
+        'steps[id=writing].edition.nested.deep',
+      ),
+      (
+        '  - {op: set, path: "steps[id=writing].edition.rules[id=r1].label", value: two}',
+        'steps[id=writing].edition.rules[id=r1].label',
+      ),
+      (
+        '  - {op: append, path: "steps[id=writing].edition.rules", value: {id: r2, label: two}}',
+        'steps[id=writing].edition.rules',
+      ),
+      (
+        '  - {op: remove, path: "steps[id=writing].edition.rules[id=r1]"}',
+        'steps[id=writing].edition.rules[id=r1]',
+      ),
+      (
+        '  - {op: set, path: "editions[id=e1].copies", value: 9}',
+        'editions[id=e1].copies',
+      ),
+      (
+        '  - {op: append, path: "editions", value: {id: e2, copies: 2}}',
+        'editions',
+      ),
+      ('  - {op: remove, path: "editions[id=e1]"}', 'editions[id=e1]'),
+      (
+        '  - {op: set, path: "kinds[id=chapter].meta.copies", value: 9}',
+        'kinds[id=chapter].meta.copies',
+      ),
+      (
+        '  - {op: append, path: "kinds[id=chapter].meta", value: {id: m1}}',
+        'kinds[id=chapter].meta',
+      ),
+      (
+        '  - {op: remove, path: "kinds[id=chapter].meta[id=m1]"}',
+        'kinds[id=chapter].meta[id=m1]',
+      ),
+    ];
+    for (final (opLine, expectedPath) in refused) {
+      await expectLater(
+        loadWorkflow(
+          project: source(baseYaml),
+          modules: [mod],
+          patches: [layer(opLine)],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            expectedPath,
+            allOf(
+              contains('modules.immutable'),
+              contains('team.yaml'),
+              contains(expectedPath),
+            ),
+          ),
+        ),
+        reason: expectedPath,
+      );
+    }
+  });
+
+  test('fragment claiming a core schema key is refused at load', () async {
+    final cases = <(ModuleScope, String)>[
+      (ModuleScope.workflow, 'kinds'),
+      (ModuleScope.kind, 'prefix'),
+      (ModuleScope.format, 'initial'),
+      (ModuleScope.section, 'name'),
+      (ModuleScope.step, 'status'),
+      (ModuleScope.transition, 'command'),
+    ];
+    for (final (scope, coreKey) in cases) {
+      final badMod = WorkflowModule(
+        id: 'clash',
+        fragments: [
+          ModuleFragment(
+            scope: scope,
+            key: coreKey,
+            decode: (node) => node.value,
+          ),
+        ],
+      );
+      await expectLater(
+        loadWorkflow(
+          project: source('${chapter}modules: [clash]\n'),
+          modules: [badMod],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            '${scope.name}.$coreKey',
+            allOf(
+              contains('modules.duplicate_owner'),
+              contains(coreKey),
+              contains('clash'),
+            ),
+          ),
+        ),
+        reason: '${scope.name}.$coreKey',
+      );
+    }
+  });
+
+  test('scoped fragment values survive skills and readCommands workflow copies', () async {
+    final mod = WorkflowModule(
+      id: 'scoped-copy',
+      fragments: [
+        for (final scope in ModuleScope.values)
+          ModuleFragment(
+            scope: scope,
+            key: 'tag',
+            fields: const {'label': ModuleField(type: String, required: true)},
+            decode: (node) => (node.value as Map)['label'] as String,
+          ),
+      ],
+    );
+    final yaml = newsroom
+        .replaceFirst('[press]', '[press, scoped-copy]')
+        .replaceFirst('id: newsroom', 'id: newsroom\ntag: {label: wf-tag}')
+        .replaceFirst(
+          '  - id: edition\n',
+          '  - id: edition\n    tag: {label: kind-tag}\n',
+        )
+        .replaceFirst(
+          '      - id: edition-v1\n',
+          '      - id: edition-v1\n        tag: {label: format-tag}\n',
+        )
+        .replaceFirst(
+          '          - {id: desk, name: Desk, shape: deskCode}',
+          '          - {id: desk, name: Desk, shape: deskCode, tag: {label: section-tag}}',
+        )
+        .replaceFirst(
+          '  - {id: assembling, formatRef: edition-v1, status: assembling}',
+          '  - {id: assembling, formatRef: edition-v1, status: assembling, skill: writing-skill, tag: {label: step-tag}}',
+        )
+        .replaceFirst(
+          '  - id: publish\n',
+          '  - id: publish\n    tag: {label: transition-tag}\n',
+        );
+    const skillBody =
+        '---\nname: writing-skill\ndescription: Write clean copy.\n---\nWrite clean copy.\n';
+    final skillBytes = utf8.encode(skillBody);
+    final skillSha = sha256.convert(skillBytes).toString();
+    final withSkill =
+        '$yaml'
+        'skills:\n'
+        '  - {id: writing-skill, version: "1.0.0", directory: skills/writing-skill, sha256: $skillSha}\n';
+
+    // Loading with a configured skill and readCommand exercises both copies
+    // (skills.dart and workflow.dart withReadCommands).
+    final loaded = await loadWorkflow(
+      project: source(withSkill),
+      modules: [press(), mod],
+      resources: [(name: 'skills/writing-skill/SKILL.md', bytes: skillBytes)],
+    ) as ConfiguredWorkflowRunner;
+    final wf = loaded.codec.workflow;
+    expect(wf.skillById('writing-skill'), isNotNull);
+    expect(wf.readCommands.containsKey('inspect'), isTrue);
+    expect(wf.extension('scoped-copy', 'tag'), 'wf-tag');
+    expect(
+      wf.extension('scoped-copy', 'tag', path: 'kinds[id=edition]'),
+      'kind-tag',
+    );
+    expect(
+      wf.extension(
+        'scoped-copy',
+        'tag',
+        path: 'kinds[id=edition].formats[id=edition-v1]',
+      ),
+      'format-tag',
+    );
+    expect(
+      wf.extension(
+        'scoped-copy',
+        'tag',
+        path: 'kinds[id=edition].formats[id=edition-v1].sections[id=desk]',
+      ),
+      'section-tag',
+    );
+    expect(
+      wf.extension('scoped-copy', 'tag', path: 'steps[id=assembling]'),
+      'step-tag',
+    );
+    expect(
+      wf.extension('scoped-copy', 'tag', path: 'transitions[id=publish]'),
+      'transition-tag',
+    );
+  });
+
+  test('crashing guard is handled in isTaskReady, evaluateTaskReadiness, parent guidance and no-ready text', () async {
+    final guardCrashMod = WorkflowModule(
+      id: 'guard-crash',
+      checks: {
+        'badGuard': ModuleCheck(
+          snapshot: (_) => throw StateError('guard crashed'),
+        ),
+      },
+    );
+    // 1. Crashing guard on task activation (take): isTaskReady, evaluateTaskReadiness, and next no-ready text.
+    final taskGuardYaml = newsroom
+        .replaceFirst('[press]', '[press, guard-crash]')
+        .replaceFirst(
+          'guards: [{id: matching, name: reviewVerdict}]',
+          'guards: [{id: matching, name: reviewVerdict}, {id: bg, name: badGuard}]',
+        );
+    final loadedTask = await loadPress(
+      yaml: taskGuardYaml,
+      catalog: [press(), guardCrashMod],
+    ) as ConfiguredWorkflowRunner;
+    final s1 = Project(loadedTask);
+    final e1 = await create(s1, 'CITY');
+    final a1 = await create(s1, 'CITY', parent: e1);
+
+    final graph = analyzeGraph(
+      s1.store.rows,
+      loadedTask.codec,
+      registry: loadedTask.registry,
+    );
+    expect(isTaskReady(graph, a1), isFalse);
+    final readiness = await evaluateTaskReadiness(graph, a1);
+    expect(readiness.ready, isFalse);
+    expect(readiness.error, isNull);
+
+    final nextRes = await s1.run(['next', '--person', owner]);
+    final nextData = (jsonDecode(nextRes.out) as Fields)['data'] as Fields;
+    expect(nextData['id'], isNull);
+    expect(
+      nextData['reason'],
+      allOf(
+        contains('guard-crash'),
+        contains('badGuard'),
+        contains('guard crashed'),
+        isNot(contains('closed')),
+      ),
+    );
+
+    // 2. Crashing guard on parent completion (publish): closing last child stays exit 0 and reports prerequisite.
+    final parentGuardYaml = newsroom
+        .replaceFirst('[press]', '[press, guard-crash]')
+        .replaceFirst(
+          '  - id: publish\n    command: publish\n    actor: owner',
+          '  - id: publish\n    command: publish\n    actor: owner\n    guards: [{id: pg, name: badGuard}]',
+        );
+    final s2 = Project(
+      await loadPress(yaml: parentGuardYaml, catalog: [press(), guardCrashMod]),
+    );
+    final e2 = await create(s2, 'CITY');
+    final a2 = await create(s2, 'CITY', parent: e2);
+    await s2.write('take', a2, agent: author);
+    final fileRes = await s2.write('file', a2, agent: author);
+    final fileData = (jsonDecode(fileRes.out) as Fields)['data'] as Fields;
+    expect(fileData['status'], 'filed');
+    expect(
+      (fileData['parent'] as Fields)['prerequisite'],
+      allOf(
+        contains('guard-crash'),
+        contains('badGuard'),
+        contains('guard crashed'),
+      ),
+    );
+  });
+
+  test('crashing stateInvariant invalidates the store for next, prime and writes to other items', () async {
+    String? badId;
+    final invCrashMod = WorkflowModule(
+      id: 'inv-crash',
+      checks: {
+        'badInv': ModuleCheck(
+          stateInvariant: true,
+          snapshot: (ctx) {
+            if (ctx.id == badId) {
+              throw StateError('invariant boom');
+            }
+            return null;
+          },
+        ),
+      },
+    );
+    final yaml = newsroom
+        .replaceFirst('[press]', '[press, inv-crash]')
+        .replaceFirst(
+          'guards: [{id: matching, name: reviewVerdict}]',
+          'guards: [{id: matching, name: reviewVerdict}, {id: inv, name: badInv}]',
+        );
+    final s = Project(
+      await loadPress(yaml: yaml, catalog: [press(), invCrashMod]),
+    );
+    final e = await create(s, 'CITY');
+    final first = await create(s, 'CITY', parent: e);
+    final second = await create(s, 'CITY', parent: e);
+    // Move `first` into `editing` (the target status of `take`, which owns `badInv`).
+    await s.write('take', first, agent: author);
+
+    // Arm the crashing stateInvariant on `first` once both items are saved.
+    badId = first;
+
+    final nextRes = await s.run(['next', '--person', owner], code: 1);
+    expect(
+      (jsonDecode(nextRes.out) as Fields)['errors'],
+      contains(
+        allOf(
+          containsPair('rule', 'modules.check_failed'),
+          containsPair('location', first),
+          containsPair(
+            'reason',
+            allOf(
+              contains('inv-crash'),
+              contains('badInv'),
+              contains('invariant boom'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final primeRes = await s.run(['prime', '--person', owner], code: 1);
+    expect(
+      (jsonDecode(primeRes.out) as Fields)['errors'],
+      contains(containsPair('rule', 'modules.check_failed')),
+    );
+
+    final writesBefore = s.store.writes;
+    final writeRes = await s.write('take', second, agent: author, code: 1);
+    expect(
+      (jsonDecode(writeRes.out) as Fields)['errors'],
+      contains(containsPair('rule', 'modules.check_failed')),
+    );
+    expect(s.store.writes, writesBefore);
   });
 }

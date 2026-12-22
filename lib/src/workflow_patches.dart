@@ -202,30 +202,17 @@ ModuleScope? _scopeForPrefix(List<_PathSegment> prefix) {
   return null;
 }
 
-({ModuleFragmentBinding binding, String? childLeaf})?
-_resolveModuleFragmentTarget(
+({ModuleFragmentBinding binding, int entryIndex})? _findModuleFragmentEntry(
   List<_PathSegment> segments,
   Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments,
 ) {
-  if (moduleFragments.isEmpty || segments.last.idSelector != null) return null;
-  final directScope = _scopeForPrefix(segments.sublist(0, segments.length - 1));
-  if (directScope != null) {
-    final directBinding = moduleFragments[directScope]?[segments.last.key];
-    if (directBinding != null) {
-      return (binding: directBinding, childLeaf: null);
-    }
-  }
-  if (segments.length >= 2 &&
-      segments[segments.length - 2].idSelector == null) {
-    final childScope = _scopeForPrefix(
-      segments.sublist(0, segments.length - 2),
-    );
-    if (childScope != null) {
-      final fragmentKey = segments[segments.length - 2].key;
-      final binding = moduleFragments[childScope]?[fragmentKey];
-      if (binding != null && binding.fragment.fields.isNotEmpty) {
-        return (binding: binding, childLeaf: segments.last.key);
-      }
+  if (moduleFragments.isEmpty) return null;
+  for (var i = 0; i < segments.length; i++) {
+    final scope = _scopeForPrefix(segments.sublist(0, i));
+    if (scope == null) continue;
+    final binding = moduleFragments[scope]?[segments[i].key];
+    if (binding != null) {
+      return (binding: binding, entryIndex: i);
     }
   }
   return null;
@@ -308,6 +295,71 @@ void _applyOperation(
     );
   }
 
+  // Once a path enters a key owned by a module fragment at any scope, refuse
+  // set, append, and remove unless the target is a declared patchable leaf
+  // (or a top-level workflowFields scalar).
+  final fragmentEntry = _findModuleFragmentEntry(segments, moduleFragments);
+  if (fragmentEntry != null) {
+    final binding = fragmentEntry.binding;
+    final entryIndex = fragmentEntry.entryIndex;
+    final remaining = segments.length - 1 - entryIndex;
+    if (op != 'set') {
+      fail(
+        '[modules.immutable] Field "$rawPath" is owned by module fragment "${binding.fragment.key}" and cannot be modified by "$op".',
+      );
+    }
+    if (segments[entryIndex].idSelector != null || leaf.idSelector != null) {
+      fail('[modules.immutable] Field "$rawPath" is not patchable.');
+    }
+    final existing = current.entries[leaf.key];
+    if (remaining == 0) {
+      if (!binding.invokeWhenAbsent) {
+        fail('[modules.immutable] Field "$rawPath" is not patchable.');
+      }
+      if (existing != null && existing is! YamlScalarNode) {
+        fail(
+          'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+        );
+      }
+      if (valueNode is! YamlScalarNode) {
+        fail('Operation "set" on "$rawPath" requires a scalar value.');
+      }
+      current.entries[leaf.key] = cloneYamlNode(valueNode);
+      current.keyLines[leaf.key] = opMap.line;
+      return;
+    }
+    if (remaining == 1 && binding.fragment.fields.isNotEmpty) {
+      final fieldSpec = binding.fragment.fields[leaf.key];
+      if (fieldSpec == null) {
+        fail(
+          '[modules.unknown_field] Unknown field "${leaf.key}" in "$rawPath".',
+        );
+      }
+      if (!fieldSpec.patchable) {
+        fail(
+          '[modules.immutable] Field "${leaf.key}" in "$rawPath" is not patchable.',
+        );
+      }
+      if (existing != null && existing is! YamlScalarNode) {
+        fail(
+          'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+        );
+      }
+      if (valueNode is! YamlScalarNode) {
+        fail('Operation "set" on "$rawPath" requires a scalar value.');
+      }
+      if (valueNode.value.runtimeType != fieldSpec.type) {
+        fail(
+          '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
+        );
+      }
+      current.entries[leaf.key] = cloneYamlNode(valueNode);
+      current.keyLines[leaf.key] = opMap.line;
+      return;
+    }
+    fail('[modules.immutable] Field "$rawPath" is not patchable.');
+  }
+
   switch (op) {
     case 'set':
       if (leaf.idSelector != null) {
@@ -321,55 +373,7 @@ void _applyOperation(
         );
       }
       final existing = current.entries[leaf.key];
-      final fragmentTarget = _resolveModuleFragmentTarget(
-        segments,
-        moduleFragments,
-      );
-      if (fragmentTarget != null) {
-        if (fragmentTarget.childLeaf == null) {
-          if (!fragmentTarget.binding.invokeWhenAbsent) {
-            fail('[modules.immutable] Field "$rawPath" is not patchable.');
-          }
-          if (existing != null && existing is! YamlScalarNode) {
-            fail(
-              'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
-            );
-          }
-          if (valueNode is! YamlScalarNode) {
-            fail('Operation "set" on "$rawPath" requires a scalar value.');
-          }
-          current.entries[leaf.key] = cloneYamlNode(valueNode);
-          current.keyLines[leaf.key] = opMap.line;
-        } else {
-          final childLeaf = fragmentTarget.childLeaf!;
-          final fieldSpec = fragmentTarget.binding.fragment.fields[childLeaf];
-          if (fieldSpec == null) {
-            fail(
-              '[modules.unknown_field] Unknown field "$childLeaf" in "$rawPath".',
-            );
-          }
-          if (!fieldSpec.patchable) {
-            fail(
-              '[modules.immutable] Field "$childLeaf" in "$rawPath" is not patchable.',
-            );
-          }
-          if (existing != null && existing is! YamlScalarNode) {
-            fail(
-              'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
-            );
-          }
-          if (valueNode is! YamlScalarNode) {
-            fail('Operation "set" on "$rawPath" requires a scalar value.');
-          }
-          if (valueNode.value.runtimeType != fieldSpec.type) {
-            fail(
-              '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
-            );
-          }
-          current.entries[leaf.key] = cloneYamlNode(valueNode);
-          current.keyLines[leaf.key] = opMap.line;
-        }
-      } else if (existing == null) {
+      if (existing == null) {
         String? containerKey;
         if (segments.length >= 2 &&
             segments[segments.length - 2].idSelector != null) {

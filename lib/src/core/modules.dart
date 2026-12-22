@@ -178,6 +178,9 @@ typedef ModuleDescriptionOutput = ({Fields topLevel, Fields namespaced});
 ///
 /// Gates execute [snapshot] only and are not replayed; transition guards may
 /// use [snapshot], [replay], or both. At least one callback must be supplied.
+/// A [stateInvariant] or [replay] check that crashes or refuses on a saved
+/// item makes the whole store invalid, so `next`, `prime`, and other writes
+/// stop until it is fixed.
 class ModuleCheck {
   const ModuleCheck({
     this.snapshot,
