@@ -4085,4 +4085,180 @@ history:
       );
     },
   );
+
+  test('reserved slots and anchors match each target payload, plain show/next print namespaced JSON values, and default plainLabels/next target are enforced', () async {
+    // 1. Always-present and conditional core keys are refused at load for
+    //    each target (even with no store).
+    final targetReservedChecks = <ModuleTarget, List<String>>{
+      ModuleTarget.show: ['id', 'releasePending'],
+      ModuleTarget.next: ['id', 'releasePending'],
+      ModuleTarget.waiting: ['person', 'prerequisite'],
+      ModuleTarget.prime: [
+        'mode',
+        'missingInputs',
+        'reason',
+        'reviewers',
+        'alternatives',
+        'inspect',
+        'allowedChildren',
+      ],
+    };
+    for (final entry in targetReservedChecks.entries) {
+      for (final key in entry.value) {
+        final bad = WorkflowModule(
+          id: 'bad-slot',
+          descriptions: [
+            ModuleDescription(
+              target: entry.key,
+              topLevel: [key],
+              describe: (_) =>
+                  (topLevel: {key: 'x'}, namespaced: const <String, Object?>{}),
+            ),
+          ],
+        );
+        await expectLater(
+          loadPress(
+            yaml: newsroom.replaceFirst('[press]', '[press, bad-slot]'),
+            catalog: [press(), bad],
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'reserved slot ${entry.key.name}.$key',
+              allOf(contains('modules.reserved_slot'), contains(key)),
+            ),
+          ),
+        );
+      }
+    }
+
+    // 2. On ModuleTarget.prime, outer-row key `title` is rejected as an
+    //    anchor, while `mode` is accepted and preserves core key order.
+    final badPrimeAnchor = WorkflowModule(
+      id: 'bad-anchor',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.prime,
+          topLevel: const ['badge'],
+          after: 'title',
+          describe: (_) => (
+            topLevel: const {'badge': 'x'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    await expectLater(
+      loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, bad-anchor]'),
+        catalog: [press(), badPrimeAnchor],
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'unknown prime anchor',
+          allOf(contains('modules.unknown_anchor'), contains('title')),
+        ),
+      ),
+    );
+
+    final goodPrimeAnchor = WorkflowModule(
+      id: 'good-anchor',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.prime,
+          topLevel: const ['badge'],
+          after: 'mode',
+          describe: (_) => (
+            topLevel: const {'badge': 'ok'},
+            namespaced: const <String, Object?>{},
+          ),
+        ),
+      ],
+    );
+    final sPrime = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, good-anchor]'),
+        catalog: [press(), goodPrimeAnchor],
+      ),
+    );
+    final pe = await create(sPrime, 'CITY');
+    final brief = data(await sPrime.run(['prime', '--person', owner]));
+    final nextObj =
+        rows(brief, 'agent').singleWhere((r) => r['id'] == pe)['next']
+            as Fields;
+    final nextKeys = nextObj.keys.toList();
+    expect(nextKeys[0], 'mode');
+    expect(nextKeys[1], 'badge');
+    expect(nextKeys[2], 'command');
+
+    // 3. Plain show and next render namespaced fields with JSON encoding for
+    //    lists/maps (escaped), and distinguish ModuleTarget.show vs
+    //    ModuleTarget.next (fails if engine.dart drops target: ModuleTarget.next).
+    final splitMod = WorkflowModule(
+      id: 'split-mod',
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          topLevel: const ['showOnly'],
+          namespaced: const ['tags', 'meta'],
+          describe: (_) => (
+            topLevel: const {'showOnly': 'SHOW_VAL'},
+            namespaced: const {
+              'tags': ['alpha', 'beta'],
+              'meta': {'k': 'v\n\u001b[31m'},
+            },
+          ),
+        ),
+        ModuleDescription(
+          target: ModuleTarget.next,
+          topLevel: const ['nextOnly'],
+          namespaced: const ['tags'],
+          describe: (_) => (
+            topLevel: const {'nextOnly': 'NEXT_VAL'},
+            namespaced: const {
+              'tags': ['ready'],
+            },
+          ),
+        ),
+      ],
+    );
+    final sSplit = Project(
+      await loadPress(
+        yaml: newsroom.replaceFirst('[press]', '[press, split-mod]'),
+        catalog: [press(), splitMod],
+      ),
+    );
+    final se = await create(sSplit, 'CITY');
+    final sa = await create(sSplit, 'CITY', parent: se);
+    final showPlain = (await sSplit.run(['show', sa], json: false)).out;
+    expect(showPlain, contains('showOnly: SHOW_VAL'));
+    expect(showPlain, isNot(contains('nextOnly:')));
+    expect(showPlain, contains('press.matches: true'));
+    expect(showPlain, contains('split-mod.tags: ["alpha","beta"]'));
+    expect(showPlain, contains(r'split-mod.meta: {"k":"v\n\u001b[31m"}'));
+    expect(showPlain, isNot(contains('\u001b')));
+
+    final nextPlain = (await sSplit.run(['next'], json: false)).out;
+    expect(nextPlain, contains('nextOnly: NEXT_VAL'));
+    expect(nextPlain, isNot(contains('showOnly:')));
+    expect(nextPlain, contains('press.matches: true'));
+    expect(nextPlain, contains('split-mod.tags: ["ready"]'));
+
+    // 4. Default workflow plain show uses plainLabels ('Tier:', 'Risk:') and
+    //    omits raw 'tier:', 'risk:', and 'triage:' lines (fails if
+    //    plainLabels is removed from shipped_modules.dart).
+    final defaultCfg = await loadWorkflow();
+    final samplePlan = proposal();
+    final sDef = Project(defaultCfg, [samplePlan]);
+    final defPlain = (await sDef.run([
+      'show',
+      idOf(samplePlan),
+    ], json: false)).out;
+    expect(defPlain, contains('Tier: '));
+    expect(defPlain, contains('Risk: '));
+    expect(defPlain, isNot(contains('\ntier: ')));
+    expect(defPlain, isNot(contains('\nrisk: ')));
+    expect(defPlain, isNot(contains('\ntriage: ')));
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'code_review.dart';
 import 'codec.dart';
 import 'core/checks.dart';
@@ -1266,6 +1268,23 @@ String formatTransitionCommand({
   return parts.join(' ');
 }
 
+String _formatPlainModuleValue(Object? value) {
+  if (value is List || value is Map) {
+    final encoded = jsonEncode(value);
+    final buf = StringBuffer();
+    for (final code in encoded.codeUnits) {
+      if (code >= 0x7F && code <= 0x9F) {
+        buf.write(r'\u');
+        buf.write(code.toRadixString(16).padLeft(4, '0'));
+      } else {
+        buf.writeCharCode(code);
+      }
+    }
+    return buf.toString();
+  }
+  return escapePlainModuleValue(value);
+}
+
 String renderItemPlain(
   Map<String, Object?> payload,
   GraphSnapshot graph, {
@@ -1283,6 +1302,7 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
+  final extensions = payload['extensions'] as Map<String, Object?>?;
   for (final desc in graph.registry.descriptionsFor(target)) {
     final labels = desc.plainLabels;
     for (final key in desc.topLevel) {
@@ -1292,12 +1312,24 @@ String renderItemPlain(
         final label = labels[key];
         if (label == null) continue;
         buffer.writeln(
-          '${escapePlainModuleValue(label)}: ${escapePlainModuleValue(value)}',
+          '${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
         );
       } else {
         buffer.writeln(
-          '${escapePlainModuleValue(key)}: ${escapePlainModuleValue(value)}',
+          '${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
         );
+      }
+    }
+    if (desc.namespaced.isNotEmpty && extensions != null) {
+      final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
+      if (nsMap != null) {
+        for (final key in desc.namespaced) {
+          final value = nsMap[key];
+          if (value == null) continue;
+          buffer.writeln(
+            '${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
+          );
+        }
       }
     }
   }
