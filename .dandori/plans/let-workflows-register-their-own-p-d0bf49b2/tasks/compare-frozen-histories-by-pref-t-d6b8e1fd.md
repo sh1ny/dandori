@@ -2,7 +2,7 @@
 format: 2
 id: "t-d6b8e1fd2a4f2f0bdafb39947c472f48"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Compare frozen histories by prefix"
 parent: "s-8a0c87cbbe008c31bb98b6a8ade8c8f0"
 depends: ["t-22f61cdbda41c16de0ace2e7db65ece8"]
@@ -13,8 +13,10 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:22Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T06:18:36Z"}
   - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T06:29:56Z","section":"Notes"}
+  - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T06:46:11Z","section":"Notes"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T06:46:41Z","reason":"Shipped tool/compare_workflow_replay.dart and mise compare-replay, verified 220 records / 992 prefixes / 0 diffs against both pinned (6915c8f0) and changed (a5f2bab3) baselines on clean 226782d snapshot (sha256 fd4c98a7eecd3e1b2166e768be171dfc438b02b873875f4cde4da64c2bd25188), PR review 6454448787 clean, CI run 50992509133 passed on ubuntu, windows, and macOS."}
 complexity: "complex"
-seal: {"metadata":"3fa9d9ea12b7b4e2adb07473c01c77d1720fe798afd15edf3f4ae0e700104ec1","structure":"2416956a80b8d935107f884250632b7c82c01b7195b972222d6f9fe05a8e09bf","Triage":"7aa4e590f9f3ec34e0040706571eca3ba846dac5621b6642feb3fff6d1b080af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"9e768749ebf73006877d91e516d7f060edc58e1ba75aa7aaefe5d7d03e781000","Acceptance":"a34060a83009c2f7e429278322ab9a51b09e8cc03d1872a4ae62af3dcbf97362","Notes":"ad94385d61be835eec0f52e59e049160a0372e3e36d743e83408695237ab228c"}
+seal: {"metadata":"d628407b9ff1d33973968e94db5b782a224b397a3af3336dce2f4889d2791769","structure":"2416956a80b8d935107f884250632b7c82c01b7195b972222d6f9fe05a8e09bf","Triage":"7aa4e590f9f3ec34e0040706571eca3ba846dac5621b6642feb3fff6d1b080af","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"9e768749ebf73006877d91e516d7f060edc58e1ba75aa7aaefe5d7d03e781000","Acceptance":"a34060a83009c2f7e429278322ab9a51b09e8cc03d1872a4ae62af3dcbf97362","Notes":"513fb677a013fa5cf4f18da9f81682d26cc0ce35c57e1e9edc75639e704c3e4c"}
 ---
 # Compare frozen histories by prefix
 
@@ -53,6 +55,7 @@ Ship the read-only comparison tool and mise task with two SHA inputs and one fro
 
 ## Notes
 
-Replay comparison runs on frozen store .dandori (sha256: c90f6f7e0178e15c7c88897a139f642b1366097723380aeb91c3e630e8875d4b, 220 records, 991 prefixes):
-- Pinned baseline 6915c8f0abfa7da5d10947be22a45687ea367884 vs candidate 42a4e02afd33bf7cf57b4ce23d537787457db668: 220 records, 991 prefixes, 0 diffs, exit 0.
-- Changed baseline a5f2bab38f873d0031cc4e2d67294e50e106622f vs candidate 42a4e02afd33bf7cf57b4ce23d537787457db668: 220 records, 991 prefixes, 0 diffs, exit 0.
+Replaces the earlier c90f6f7e digest (which was taken before committing the Notes).
+Clean snapshot of .dandori as committed at 226782d23233c7e413ce0d5d2500db8f34cbd1e0 (sha256: fd4c98a7eecd3e1b2166e768be171dfc438b02b873875f4cde4da64c2bd25188, 220 records, 992 prefixes):
+- Pinned baseline 6915c8f0abfa7da5d10947be22a45687ea367884 vs candidate 226782d23233c7e413ce0d5d2500db8f34cbd1e0: 220 records, 992 prefixes, 0 diffs, exit 0.
+- Changed baseline a5f2bab38f873d0031cc4e2d67294e50e106622f vs candidate 226782d23233c7e413ce0d5d2500db8f34cbd1e0: 220 records, 992 prefixes, 0 diffs, exit 0.
