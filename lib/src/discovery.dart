@@ -902,16 +902,20 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
         var allEdgesBlocked = true;
         for (final edge in fromEdges) {
           Diagnostic? edgeUnmet;
+          Diagnostic? edgeCrash;
+          var edgeConditional = false;
           for (final gateId in edge.gates) {
             final gate = graph.workflow.gates[gateId];
             if (gate == null) continue;
             for (final checkRef in gate.checks) {
               if (!graph.registry.contains(checkRef.name)) {
+                edgeConditional = true;
                 continue;
               }
               final reg = graph.registry.lookup(checkRef.name);
               if (reg.requiresInteractiveTerminal) {
                 needsTerminal = true;
+                edgeConditional = true;
                 continue;
               }
               if (checkRef.negated) {
@@ -925,10 +929,11 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
                     ),
                   );
                   if (crash != null) {
-                    edgeUnmet = crash;
+                    edgeCrash = crash;
                     break;
                   }
                 }
+                edgeConditional = true;
                 continue;
               }
               if (reg.snapshot != null) {
@@ -941,20 +946,32 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
                   ),
                 );
                 if (diag != null) {
-                  edgeUnmet = diag;
+                  if (diag.rule == 'modules.check_failed') {
+                    edgeCrash = diag;
+                  } else {
+                    edgeUnmet = diag;
+                  }
                   break;
                 }
+              } else {
+                edgeConditional = true;
               }
             }
-            if (edgeUnmet != null) break;
+            if (edgeCrash != null || edgeUnmet != null) break;
+          }
+          if (edgeCrash != null) {
+            unmet = edgeCrash;
+            allEdgesBlocked = false;
+            break;
           }
           if (edgeUnmet == null) {
             allEdgesBlocked = false;
+            if (!edgeConditional) break;
           } else {
             firstEdgeUnmet ??= edgeUnmet;
           }
         }
-        if (allEdgesBlocked && firstEdgeUnmet != null) {
+        if (unmet == null && allEdgesBlocked && firstEdgeUnmet != null) {
           unmet = firstEdgeUnmet;
         }
       }
@@ -1706,6 +1723,60 @@ String _explainNoReadyTask(
     if (!kindSpec.isLive(status)) continue;
 
     if (isTaskReady(graph, id)) {
+      final act = kindSpec.activationTransition!;
+      Diagnostic? gateCrash;
+      if (act.edges.isNotEmpty) {
+        for (final edge in act.edgesFromStatus(status)) {
+          var edgeFailed = false;
+          var edgeConditional = false;
+          for (final gateId in edge.gates) {
+            final gate = graph.workflow.gates[gateId];
+            if (gate == null) continue;
+            for (final checkRef in gate.checks) {
+              if (!graph.registry.contains(checkRef.name)) {
+                edgeConditional = true;
+                continue;
+              }
+              final reg = graph.registry.lookup(checkRef.name);
+              if (reg.requiresInteractiveTerminal || reg.snapshot == null) {
+                edgeConditional = true;
+                continue;
+              }
+              final ctx = SnapshotCheckContext(
+                graph: graph,
+                id: id,
+                action: act.action,
+              );
+              if (checkRef.negated) {
+                final crash = probeSnapshotCrash(reg, ctx);
+                if (crash != null) {
+                  gateCrash = crash;
+                  break;
+                }
+                edgeConditional = true;
+              } else {
+                final diag = runSnapshotForRead(reg, ctx);
+                if (diag != null) {
+                  if (diag.rule == 'modules.check_failed') {
+                    gateCrash = diag;
+                  } else {
+                    edgeFailed = true;
+                  }
+                  break;
+                }
+              }
+            }
+            if (gateCrash != null || edgeFailed) break;
+          }
+          if (gateCrash != null) break;
+          if (!edgeFailed && !edgeConditional) break;
+        }
+      }
+      if (gateCrash != null) {
+        waitingOnGuardReason ??=
+            'Open item "$id" is not ready: ${gateCrash.reason}';
+        continue;
+      }
       if (person != null && graph.effectiveAssigneeOf(id) != person) {
         readyForOther = true;
       }

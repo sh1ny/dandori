@@ -1133,4 +1133,101 @@ transitions:
       );
     }
   });
+
+  test('next reports open item is not ready and names check when sole open item has crashing gate', () async {
+    for (final negated in [false, true]) {
+      final crashMod = WorkflowModule(
+        id: 'sole-crash',
+        checks: {
+          'soleGate': ModuleCheck(
+            snapshot: (_) => throw StateError('sole gate boom'),
+          ),
+        },
+      );
+      final checkExpr = negated ? '"!soleGate"' : 'soleGate';
+      final yaml =
+          '${newsroom.replaceFirst('[press]', '[press, sole-crash]').replaceFirst('{id: begin, from: queued, to: editing}', '{id: begin, from: queued, to: editing, gates: [g1]}')}gates:\n  - id: g1\n    checks: [{id: c1, name: $checkExpr}]\n';
+      final s = Project(
+        await loadPress(yaml: yaml, catalog: [press(), crashMod]),
+      );
+      final editionId = await create(s, 'CITY');
+      final articleId = await create(s, 'CITY', parent: editionId);
+
+      final nextRes = await s.run(['next', '--person', owner]);
+      final nextData = (jsonDecode(nextRes.out) as Fields)['data'] as Fields;
+      expect(nextData['id'], isNull, reason: 'negated=$negated');
+      final reason = nextData['reason'] as String?;
+      expect(
+        reason,
+        allOf(
+          isNotNull,
+          contains(articleId),
+          contains('not ready'),
+          contains('sole-crash'),
+          contains('soleGate'),
+          contains('sole gate boom'),
+          isNot(contains('closed')),
+        ),
+        reason: 'negated=$negated',
+      );
+    }
+  });
+
+  test('prime and show follow edge order when first edge of two-edge transition crashes', () async {
+    for (final negated in [false, true]) {
+      final crashMod = WorkflowModule(
+        id: 'edge-crash',
+        checks: {
+          'firstEdgeCheck': ModuleCheck(
+            snapshot: (_) => throw StateError('first edge boom'),
+          ),
+        },
+      );
+      final checkExpr = negated ? '"!firstEdgeCheck"' : 'firstEdgeCheck';
+      final yaml =
+          '${newsroom.replaceFirst('[press]', '[press, edge-crash]').replaceFirst('edges: [{id: begin, from: queued, to: editing}]', 'edges:\n      - {id: begin-gated, from: queued, to: editing, gates: [g1]}\n      - {id: begin-fallback, from: queued, to: filed}')}gates:\n  - id: g1\n    checks: [{id: c1, name: $checkExpr}]\n';
+      final s = Project(
+        await loadPress(yaml: yaml, catalog: [press(), crashMod]),
+      );
+      final editionId = await create(s, 'CITY');
+      final articleId = await create(s, 'CITY', parent: editionId);
+
+      // The real transition fails with exit 1 on the first edge's crash.
+      await s.write('take', articleId, agent: author, code: 1);
+
+      // prime must put the item in waiting (not agent) with the crash diagnostic.
+      final primeRes = await s.run(['prime', '--person', owner]);
+      final primeData = (jsonDecode(primeRes.out) as Fields)['data'] as Fields;
+      final agentList = (primeData['agent'] as List).cast<Fields>();
+      final waitingList = (primeData['waiting'] as List).cast<Fields>();
+      expect(
+        agentList.map((e) => e['id']),
+        isNot(contains(articleId)),
+        reason: 'negated=$negated',
+      );
+      final waitingRow = waitingList.singleWhere((e) => e['id'] == articleId);
+      expect(
+        waitingRow['next'].toString(),
+        allOf(
+          contains('edge-crash'),
+          contains('firstEdgeCheck'),
+          contains('first edge boom'),
+        ),
+        reason: 'negated=$negated',
+      );
+
+      // show must report the crash diagnostic rather than offering take as runnable.
+      final showRes = await s.run(['show', articleId]);
+      final showData = (jsonDecode(showRes.out) as Fields)['data'] as Fields;
+      expect(
+        showData['next'].toString(),
+        allOf(
+          contains('edge-crash'),
+          contains('firstEdgeCheck'),
+          contains('first edge boom'),
+        ),
+        reason: 'negated=$negated',
+      );
+    }
+  });
 }
