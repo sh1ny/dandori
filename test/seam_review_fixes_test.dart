@@ -14,9 +14,11 @@ import 'package:dandori/src/core/checks.dart'
     show
         InternalWorkflowModule,
         RegisteredReadStep,
+        SnapshotCheckContext,
         debugModuleGraphViewBuildCount,
         orderedCoreKeysForTarget,
-        reservedSlotsForTarget;
+        reservedSlotsForTarget,
+        runSnapshotForRead;
 import 'package:dandori/src/default_workflow_bundle.dart'
     show bundledSchemaV1Bytes;
 import 'package:dandori/src/discovery.dart' show isTaskReady;
@@ -1533,6 +1535,133 @@ transitions:
     }
   });
 
+  group('next reason selection', () {
+    String gated(String check) =>
+        '${newsroom.replaceFirst('to: editing}', 'to: editing, gates: [ready]}')}gates:\n'
+        '  - id: ready\n    checks: [{id: permit, name: $check}]\n';
+
+    test(
+      'a person filter never previews a handler for another assignee',
+      () async {
+        var calls = 0;
+        final s = Project(
+          await loadPress(
+            yaml: gated('local.permit'),
+            handlers: [
+              (
+                name: 'local.permit',
+                kind: 'check',
+                params: {},
+                outputs: {},
+                invoke: (_, _) {
+                  calls++;
+                  return {'value': true};
+                },
+              ),
+            ],
+          ),
+        );
+        final e = await create(s, 'CITY');
+        final a = await create(s, 'CITY', parent: e);
+        final filtered = data(
+          await s.run(['next', '--person', 'another-editor']),
+        );
+        expect(filtered['item'], isNull);
+        expect(filtered['reason'], contains('another-editor'));
+        expect(calls, 0);
+        expect(data(await s.run(['next', '--person', owner]))['id'], a);
+        expect(calls, 1);
+      },
+    );
+
+    Future<Project> withRefusals({bool Function(String)? allow}) async {
+      final checks = WorkflowModule(
+        id: 'routing',
+        checks: {
+          'permit': ModuleCheck(
+            snapshot: (ctx) {
+              if (allow?.call(ctx.id) == true) return null;
+              throw StateError('routing.refused');
+            },
+          ),
+        },
+      );
+      return Project(
+        await loadPress(
+          yaml: gated('permit').replaceFirst('[press]', '[press, routing]'),
+          catalog: [press(), checks],
+        ),
+      );
+    }
+
+    test('active work takes priority over a gate refusal', () async {
+      String? active;
+      final s = await withRefusals(allow: (id) => id == active);
+      final e = await create(s, 'CITY');
+      active = await create(s, 'CITY', parent: e);
+      await s.write('take', active, agent: author);
+      final alone = data(await s.run(['next']));
+      final refusedId = await create(s, 'CITY', parent: e);
+      refused(
+        await s.write('take', refusedId, agent: author, code: 1),
+        'modules.check_failed',
+      );
+      final both = data(await s.run(['next']));
+      expect(both['item'], isNull);
+      expect(both['reason'], isA<String>());
+      expect(both['reason'], alone['reason']);
+    });
+
+    test(
+      'the first refusal in tree order wins across a person filter',
+      () async {
+        final s = await withRefusals();
+        final e = await create(s, 'CITY');
+        final own = await create(s, 'CITY', parent: e);
+        const editor = 'another-editor';
+        final otherId =
+            data(
+                  await s.run([
+                    'create',
+                    '--kind',
+                    'article',
+                    '--summary',
+                    'Copy',
+                    '--person',
+                    owner,
+                    '--agent',
+                    author,
+                    '--text-file',
+                    '-',
+                    '--parent',
+                    e,
+                    '--assignee',
+                    editor,
+                  ], text: '# Copy\n\n## Desk\n\nCITY\n'),
+                )['id']
+                as String;
+        // Siblings without a release order sort by full ID, not creation time.
+        final ids = [own, otherId]..sort();
+        final person = ids.last == own ? owner : editor;
+        final next = data(await s.run(['next', '--person', person]));
+        expect(next['item'], isNull);
+        expect(next['reason'], contains(ids.first));
+        expect(next['reason'], isNot(contains(ids.last)));
+      },
+    );
+  });
+
+  test('next does not add an article ID to a desk mismatch', () async {
+    final s = Project(await loadPress());
+    final e = await create(s, 'CITY');
+    final a = await create(s, 'SPORT', parent: e);
+    final mismatch = matchDesk(s.item(a), 'CITY')!;
+    final next = data(await s.run(['next', '--person', owner]));
+    expect(next['item'], isNull);
+    expect(next['reason'], mismatch.reason);
+    expect(next['reason'], isNot(contains(a)));
+  });
+
   test('crashing guard is handled in isTaskReady, evaluateTaskReadiness, parent guidance and no-ready text', () async {
     final guardCrashMod = WorkflowModule(
       id: 'guard-crash',
@@ -1570,15 +1699,12 @@ transitions:
     final nextRes = await s1.run(['next', '--person', owner]);
     final nextData = (jsonDecode(nextRes.out) as Fields)['data'] as Fields;
     expect(nextData['id'], isNull);
-    expect(
-      nextData['reason'],
-      allOf(
-        contains('guard-crash'),
-        contains('badGuard'),
-        contains('guard crashed'),
-        isNot(contains('closed')),
-      ),
-    );
+    final failure = runSnapshotForRead(
+      loadedTask.registry.lookup('badGuard'),
+      SnapshotCheckContext(graph: graph, id: a1, action: 'take'),
+    )!;
+    expect(failure.rule, 'modules.check_failed');
+    expect(nextData['reason'], failure.reason);
 
     // 2. Crashing guard on parent completion (publish): closing last child stays exit 0 and reports prerequisite.
     final parentGuardYaml = newsroom
