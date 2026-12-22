@@ -19,5 +19,5 @@
 | p-a4006ff9ce317028e70d65366aa7c545 | plan | done | sh1ny | 2026-12-20 | [One guarded commit](plans/one-guarded-commit-p-a4006ff9/one-guarded-commit-p-a4006ff9.md) | 1 | 3 | 7 |
 | p-df2e940137f2e6eb769d669433a77e72 | plan | done | sh1ny | 2026-12-18 | [Which findings can send a plan back to draft?](plans/which-findings-can-send-a-plan-b-p-df2e9401/which-findings-can-send-a-plan-b-p-df2e9401.md) | 1 | 3 | 9 |
 | p-f17d7457460d555e899a04050b194a38 | plan | done | sh1ny | 2026-12-19 | [Git version control, ported from Specwright](plans/git-version-control-ported-from-p-f17d7457/git-version-control-ported-from-p-f17d7457.md) | 1 | 4 | 10 |
-| p-fc48af457dd80ae8e80a065fa42f4231 | plan | review | sh1ny | 2026-12-22 | [Move code review and test locks out of the engine](plans/move-code-review-and-test-locks-p-fc48af45/move-code-review-and-test-locks-p-fc48af45.md) | 0 | 0 | 0 |
+| p-fc48af457dd80ae8e80a065fa42f4231 | plan | draft | sh1ny | 2026-12-22 | [Move code review and test locks out of the engine](plans/move-code-review-and-test-locks-p-fc48af45/move-code-review-and-test-locks-p-fc48af45.md) | 0 | 0 | 0 |
 | p-fe7e20e0669b9b57f964ee0507805ac3 | plan | done | sh1ny | 2026-12-21 | [Readable store paths, index and list](plans/readable-store-paths-index-and-l-p-fe7e20e0/readable-store-paths-index-and-l-p-fe7e20e0.md) | 1 | 4 | 14 |
