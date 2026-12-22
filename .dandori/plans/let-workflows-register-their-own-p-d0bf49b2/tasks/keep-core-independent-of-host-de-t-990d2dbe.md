@@ -2,7 +2,7 @@
 format: 2
 id: "t-990d2dbed89c4c89635f2038cd38029f"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Keep core independent of host defaults"
 parent: "s-81e0d4c17d4d15335a1025d8e6d7544a"
 depends: ["t-6af0ba7248ced416ecc1538a3aa16de8","t-22f61cdbda41c16de0ace2e7db65ece8","t-f04138276edd84940bd4738e3a626911","t-ae6e49dcae72662ecd83656bf071756d","t-cf80709fdabfeadf014debda9c5dae62"]
@@ -14,8 +14,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:58:29Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:42:39Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T09:12:08Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T09:24:26Z","reason":"Commit c04d15f: core execution independent of host defaults and defaultCheckRegistry, PR review clean, CI 51019562267 green on all three OSes."}
 complexity: "complex"
-seal: {"metadata":"4e2f2248c0a801aabf6b32de36b32e3a2e276e7f93b580c3df5a470da53e34c6","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"4e0ec005daab832bc0a010716d72dd77d7539c4b01580b61c851092e65566923","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"a1da355e5694efeb8c39a4c53cc9dbbb2cd1b952cd03746ffa6d21be24963a6c","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"4e0ec005daab832bc0a010716d72dd77d7539c4b01580b61c851092e65566923","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Keep core independent of host defaults
 

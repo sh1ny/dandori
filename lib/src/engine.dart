@@ -2358,6 +2358,7 @@ class DandoriEngine {
               codec,
               kindSpec: kindSpec,
               location: id,
+              sectionValidators: registry.sectionValidators,
             );
             newSections[section] = replacement;
           }

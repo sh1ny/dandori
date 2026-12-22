@@ -74,8 +74,6 @@ class SectionDiagnosticException extends FormatException {
 abstract interface class DocumentCodec {
   Workflow get workflow;
 
-  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators;
-
   Stored decode(String text, {bool allowDraftEdits = false});
 
   String encode(Item item);
@@ -95,14 +93,20 @@ abstract interface class DocumentCodec {
   String renderBody(Item item);
 
   String sha256Hex(String value);
+}
+
+/// Internal codec extension exposing module section validators and registry
+/// bindings without adding members to the public [DocumentCodec] interface.
+abstract interface class RegistryAwareCodec implements DocumentCodec {
+  Map<String, Object? Function(ModuleSectionContext)> get sectionValidators;
 
   /// Registry pinned to this codec by a configured workflow runner. Passing a
   /// different explicit registry to engine, graph, or replay calls is rejected.
-  CheckRegistry? get boundRegistry => null;
+  CheckRegistry? get boundRegistry;
 
   /// Fallback registry supplied by a host compatibility adapter (such as
   /// [MarkdownCodec]) when callers omit an explicit registry.
-  CheckRegistry? get defaultRegistry => null;
+  CheckRegistry? get defaultRegistry;
 }
 
 /// Record validator hook invoked by the codec after structural decoding.
@@ -112,7 +116,7 @@ typedef RecordValidator = void Function(
   String? planOwner,
 });
 
-class CoreMarkdownCodec implements DocumentCodec {
+class CoreMarkdownCodec implements DocumentCodec, RegistryAwareCodec {
   const CoreMarkdownCodec({
     required Workflow workflow,
     this.validateRecord,
@@ -996,7 +1000,11 @@ class CoreMarkdownCodec implements DocumentCodec {
 
 /// Validates field types, constraints, and section body shapes against the
 /// codec's workflow specification.
-void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
+void validateRecordFieldsAndShapes(
+  Item item,
+  DocumentCodec codec, {
+  Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
+}) {
   final workflow = codec.workflow;
   final fields = item.fields;
 
@@ -1205,6 +1213,7 @@ void validateRecordFieldsAndShapes(Item item, DocumentCodec codec) {
       codec,
       kindSpec: kindSpec,
       location: recordLocation,
+      sectionValidators: sectionValidators,
     );
   }
 
@@ -1266,6 +1275,7 @@ void validateSectionBody(
   DocumentCodec codec, {
   KindSpec? kindSpec,
   String? location,
+  Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
 }) {
   if (body.trim().isEmpty) {
     throw FormatException('Section "${spec.name}" must be nonblank.');
@@ -1277,7 +1287,10 @@ void validateSectionBody(
   }
   final shapeId = spec.effectiveShapeId;
   final effectiveLocation = location ?? spec.name;
-  final validator = codec.sectionValidators[shapeId];
+  final effectiveValidators =
+      sectionValidators ??
+      (codec is RegistryAwareCodec ? codec.sectionValidators : const {});
+  final validator = effectiveValidators[shapeId];
   if (validator != null) {
     _validateFencesAndNoStructuralHeadings(body, spec.name);
     final Object? result;

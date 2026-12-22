@@ -99,7 +99,11 @@ void assertRecordIntegrity(
 }) {
   final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   effectiveRegistry.validateWorkflow(codec.workflow);
-  validateRecordFieldsAndShapes(item, codec);
+  validateRecordFieldsAndShapes(
+    item,
+    codec,
+    sectionValidators: effectiveRegistry.sectionValidators,
+  );
   final result = replayRecordHistory(
     item,
     codec,
@@ -126,7 +130,11 @@ ReplayResult inspectRecordIntegrity(
       : '<record>';
   try {
     effectiveRegistry.validateWorkflow(codec.workflow);
-    validateRecordFieldsAndShapes(item, codec);
+    validateRecordFieldsAndShapes(
+      item,
+      codec,
+      sectionValidators: effectiveRegistry.sectionValidators,
+    );
   } on SectionDiagnosticException catch (error) {
     return ReplayResult(
       status: item.fields['status'] is String

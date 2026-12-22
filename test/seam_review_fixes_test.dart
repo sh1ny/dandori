@@ -3,9 +3,17 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dandori/src/checks.dart' show defaultCheckRegistry;
 import 'package:dandori/src/codec.dart'
-    show CoreMarkdownCodec, SectionDiagnosticException, validateSectionBody;
+    show
+        CoreMarkdownCodec,
+        DesignBlock,
+        DesignSectionLines,
+        ParsedBody,
+        SectionDiagnosticException,
+        validateSectionBody;
 import 'package:dandori/src/core/checks.dart'
     show
+        InternalWorkflowModule,
+        RegisteredReadStep,
         debugModuleGraphViewBuildCount,
         orderedCoreKeysForTarget,
         reservedSlotsForTarget;
@@ -13,7 +21,8 @@ import 'package:dandori/src/discovery.dart' show isTaskReady;
 import 'package:dandori/src/engine.dart' show DandoriEngine;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/graph_eval.dart' show evaluateTaskReadiness;
-import 'package:dandori/src/integrity.dart' show replayRecordHistory;
+import 'package:dandori/src/integrity.dart'
+    show inspectRecordIntegrity, replayRecordHistory;
 import 'package:dandori/src/modules/default/plan_review_verdict.dart'
     show
         ReviewCycleReplayState,
@@ -4774,4 +4783,179 @@ transitions:
       throwsA(isA<ArgumentError>()),
     );
   });
+
+  test('external DocumentCodec implementing only main members decodes, replays, enforces module section validators, and prime uses choicePlaceholder', () async {
+    // 1. A plain external DocumentCodec (only origin/main's 11 members)
+    //    compiles, decodes, replays, and never skips module section validators.
+    final pressRunner = await loadPress() as ConfiguredWorkflowRunner;
+    final externalCodec = _MainOnlyExternalCodec(pressRunner.codec);
+    final sPress = Project(pressRunner);
+    final eid = await create(sPress, 'CITY');
+    final encoded = externalCodec.encode(sPress.store.rows.first.item);
+    final decoded = externalCodec.decode(encoded);
+    expect(decoded.item.fields['id'], eid);
+
+    final okReplay = inspectRecordIntegrity(
+      decoded.item,
+      externalCodec,
+      registry: pressRunner.registry,
+    );
+    expect(okReplay.diagnostics, isEmpty);
+
+    // Bad Desk section fails module validator when registry is supplied.
+    final badItem = (
+      fields: decoded.item.fields,
+      title: decoded.item.title,
+      sections: {...decoded.item.sections, 'Desk': 'not-a-code'},
+    );
+    final badWithRegistry = inspectRecordIntegrity(
+      badItem,
+      externalCodec,
+      registry: pressRunner.registry,
+    );
+    expect(badWithRegistry.diagnostics, isNotEmpty);
+
+    // Without the module registry, the external codec has no hidden default
+    // registry and refuses the unregistered module section shape instead of
+    // skipping it.
+    final withoutRegistry = inspectRecordIntegrity(decoded.item, externalCodec);
+    expect(withoutRegistry.diagnostics, isNotEmpty);
+
+    // 2. prime.dart uses RegisteredReadStep.choicePlaceholder in both argv
+    //    and missingInputs when multiple choices are projected (fails if
+    //    prime.dart ignores choicePlaceholder).
+    final customPlaceholderModule = InternalWorkflowModule(
+      id: 'desk-ph',
+      internalReadSteps: {
+        'deskInspect': RegisteredReadStep(
+          run: (ctx) => (
+            data: const <String, Object?>{},
+            plain: null,
+            diagnostics: const <Diagnostic>[],
+          ),
+          choiceOption: 'desk',
+          choiceLabel: 'desks',
+          choicePlaceholder: '<desk-slot>',
+          actorRole: 'editor',
+          optionChoices: (graph, id) => const ['CITY', 'ARTS'],
+        ),
+      },
+    );
+    final phYaml = '''
+schema: 1
+type: workflow
+id: desk-ph-flow
+modules: [desk-ph]
+roles: [editor]
+readCommands:
+  - {id: inspect, command: inspect, step: deskInspect, options: [desk], actorRole: editor}
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        readSteps:
+          - {id: r1, step: deskInspect, steps: [open]}
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: e1, from: open, to: closed}]
+''';
+    final phRunner = await loadWorkflow(
+      project: source(phYaml),
+      modules: [customPlaceholderModule],
+    ) as ConfiguredWorkflowRunner;
+    final sPh = Project(phRunner);
+    final nid =
+        data(
+              await sPh.run([
+                'create',
+                '--kind',
+                'note',
+                '--summary',
+                'Note',
+                '--person',
+                owner,
+                '--agent',
+                author,
+                '--text-file',
+                '-',
+              ], text: '# Note\n\n## Body\n\nBody.\n'),
+            )['id']
+            as String;
+    final brief = data(
+      await runPrime(
+        codec: phRunner.codec,
+        registry: phRunner.registry,
+        store: sPh.store,
+        person: owner,
+        personSource: 'explicit',
+        json: true,
+      ),
+    );
+    final nextObj =
+        rows(brief, 'agent').singleWhere((r) => r['id'] == nid)['next']
+            as Fields;
+    expect(nextObj['argv'], contains('<desk-slot>'));
+    final missing = (nextObj['missingInputs'] as List).cast<Fields>();
+    expect(
+      missing.singleWhere((m) => m['field'] == 'desk')['placeholder'],
+      '<desk-slot>',
+    );
+  });
+}
+
+class _MainOnlyExternalCodec implements DocumentCodec {
+  _MainOnlyExternalCodec(this._delegate);
+
+  final DocumentCodec _delegate;
+
+  @override
+  Workflow get workflow => _delegate.workflow;
+
+  @override
+  Stored decode(String text, {bool allowDraftEdits = false}) =>
+      _delegate.decode(text, allowDraftEdits: allowDraftEdits);
+
+  @override
+  String encode(Item item) => _delegate.encode(item);
+
+  @override
+  Map<String, String> computeLocks(Item item) => _delegate.computeLocks(item);
+
+  @override
+  Map<String, String> rawSections(Item item) => _delegate.rawSections(item);
+
+  @override
+  ParsedBody parseBody(String kind, String text, {int? format}) =>
+      _delegate.parseBody(kind, text, format: format);
+
+  @override
+  List<DesignBlock> parseDesignBlocks(String designBody) =>
+      _delegate.parseDesignBlocks(designBody);
+
+  @override
+  DesignSectionLines splitDesignSectionLines(String rawSectionText) =>
+      _delegate.splitDesignSectionLines(rawSectionText);
+
+  @override
+  String renderDesignBlocks(List<DesignBlock> blocks) =>
+      _delegate.renderDesignBlocks(blocks);
+
+  @override
+  String renderBody(Item item) => _delegate.renderBody(item);
+
+  @override
+  String sha256Hex(String value) => _delegate.sha256Hex(value);
 }
