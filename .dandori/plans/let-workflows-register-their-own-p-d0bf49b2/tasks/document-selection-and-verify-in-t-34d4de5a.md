@@ -10,8 +10,9 @@ design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:52Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:13Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:05Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"d362a773410300aad83fc119a4cb3f50d16a75a8f627e4b8ee9ae193823b7c06","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"379853970087e75f18d7a27f9af0104f71729696af25de7f5f5064e0200f2ee6","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"196eb600407652e47f22d55911a01bc3836b46e7de09d233a88d1ab4dd06b702","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"c338a42d74e1697db1a7943089b5fc8a2346b834eadd77538706f4dbf64e8036","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Document selection and verify integrated parity
 
@@ -41,6 +42,7 @@ Explain trusted installation, legacy omission, explicit selection and diagnostic
 
 - The public fixture works without internal imports. Capture the integrated and candidate SHAs and zero differences. Run check and report the three-platform CI results.
 - Complete t-f08d348d1ebdae6c67ac38fdafe73b0b and t-7a910d582707fc4346cbd0b34d8a2710 before integrated verification. Include the resource guard and verdict fold results in the handoff.
+- PR gate: Core has no branch on module id. The default workflow's checks, read steps and shapes live in the shipped module and merge like any other module; no private default tables remain in core.
 
 ## Notes
 

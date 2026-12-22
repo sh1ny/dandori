@@ -9,8 +9,9 @@ depends: ["t-597d8bd41a89cbce2b026e50c10fee29","t-b2cfb6618d8968b53b0ece4f413810
 design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#context","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#decisions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#interactions","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#state","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#limits","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#verification","p-d0bf49b2c86dc49aeb7b1bb87ff6be87#coverage"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:09Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:21Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"bf8ce1853d8cfa298bacabb64068049fb83d91acc21cf201f116736453038de2","structure":"cc9aef88c40b8e86230517bcb7f2c0bfe5fa554b915aca7f76c0ad0c24613a8b","Triage":"11f5921a5e5a1b90e65ddcff3287aabcba80c0e5d4c4426f2726b73bb727f4a7","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ecf524a479139955f403a70bd21114bab7151780d7bf9f5e5cd6c6a49f36c96d","Acceptance":"da691aec456635f1c2810c3a06a3d2481c0940c0faff0c476a4bfe867c816227","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"1bc97d1669feaf7dd262c777a283cf08a234d8a6cb04d3ccb688b3e33f95c1e9","structure":"cc9aef88c40b8e86230517bcb7f2c0bfe5fa554b915aca7f76c0ad0c24613a8b","Triage":"11f5921a5e5a1b90e65ddcff3287aabcba80c0e5d4c4426f2726b73bb727f4a7","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ecf524a479139955f403a70bd21114bab7151780d7bf9f5e5cd6c6a49f36c96d","Acceptance":"1f7b3d629872769d28aa8aa570c14eb558c1410b91ac76931b3c14a65f7eca30","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Preserve bindings through composition
 
@@ -39,6 +40,7 @@ Carry the same definitions through setup, synchronous and asynchronous loading, 
 ## Acceptance
 
 - The same custom check works after copies and in graph replay. Setup rejects invalid local declarations without starting a provider.
+- Synchronous, asynchronous and setup compilation all reject unsupported selected registrations before any provider starts.
 
 ## Notes
 

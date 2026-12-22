@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:06Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:42Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:30Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:04Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"71b53cb593d8818e0fd041642807f1ae6df9a3eb6ef319bbf1b1efad920fcaa8","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"179a57e683e017d65cc20a12316f883f0b9fb83d7c6202c469b276a6ce2cdc2d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"0d42f6e5d73ee07bb30ef6a9ccc4011c44257808f9058dc645037fa2faf06a62","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind checks and reads per runner
 
@@ -45,6 +46,8 @@ Expose the trusted registration types and read-only views through the public pac
 - The public graph view and nested item data reject mutation. It exposes neither codec nor registry, even through the runtime object. A check cannot change the snapshot seen by the next reader.
 - All reachable public callback inputs are neutral: snapshot and replay checks, read steps, section validators, descriptions, rule predicates, graph views and rows, Item, workflow and transition views. No cycle, round, reviewer, review, pass, verdict, codec or registry members, including inherited properties and nested types. Project narrow views rather than exposing engine contexts. Preserve graph.byId[id].item.
 - Checks return a Diagnostic (rule, location, field, reason, repair) on failure and null on success. ModuleReadStep has no acting role field. Bind the role from YAML readCommands.actorRole, validating it against declared roles at load (item 607).
+- Core has no branch on module id. The default workflow's checks, read steps and shapes live in the shipped module and merge like any other module; no private default tables remain in core.
+- At load, reject duplicate check names, read-step names and section shape IDs within their respective namespaces, including collisions with core and selected shipped registrations. Report modules.duplicate_owner and the conflicting name. Run test/seam_registration_test.dart.
 
 ## Notes
 

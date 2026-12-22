@@ -10,8 +10,9 @@ design: ["p-d0bf49b2c86dc49aeb7b1bb87ff6be87#modules","p-d0bf49b2c86dc49aeb7b1bb
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:45Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:54:01Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:26Z","section":"Acceptance"}
 complexity: "involved"
-seal: {"metadata":"c80c20654272ae43749e55df018522adf19bd48389f519889bfe8477a245b5ae","structure":"86072b16813989a7eeffe35f3b041413596f501eff20c36da2d787b307f67de3","Triage":"3ffc9d189819023b9cafdf9a36f1964d7aa826faf64c7866df9a69b3f97fee59","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b5068955dfac054589c685d4ccc24ee0da6369d93d4307e0baf9609ee6174a50","Acceptance":"de24c11492e9ad8ce75da72badba9f5ac303a6edcef7fc34cb203bc39a60d082","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"d27d4284b1fbf6b4c051b349365fa439ad24950ebaaebdf33a91ed01eaabe001","structure":"86072b16813989a7eeffe35f3b041413596f501eff20c36da2d787b307f67de3","Triage":"3ffc9d189819023b9cafdf9a36f1964d7aa826faf64c7866df9a69b3f97fee59","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"b5068955dfac054589c685d4ccc24ee0da6369d93d4307e0baf9609ee6174a50","Acceptance":"21ee67fb043ae1f7a1fec4e39ebc0fb3de65be5f0923d196a686214834e4c3f2","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Contribute prime rules and read labels
 
@@ -41,6 +42,7 @@ Project registered actor labels and anchored workflow-wide rules from the actual
 
 - Independent review occurs once only when required. An editor gets the registered label. Session output excludes arbitrary descriptions and respects the byte cap.
 - For a module read, project the role from the selected YAML readCommands binding, not from module code. Reject undeclared roles before execution. Preserve legacy workflow defaults (item 607).
+- Refuse a prime rule with an unknown anchor at load, even without a store. Report modules.unknown_anchor and the offending anchor.
 
 ## Notes
 
