@@ -2,7 +2,7 @@
 format: 2
 id: "t-34d4de5a58d54be20403a2ff27b9b1e0"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Document selection and verify integrated parity"
 parent: "s-81e0d4c17d4d15335a1025d8e6d7544a"
 depends: ["t-d6b8e1fd2a4f2f0bdafb39947c472f48","t-990d2dbed89c4c89635f2038cd38029f"]
@@ -15,8 +15,10 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:39:13Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:41:32Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T09:06:05Z","section":"Notes"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T09:57:18Z"}
+  - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T12:11:42Z","section":"Notes"}
 complexity: "involved"
-seal: {"metadata":"cbf3b74eb4fc62b77616a969e7786993ce1596e125f12525be863ee5523f96a6","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"76bd36fc4253ffa708ed51af1000a6e28f7e32dcca35f38e0076e910f046b978"}
+seal: {"metadata":"0a8bc3458f6e2173895e8ca5a05eea308c896a02a66016386242f8a9cc9f440a","structure":"96f55d751d0a41851eb9c0f96ef4011137539f63fba0a3d7350171972996ec2a","Triage":"f7130f07d3dc4fcd54f729b6c9b301f0ff22091ba34e30200cbe0fb0c75fac6a","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"65a93c3cc32c272004ff9160800e309e16f3b7c50527ef258a56efd3ba133f35","Acceptance":"82cd4166dcdef19058ce20649d88fdd3c9ee3cdc25610d525d91d1b23f22b160","Notes":"a0b525e86f502c891f68d02a70c5f1fca679526a5e8d0b2e4e2e4ef19878a687"}
 ---
 # Document selection and verify integrated parity
 
@@ -61,3 +63,5 @@ Explain trusted installation, legacy omission, explicit selection and diagnostic
 ## Notes
 
 From 438d545 PR review: docs/workflow-reference.md:57 must document actorRole for readCommands[], including the modules.missing_actor_role refusal and that the role must be listed in roles.
+
+Owner size decision (item 607, 2026-12-22): finish part I as one change. Measured 955 KB in total at ae66765 (code and docs 396 KB, tests 253 KB, records 306 KB) against the 350 KB estimate. The 525 KB stop point was passed during Story 1's fixes and was reported only now.

@@ -17,6 +17,8 @@ import 'package:dandori/src/core/checks.dart'
         debugModuleGraphViewBuildCount,
         orderedCoreKeysForTarget,
         reservedSlotsForTarget;
+import 'package:dandori/src/default_workflow_bundle.dart'
+    show bundledSchemaV1Bytes;
 import 'package:dandori/src/discovery.dart' show isTaskReady;
 import 'package:dandori/src/engine.dart' show DandoriEngine;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
@@ -45,7 +47,9 @@ import 'package:dandori/src/workflow.dart'
         VerdictRole,
         Workflow,
         withReadCommands;
-import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
+import 'package:dandori/src/workflow_loader.dart'
+    show ConfiguredWorkflowRunner, compileWorkflowNode;
+import 'package:dandori/src/yaml_subset.dart' show parseWorkflowYamlNode;
 
 import '../tool/compare_workflow_replay.dart'
     show
@@ -5071,6 +5075,181 @@ transitions:
     final deskSkill = customLoaded.codec.workflow.skills.single;
     expect(deskSkill.id, 'desk-guide');
     expect(deskSkill.sha256, sha256.convert(customSkillBytes).toString());
+
+    // Core schema-v1 fallback defaults must match shipped schema-v1.yaml
+    // exactly so the two never drift.
+    final minNode = parseWorkflowYamlNode(
+      source('''
+schema: 1
+type: workflow
+id: defaults-check
+modules: []
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        sections:
+          - {id: body, name: Body, shape: prose}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: e1, from: open, to: closed}]
+'''),
+    );
+    final withNull = compileWorkflowNode(minNode).workflow;
+    final withBundled = compileWorkflowNode(
+      minNode,
+      schemaV1Bytes: bundledSchemaV1Bytes,
+    ).workflow;
+    final schemaDoc = parseWorkflowYamlNode((
+      name: 'schema-v1.yaml',
+      bytes: bundledSchemaV1Bytes,
+    )).toPlain();
+    final schemaDefaults = schemaDoc['defaults'] as Fields;
+    expect(
+      schemaDefaults.keys,
+      unorderedEquals([
+        'formatVersion',
+        'summaryMaxScalarLength',
+        'summaryFieldName',
+        'fieldOrder',
+        'cliChannel',
+        'bootstrapChannel',
+        'terminalApprovalProvider',
+        'createAction',
+        'editAction',
+        'editSectionField',
+        'importAction',
+        'lockExtraFields',
+        'titleLockKey',
+        'identityLockKey',
+        'identityLockFields',
+      ]),
+    );
+    expect(withNull.formatVersion, withBundled.formatVersion);
+    expect(withNull.summaryMaxScalarLength, withBundled.summaryMaxScalarLength);
+    expect(withNull.summaryFieldName, withBundled.summaryFieldName);
+    expect(withNull.fieldOrder, withBundled.fieldOrder);
+    expect(withNull.cliChannel, withBundled.cliChannel);
+    expect(withNull.bootstrapChannel, withBundled.bootstrapChannel);
+    expect(
+      withNull.terminalApprovalProvider,
+      withBundled.terminalApprovalProvider,
+    );
+    expect(withNull.createAction, withBundled.createAction);
+    expect(withNull.editAction, withBundled.editAction);
+    expect(withNull.editSectionField, withBundled.editSectionField);
+    expect(withNull.importAction, withBundled.importAction);
+    expect(withNull.lockExtraFields, withBundled.lockExtraFields);
+    expect(withNull.titleLockKey, withBundled.titleLockKey);
+    expect(withNull.identityLockKey, withBundled.identityLockKey);
+    expect(withNull.identityLockFields, withBundled.identityLockFields);
+
+    // Public docs example (deskModule + complete minimal YAML) loads and runs.
+    final deskModule = WorkflowModule(
+      id: 'desk',
+      workflowFields: {'desk': (node) => node.value as String},
+      sectionValidators: {
+        'deskCode': (ctx) => ctx.body.trim().isEmpty
+            ? Diagnostic(
+                location: ctx.location,
+                field: ctx.sectionName,
+                rule: 'desk.empty',
+                reason: 'Desk section must not be empty.',
+                repair: 'Add a desk code.',
+              )
+            : null,
+      },
+      readSteps: {
+        'deskRead': ModuleReadStep(
+          run: (ctx) => (
+            data: {'desk': ctx.graph.workflow.extension('desk', 'desk')},
+            plain: null,
+            diagnostics: const [],
+          ),
+        ),
+      },
+      descriptions: [
+        ModuleDescription(
+          target: ModuleTarget.show,
+          namespaced: ['desk'],
+          describe: (ctx) => (
+            topLevel: const {},
+            namespaced: {'desk': ctx.workflow.extension('desk', 'desk')},
+          ),
+        ),
+      ],
+    );
+    const docsExampleYaml = '''
+schema: 1
+type: workflow
+id: newsroom
+modules: [desk]
+desk: CITY
+roles: [editor]
+readCommands:
+  - {id: inspect, command: inspect, step: deskRead, actorRole: editor}
+kinds:
+  - id: note
+    prefix: n
+    root: true
+    children: []
+    createFormat: 1
+    formats:
+      - id: note-v1
+        format: 1
+        initial: open
+        readSteps:
+          - {id: inspect-open, step: deskRead, steps: [open]}
+        sections:
+          - {id: desk, name: Desk, shape: deskCode}
+steps:
+  - {id: open, formatRef: note-v1, status: open}
+  - {id: closed, formatRef: note-v1, status: closed, role: done, terminal: true}
+transitions:
+  - id: close
+    command: close
+    actor: owner
+    edges: [{id: finish, from: open, to: closed}]
+''';
+    final docsRunner = await loadWorkflow(
+      project: source(docsExampleYaml),
+      modules: [deskModule],
+    );
+    final sDocs = Project(docsRunner);
+    final docNoteId =
+        data(
+              await sDocs.run([
+                'create',
+                '--kind',
+                'note',
+                '--summary',
+                'Doc note',
+                '--person',
+                owner,
+                '--agent',
+                author,
+                '--text-file',
+                '-',
+              ], text: '# Doc note\n\n## Desk\n\nCITY\n'),
+            )['id']
+            as String;
+    expect(data(await sDocs.run(['inspect', docNoteId]))['desk'], 'CITY');
+    expect(
+      (data(await sDocs.run(['show', docNoteId]))['extensions']
+          as Fields)['desk'],
+      {'desk': 'CITY'},
+    );
   });
 }
 
