@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:09:48Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:51Z","section":"Work"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:27:54Z","section":"Acceptance"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:58:29Z","section":"Acceptance"}
 complexity: "complex"
-seal: {"metadata":"9efea7472c936af0583daec21875414cf8cf64417d227f60574bb5e5001960c8","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"a5d6d369602a874b2779d8420a7b058e5302cb6b3f5ea593dacd6bfb76a18ca0","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"441b98fe898b94bfa10f5facd3a3494efd14e3053c0fd946ae42904686420cfe","structure":"b3ff799f730aa9395d8914f08578d34c75b7dbc1a914d0548ad67ec70f7cf593","Triage":"7d148b29393dbd1a272a5bb03fc9d9a1d8118a9ad8ac6429818ac32e3e11e670","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"ab091636b4128762e5e91f1bcb0d53daecbb84995743e4fa0d82a4d7132bac50","Acceptance":"060e53cfcc59b3d401ae593266131b49b91e29c06dfa89b9de2ed8335a6f6425","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Keep core independent of host defaults
 
@@ -42,6 +43,7 @@ Remove default registry fallbacks in execution and replay. Bind the legacy profi
 
 - Direct v1 callers still get the historical profile from host adapters. Explicit empty selection cannot inherit a handler through the engine, codec, graph or replay.
 - Execution and replay import neutral contracts, not the public entry point, configuration host or shipped review implementation.
+- No core path falls back to defaultCheckRegistry. Both structuralValid and inspectRecordIntegrity use the runner’s registry. A workflow combining structuralValid with a custom module check passes.
 
 ## Notes
 

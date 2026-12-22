@@ -13,8 +13,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-21T21:53:30Z","section":"Acceptance"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:04Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T00:47:44Z"}
+  - {"action":"edit","to":"active","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:58:37Z","section":"Notes"}
 complexity: "involved"
-seal: {"metadata":"4e1ff139b2be1f2210483f4e941d716843ce0274624166054dbf447db2263daf","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"3f58ced94f65e7f735c5c8a2d85552dcefa0c5719ed16ae6ac5accc8dcddc1c4","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"210da6f19176c2939f77c3e625db4f9fafb701d7f0236f4e46d028589b38cbb8"}
 ---
 # Bind checks and reads per runner
 
@@ -52,4 +53,4 @@ Expose the trusted registration types and read-only views through the public pac
 
 ## Notes
 
-None.
+- A passing test runs one module check and one module read step through their adapters and verifies both results.
