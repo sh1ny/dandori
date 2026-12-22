@@ -1032,20 +1032,14 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
   );
 }
 
-/// Evaluates active read steps and suggested outgoing transitions for [id]
-/// purely from [graph]'s workflow tables, loop counters, and snapshot checks.
-NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
-  final stored = graph.byId[id]!;
+/// Builds active read-step options for [id] from [graph]'s workflow tables
+/// without evaluating transition guards or gates. Returns an empty list for
+/// closed items.
+List<ActiveReadOption> selectActiveReadOptions(GraphSnapshot graph, String id) {
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
-
   if (kindSpec.isClosed(status)) {
-    return NextGuidanceChoice(
-      isClosed: true,
-      status: status,
-      activeReads: const [],
-      candidates: const [],
-    );
+    return const [];
   }
 
   final activeReads = <ActiveReadOption>[];
@@ -1080,6 +1074,26 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
       );
     }
   }
+  return activeReads;
+}
+
+/// Evaluates active read steps and suggested outgoing transitions for [id]
+/// purely from [graph]'s workflow tables, loop counters, and snapshot checks.
+NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
+  final stored = graph.byId[id]!;
+  final kindSpec = graph.kindOf(id);
+  final status = graph.statusOf(id);
+
+  if (kindSpec.isClosed(status)) {
+    return NextGuidanceChoice(
+      isClosed: true,
+      status: status,
+      activeReads: const [],
+      candidates: const [],
+    );
+  }
+
+  final activeReads = selectActiveReadOptions(graph, id);
 
   final loopCounts = countCommittedLoopCrossings(
     stored.item,
@@ -1377,10 +1391,6 @@ void appendPlainModuleDescriptions({
 }) {
   final extensions = payload['extensions'] as Map<String, Object?>?;
   for (final desc in descriptions) {
-    if (desc.formatPlain != null) {
-      desc.formatPlain!(buffer, payload, indent);
-      continue;
-    }
     final labels = desc.plainLabels;
     for (final key in desc.topLevel) {
       final value = payload[key];
@@ -1429,37 +1439,11 @@ String renderItemPlain(
   buffer.writeln('Status: ${item.fields['status']}');
   buffer.writeln('Assignee: ${context['assignee']}');
   buffer.writeln('Revision: ${payload['revision']}');
-  final extensions = payload['extensions'] as Map<String, Object?>?;
-  for (final desc in graph.registry.descriptionsFor(target)) {
-    final labels = desc.plainLabels;
-    for (final key in desc.topLevel) {
-      final value = payload[key];
-      if (value == null) continue;
-      if (labels != null) {
-        final label = labels[key];
-        if (label == null) continue;
-        buffer.writeln(
-          '${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
-        );
-      } else {
-        buffer.writeln(
-          '${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
-        );
-      }
-    }
-    if (desc.namespaced.isNotEmpty && extensions != null) {
-      final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
-      if (nsMap != null) {
-        for (final key in desc.namespaced) {
-          final value = nsMap[key];
-          if (value == null) continue;
-          buffer.writeln(
-            '${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
-          );
-        }
-      }
-    }
-  }
+  appendPlainModuleDescriptions(
+    buffer: buffer,
+    payload: payload,
+    descriptions: graph.registry.descriptionsFor(target),
+  );
   if (payload.containsKey('skill')) {
     final skill = payload['skill'] as Map<String, Object?>?;
     if (skill != null) {
@@ -1833,39 +1817,16 @@ String renderParentGuidancePlain(
     }
   }
   if (registry != null) {
-    final extensions = parent['extensions'] as Map<String, Object?>?;
     for (final desc in registry.descriptionsFor(ModuleTarget.waiting)) {
       if (desc.formatPlain != null) {
         desc.formatPlain!(buffer, parent, indent);
-        continue;
-      }
-      final labels = desc.plainLabels;
-      for (final key in desc.topLevel) {
-        final value = parent[key];
-        if (value == null) continue;
-        if (labels != null) {
-          final label = labels[key];
-          if (label == null) continue;
-          buffer.writeln(
-            '$indent  ${escapePlainModuleValue(label)}: ${_formatPlainModuleValue(value)}',
-          );
-        } else {
-          buffer.writeln(
-            '$indent  ${escapePlainModuleValue(key)}: ${_formatPlainModuleValue(value)}',
-          );
-        }
-      }
-      if (desc.namespaced.isNotEmpty && extensions != null) {
-        final nsMap = extensions[desc.moduleId] as Map<String, Object?>?;
-        if (nsMap != null) {
-          for (final key in desc.namespaced) {
-            final value = nsMap[key];
-            if (value == null) continue;
-            buffer.writeln(
-              '$indent  ${escapePlainModuleValue('${desc.moduleId}.$key')}: ${_formatPlainModuleValue(value)}',
-            );
-          }
-        }
+      } else {
+        appendPlainModuleDescriptions(
+          buffer: buffer,
+          payload: parent,
+          descriptions: [desc],
+          indent: '$indent  ',
+        );
       }
     }
   }

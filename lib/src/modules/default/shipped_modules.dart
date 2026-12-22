@@ -7,7 +7,7 @@ import '../../core/modules.dart';
 import '../../discovery.dart'
     show
         formatActiveReadStepHint,
-        selectNextGuidanceChoice,
+        selectActiveReadOptions,
         waitingTargetTransitionOf;
 import '../../graph.dart';
 import '../../integrity.dart';
@@ -89,8 +89,10 @@ ModuleDescriptionOutput _describeDefaultWaitingParent(
   final kindSpec = graph.kindOf(id);
   final targetTransition = waitingTargetTransitionOf(graph, id);
   final reviewState = codeReviewStateOf(graph, id);
-  final choice = selectNextGuidanceChoice(graph, id);
-  final readHint = formatActiveReadStepHint(id, choice.activeReads);
+  final readHint = formatActiveReadStepHint(
+    id,
+    selectActiveReadOptions(graph, id),
+  );
   final selectedReviewers =
       (reviewState?.latestSubmission?['reviewers'] as List?)
           ?.whereType<Fields>()
@@ -159,14 +161,14 @@ ModuleDescriptionOutput _describeDefaultPrimeReadReviewers(
   String id,
   ModuleTarget target,
 ) {
-  final choice = selectNextGuidanceChoice(graph, id);
-  if (choice.activeReads.isEmpty) {
+  final activeReads = selectActiveReadOptions(graph, id);
+  if (activeReads.isEmpty) {
     return (
       topLevel: const <String, Object?>{},
       namespaced: const <String, Object?>{},
     );
   }
-  final primary = choice.activeReads.first;
+  final primary = activeReads.first;
   if (primary.choiceValues.isEmpty) {
     return (
       topLevel: const <String, Object?>{},

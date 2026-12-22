@@ -2,7 +2,7 @@
 format: 3
 id: "t-8396ea6523258dccd92917d8a8f41f97"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Separate active reads from transition checks in both shipped descriptions. Share plain field rendering without changing waiting output. Count calls and check existing output cases."
 assignee: "sh1ny"
 parent: "c-9160b59944e94fc5e9c14c30ccc87308"
@@ -10,8 +10,9 @@ depends: []
 design: ["c-9160b59944e94fc5e9c14c30ccc87308#context","c-9160b59944e94fc5e9c14c30ccc87308#decisions","c-9160b59944e94fc5e9c14c30ccc87308#interactions","c-9160b59944e94fc5e9c14c30ccc87308#state","c-9160b59944e94fc5e9c14c30ccc87308#limits","c-9160b59944e94fc5e9c14c30ccc87308#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-22T15:25:58Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T16:04:34Z"}
 complexity: "simple"
-seal: {"metadata":"305a1f1d7eff79199676a5f811f2e174f7f3fb4cb71d472f5239d8fc53b8e781","structure":"5f13ff02f74fdb0a4bdd9aef63c9c25bf2684e5590585214a01dfc76f137cc4b","Triage":"a1c4bf58a3f937cb22f66cc8b436f78d64a29b6c382af9b3c23348856a4f3f83","Design detail":"1f770f59d1e88019ecc40bb4685f8f5a30f3a3e98eccc4557ced7cd9b082bec3","Work":"369fe8b073b92bce5bb006021951f8d4be06a0fcea1af9bba2eb107c69f6c977","Acceptance":"cc63b3a4461193b93c179ae0e215d8da679fd1ac33b4bff52e548e93f5308558","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"65be31384ebbbb5d58bd18bd2eb6dbe2b5435babe032f4468ca398992867dd69","structure":"5f13ff02f74fdb0a4bdd9aef63c9c25bf2684e5590585214a01dfc76f137cc4b","Triage":"a1c4bf58a3f937cb22f66cc8b436f78d64a29b6c382af9b3c23348856a4f3f83","Design detail":"1f770f59d1e88019ecc40bb4685f8f5a30f3a3e98eccc4557ced7cd9b082bec3","Work":"369fe8b073b92bce5bb006021951f8d4be06a0fcea1af9bba2eb107c69f6c977","Acceptance":"cc63b3a4461193b93c179ae0e215d8da679fd1ac33b4bff52e548e93f5308558","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Separate active reads from transition checks in both shipped descriptions. Share plain field rendering without changing waiting output. Count calls and check existing output cases.
 
