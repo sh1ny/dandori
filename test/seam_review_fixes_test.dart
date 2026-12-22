@@ -5,7 +5,10 @@ import 'package:dandori/src/checks.dart' show defaultCheckRegistry;
 import 'package:dandori/src/codec.dart'
     show CoreMarkdownCodec, SectionDiagnosticException, validateSectionBody;
 import 'package:dandori/src/core/checks.dart'
-    show debugModuleGraphViewBuildCount;
+    show
+        debugModuleGraphViewBuildCount,
+        orderedCoreKeysForTarget,
+        reservedSlotsForTarget;
 import 'package:dandori/src/discovery.dart' show isTaskReady;
 import 'package:dandori/src/engine.dart' show DandoriEngine;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
@@ -4087,8 +4090,160 @@ history:
   );
 
   test('reserved slots and anchors match each target payload, plain show/next print namespaced JSON values, and default plainLabels/next target are enforced', () async {
-    // 1. Always-present and conditional core keys are refused at load for
-    //    each target (even with no store).
+    // 1. Full reserved-slot and order-list table check across all four targets.
+    final fullReservedTable = <ModuleTarget, Set<String>>{
+      ModuleTarget.show: {
+        'extensions',
+        'id',
+        'revision',
+        'fields',
+        'skill',
+        'text',
+        'context',
+        'next',
+        'command',
+        'releasePending',
+      },
+      ModuleTarget.next: {
+        'extensions',
+        'id',
+        'revision',
+        'fields',
+        'skill',
+        'text',
+        'context',
+        'next',
+        'command',
+        'releasePending',
+      },
+      ModuleTarget.waiting: {
+        'extensions',
+        'id',
+        'title',
+        'kind',
+        'revision',
+        'person',
+        'role',
+        'command',
+        'prerequisite',
+        'skill',
+      },
+      ModuleTarget.prime: {
+        'extensions',
+        'mode',
+        'command',
+        'argv',
+        'actorRole',
+        'requiredPerson',
+        'requiredAgent',
+        'terminal',
+        'missingInputs',
+        'diagnosticCodes',
+        'reviewers',
+        'alternatives',
+        'inspect',
+        'allowedChildren',
+        'reason',
+      },
+    };
+    final fullOrderTable = <ModuleTarget, List<String>>{
+      ModuleTarget.show: [
+        'id',
+        'revision',
+        'fields',
+        'skill',
+        'text',
+        'context',
+        'next',
+        'command',
+      ],
+      ModuleTarget.next: [
+        'id',
+        'revision',
+        'fields',
+        'skill',
+        'text',
+        'context',
+        'next',
+        'command',
+      ],
+      ModuleTarget.waiting: [
+        'id',
+        'title',
+        'kind',
+        'revision',
+        'person',
+        'role',
+        'command',
+        'prerequisite',
+        'skill',
+      ],
+      ModuleTarget.prime: [
+        'mode',
+        'command',
+        'argv',
+        'actorRole',
+        'requiredPerson',
+        'requiredAgent',
+        'terminal',
+        'missingInputs',
+        'diagnosticCodes',
+        'reviewers',
+        'alternatives',
+        'inspect',
+        'allowedChildren',
+        'reason',
+      ],
+    };
+    for (final target in ModuleTarget.values) {
+      expect(
+        reservedSlotsForTarget(target),
+        fullReservedTable[target],
+        reason: 'reservedSlotsForTarget(${target.name})',
+      );
+      expect(
+        orderedCoreKeysForTarget(target),
+        fullOrderTable[target],
+        reason: 'orderedCoreKeysForTarget(${target.name})',
+      );
+    }
+
+    // releasePending is reserved on show/next but refused as an anchor.
+    for (final target in [ModuleTarget.show, ModuleTarget.next]) {
+      final badAnchor = WorkflowModule(
+        id: 'rp-anchor',
+        descriptions: [
+          ModuleDescription(
+            target: target,
+            topLevel: const ['badge'],
+            after: 'releasePending',
+            describe: (_) => (
+              topLevel: const {'badge': 'x'},
+              namespaced: const <String, Object?>{},
+            ),
+          ),
+        ],
+      );
+      await expectLater(
+        loadPress(
+          yaml: newsroom.replaceFirst('[press]', '[press, rp-anchor]'),
+          catalog: [press(), badAnchor],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'unknown releasePending anchor on ${target.name}',
+            allOf(
+              contains('modules.unknown_anchor'),
+              contains('releasePending'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Always-present and conditional core keys are refused at load for each
+    // target (even with no store).
     final targetReservedChecks = <ModuleTarget, List<String>>{
       ModuleTarget.show: ['id', 'releasePending'],
       ModuleTarget.next: ['id', 'releasePending'],
@@ -4097,7 +4252,6 @@ history:
         'mode',
         'missingInputs',
         'reason',
-        'reviewers',
         'alternatives',
         'inspect',
         'allowedChildren',
@@ -4205,8 +4359,8 @@ history:
           describe: (_) => (
             topLevel: const {'showOnly': 'SHOW_VAL'},
             namespaced: const {
-              'tags': ['alpha', 'beta'],
-              'meta': {'k': 'v\n\u001b[31m'},
+              'tags': ['alpha', 'beta', 'c1\u0080'],
+              'meta': {'k': 'v\n\u001b[31m\u007f\u0085\u009f'},
             },
           ),
         ),
@@ -4235,9 +4389,16 @@ history:
     expect(showPlain, contains('showOnly: SHOW_VAL'));
     expect(showPlain, isNot(contains('nextOnly:')));
     expect(showPlain, contains('press.matches: true'));
-    expect(showPlain, contains('split-mod.tags: ["alpha","beta"]'));
-    expect(showPlain, contains(r'split-mod.meta: {"k":"v\n\u001b[31m"}'));
+    expect(showPlain, contains(r'split-mod.tags: ["alpha","beta","c1\u0080"]'));
+    expect(
+      showPlain,
+      contains(r'split-mod.meta: {"k":"v\n\u001b[31m\u007f\u0085\u009f"}'),
+    );
     expect(showPlain, isNot(contains('\u001b')));
+    expect(showPlain, isNot(contains('\u007f')));
+    expect(showPlain, isNot(contains('\u0080')));
+    expect(showPlain, isNot(contains('\u0085')));
+    expect(showPlain, isNot(contains('\u009f')));
 
     final nextPlain = (await sSplit.run(['next'], json: false)).out;
     expect(nextPlain, contains('nextOnly: NEXT_VAL'));

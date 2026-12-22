@@ -1287,12 +1287,6 @@ const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
     'role',
     'command',
     'prerequisite',
-    'review',
-    'reviewers',
-    'ci',
-    'openBlockers',
-    'round',
-    'roundLimit',
     'skill',
   },
   ModuleTarget.prime: {
@@ -1324,7 +1318,6 @@ const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
     'context',
     'next',
     'command',
-    'releasePending',
   ],
   ModuleTarget.next: [
     'id',
@@ -1335,7 +1328,6 @@ const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
     'context',
     'next',
     'command',
-    'releasePending',
   ],
   ModuleTarget.waiting: [
     'id',
@@ -1346,12 +1338,6 @@ const Map<ModuleTarget, List<String>> _orderedCoreKeysByTarget = {
     'role',
     'command',
     'prerequisite',
-    'review',
-    'reviewers',
-    'ci',
-    'openBlockers',
-    'round',
-    'roundLimit',
     'skill',
   ],
   ModuleTarget.prime: [
