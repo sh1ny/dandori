@@ -2,7 +2,7 @@
 format: 2
 id: "t-b2cfb6618d8968b53b0ece4f41381030"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Bind checks and reads per runner"
 parent: "s-849e27852ef5ab24478c2f2c06f82a86"
 depends: ["t-4c32e7b7baba92e4c801873782a984a7"]
@@ -14,8 +14,9 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:04Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T00:47:44Z"}
   - {"action":"edit","to":"active","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:58:37Z","section":"Notes"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T01:18:03Z","reason":"CI run 50942013778 passed on ubuntu-latest, macos-latest, and windows-latest for d5f9024; seam_contract_test, seam_editorial_test, seam_registration_test, and seam_review_fixes_test pass."}
 complexity: "involved"
-seal: {"metadata":"3f58ced94f65e7f735c5c8a2d85552dcefa0c5719ed16ae6ac5accc8dcddc1c4","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"210da6f19176c2939f77c3e625db4f9fafb701d7f0236f4e46d028589b38cbb8"}
+seal: {"metadata":"a0c088d1271696b25e073b02c5e3a607d219a2033963964555b1e6fbc6f334ca","structure":"a5a45478fb263886890e2d91787ca610ead1d70ca19c902223590b161209adef","Triage":"5213f94a1dc0580ba50bc4fa4be1344b1e8b98af5cc018e5935e9d90c34c1458","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"927935ec2abc65d1b04c6d86afecf27afead0bba003ef4b4801484abca016c20","Acceptance":"bf0e9d2be5e8ac54bd782c2dfb8d729ebf614ba356d680388667147fdf564fa3","Notes":"210da6f19176c2939f77c3e625db4f9fafb701d7f0236f4e46d028589b38cbb8"}
 ---
 # Bind checks and reads per runner
 

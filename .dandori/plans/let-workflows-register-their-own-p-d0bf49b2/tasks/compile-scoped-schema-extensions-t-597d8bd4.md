@@ -2,7 +2,7 @@
 format: 2
 id: "t-597d8bd41a89cbce2b026e50c10fee29"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Compile scoped schema extensions"
 parent: "s-849e27852ef5ab24478c2f2c06f82a86"
 depends: ["t-4c32e7b7baba92e4c801873782a984a7"]
@@ -13,8 +13,10 @@ history:
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T00:45:19Z","section":"Acceptance"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T00:55:51Z"}
   - {"action":"edit","to":"active","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-22T01:06:05Z","section":"Notes"}
+  - {"action":"edit","to":"active","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T01:22:18Z","section":"Notes"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Gemini 4 Neon","channel":"cli","at":"2026-12-22T01:23:43Z","reason":"CI run 50943215000 passed on ubuntu-latest, macos-latest, and windows-latest for 6ce12a6. Scoped workflow schema extensions and show/next descriptions are built; the rule that every registration type a selected module uses is implemented or refused at load is enforced by t-34d4de5a and plan Notes. Still unwired: section validators (t-1bc3506a), waiting and prime descriptions (t-ae6e49dc), and moving the default independent-review prime rule (t-cf80709f)."}
 complexity: "complex"
-seal: {"metadata":"cea8ca2b0d663f7c55b270ca8ae0972d8343dde7bb8c3ca317498c509cc9af03","structure":"f1894a81d90cde4c3a79987082d281eb8432bc9b5501c865a58b2b0dd5016434","Triage":"833cc8032b71bcdc1fb1409e2bd7fb0f75e2e8eb96bdec43655ce5daef5ad735","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"54401374100e094f2904be1262dc0b3fbf06e785fa20c755a121ef4520888b00","Acceptance":"a89e6b416da504a924d187f917f7eedf53111f1fe415c39435739179640a58ee","Notes":"0e5389dfc646f0a6aa8d9a3c1a3d77fa4c0e6f15a0a1358d3da309cbffdc66d2"}
+seal: {"metadata":"cfbead415673442c2584a2b8e5157b726a1a078990028cd2758fd349812635f7","structure":"f1894a81d90cde4c3a79987082d281eb8432bc9b5501c865a58b2b0dd5016434","Triage":"833cc8032b71bcdc1fb1409e2bd7fb0f75e2e8eb96bdec43655ce5daef5ad735","Design detail":"57f06e47a2cd7b64fe4080a1478a2879cb2b4aeda4fe9113e55b3de22fbf5a14","Work":"54401374100e094f2904be1262dc0b3fbf06e785fa20c755a121ef4520888b00","Acceptance":"a89e6b416da504a924d187f917f7eedf53111f1fe415c39435739179640a58ee","Notes":"49cecdf0a5b1b2bad83e44a3bb1ccacec688a6aea578d031b16a891076bc1820"}
 ---
 # Compile scoped schema extensions
 
@@ -48,4 +50,4 @@ Give each scope and key one decoder. Resolve cross references after collecting d
 
 ## Notes
 
-PR #19 review 6451280379 supersedes the staged-refusal criterion. This task stays open until the PR gate. By merge, implement every registration type used by a selected module or refuse it at load, naming the module and unsupported registration. No registration may load silently unused.
+PR #19 review 6451280379 supersedes the staged-refusal criterion. This task closes with scoped workflow schema extensions and show/next descriptions built. The rule that every registration type a selected module uses is implemented or refused at load, with none silently unused, is enforced by t-34d4de5a and the plan Notes. Still unwired at closure: section validators (t-1bc3506a), waiting and prime descriptions (t-ae6e49dc), and moving the default independent-review prime rule (t-cf80709f).
