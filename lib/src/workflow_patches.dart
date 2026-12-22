@@ -1,6 +1,7 @@
 /// Ordered, atomic ID-based patch composition for workflow YAML AST nodes.
 library;
 
+import 'core/modules.dart' show ModuleFragmentBinding, ModuleScope;
 import 'workflow_loader.dart' show validWorkflowIdPattern;
 import 'yaml_subset.dart';
 
@@ -98,7 +99,8 @@ YamlNode cloneYamlNode(YamlNode node) => switch (node) {
 AppliedPatchSummary applyPatchLayers(
   YamlMapNode base,
   List<YamlMapNode> patchDocs, {
-  Set<String> moduleWorkflowFields = const {},
+  Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments =
+      const {},
 }) {
   final working = cloneYamlNode(base) as YamlMapNode;
   String? lastLayer;
@@ -120,7 +122,7 @@ AppliedPatchSummary applyPatchLayers(
         patchDoc.sourceName,
         i,
         rawOp,
-        moduleWorkflowFields: moduleWorkflowFields,
+        moduleFragments: moduleFragments,
       );
       lastLayer = patchDoc.sourceName;
       lastOpIndex = i;
@@ -164,12 +166,72 @@ void _validatePatchHeader(YamlMapNode doc) {
   }
 }
 
+({ModuleFragmentBinding binding, String? childLeaf})?
+_resolveModuleFragmentTarget(
+  List<_PathSegment> segments,
+  Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments,
+) {
+  if (moduleFragments.isEmpty) return null;
+  if (segments.length == 1 && segments.first.idSelector == null) {
+    final binding = moduleFragments[ModuleScope.workflow]?[segments.first.key];
+    if (binding != null && binding.fragment.fields.isEmpty) {
+      return (binding: binding, childLeaf: null);
+    }
+    return null;
+  }
+  if (segments.length >= 2 &&
+      segments.last.idSelector == null &&
+      segments[segments.length - 2].idSelector == null) {
+    final prefix = segments.sublist(0, segments.length - 2);
+    final ModuleScope? scope;
+    if (prefix.isEmpty) {
+      scope = ModuleScope.workflow;
+    } else if (prefix.length == 1 &&
+        prefix[0].key == 'kinds' &&
+        prefix[0].idSelector != null) {
+      scope = ModuleScope.kind;
+    } else if (prefix.length == 2 &&
+        prefix[0].key == 'kinds' &&
+        prefix[0].idSelector != null &&
+        prefix[1].key == 'formats' &&
+        prefix[1].idSelector != null) {
+      scope = ModuleScope.format;
+    } else if (prefix.length == 3 &&
+        prefix[0].key == 'kinds' &&
+        prefix[0].idSelector != null &&
+        prefix[1].key == 'formats' &&
+        prefix[1].idSelector != null &&
+        prefix[2].key == 'sections' &&
+        prefix[2].idSelector != null) {
+      scope = ModuleScope.section;
+    } else if (prefix.length == 1 &&
+        prefix[0].key == 'steps' &&
+        prefix[0].idSelector != null) {
+      scope = ModuleScope.step;
+    } else if (prefix.length == 1 &&
+        prefix[0].key == 'transitions' &&
+        prefix[0].idSelector != null) {
+      scope = ModuleScope.transition;
+    } else {
+      scope = null;
+    }
+    if (scope == null) return null;
+    final fragmentKey = segments[segments.length - 2].key;
+    final binding = moduleFragments[scope]?[fragmentKey];
+    if (binding != null && binding.fragment.fields.isNotEmpty) {
+      return (binding: binding, childLeaf: segments.last.key);
+    }
+  }
+  return null;
+}
+
 void _applyOperation(
   YamlMapNode root,
   String layerName,
   int opIndex,
   YamlMapNode opMap, {
-  Set<String> moduleWorkflowFields = const {},
+  Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments =
+      const {},
 }) {
   Never fail(String message, [int? line]) {
     throw FormatException(
@@ -253,19 +315,51 @@ void _applyOperation(
         );
       }
       final existing = current.entries[leaf.key];
-      final isModuleWorkflowField =
-          segments.length == 1 && moduleWorkflowFields.contains(leaf.key);
-      if (isModuleWorkflowField) {
-        if (existing != null && existing is! YamlScalarNode) {
-          fail(
-            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
-          );
+      final fragmentTarget = _resolveModuleFragmentTarget(
+        segments,
+        moduleFragments,
+      );
+      if (fragmentTarget != null) {
+        if (fragmentTarget.childLeaf == null) {
+          if (existing != null && existing is! YamlScalarNode) {
+            fail(
+              'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+            );
+          }
+          if (valueNode is! YamlScalarNode) {
+            fail('Operation "set" on "$rawPath" requires a scalar value.');
+          }
+          current.entries[leaf.key] = cloneYamlNode(valueNode);
+          current.keyLines[leaf.key] = opMap.line;
+        } else {
+          final childLeaf = fragmentTarget.childLeaf!;
+          final fieldSpec = fragmentTarget.binding.fragment.fields[childLeaf];
+          if (fieldSpec == null) {
+            fail(
+              '[modules.unknown_field] Unknown field "$childLeaf" in "$rawPath".',
+            );
+          }
+          if (!fieldSpec.patchable) {
+            fail(
+              '[modules.immutable] Field "$childLeaf" in "$rawPath" is not patchable.',
+            );
+          }
+          if (existing != null && existing is! YamlScalarNode) {
+            fail(
+              'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+            );
+          }
+          if (valueNode is! YamlScalarNode) {
+            fail('Operation "set" on "$rawPath" requires a scalar value.');
+          }
+          if (valueNode.value.runtimeType != fieldSpec.type) {
+            fail(
+              '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
+            );
+          }
+          current.entries[leaf.key] = cloneYamlNode(valueNode);
+          current.keyLines[leaf.key] = opMap.line;
         }
-        if (valueNode is! YamlScalarNode) {
-          fail('Operation "set" on "$rawPath" requires a scalar value.');
-        }
-        current.entries[leaf.key] = cloneYamlNode(valueNode);
-        current.keyLines[leaf.key] = opMap.line;
       } else if (existing == null) {
         String? containerKey;
         if (segments.length >= 2 &&

@@ -120,19 +120,21 @@ EffectiveWorkflow composeEffectiveWorkflow({
     patchNodes.add(yaml_subset.parseWorkflowYamlNode(patchCopy));
   }
 
-  final Set<String> moduleWorkflowFields;
+  final Map<ModuleScope, Map<String, ModuleFragmentBinding>> moduleFragments;
   if (modules != null) {
     final selectedModules = resolveModuleSelection(
       baseDocument: baseNode,
       catalog: [...shippedModuleCatalog, ...modules],
       defaultSelection: v1DefaultModuleIds,
     );
-    moduleWorkflowFields = {
-      for (final m in selectedModules) ...m.workflowFields.keys,
-    };
+    moduleFragments = buildModuleFragmentIndex(
+      selectedModules,
+      coreKeysByScope: coreKeysByScope,
+      locationPrefix: '${baseNode.sourceName}:${baseNode.line}',
+    );
   } else {
     validateModuleSelectionSyntax(baseNode);
-    moduleWorkflowFields = const {};
+    moduleFragments = const {};
   }
 
   yaml_subset.YamlMapNode effectiveNode = baseNode;
@@ -141,7 +143,7 @@ EffectiveWorkflow composeEffectiveWorkflow({
     patchSummary = applyPatchLayers(
       baseNode,
       patchNodes,
-      moduleWorkflowFields: moduleWorkflowFields,
+      moduleFragments: moduleFragments,
     );
     effectiveNode = patchSummary.document;
   }
