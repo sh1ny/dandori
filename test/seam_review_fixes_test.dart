@@ -4914,6 +4914,35 @@ transitions:
       '<desk-slot>',
     );
   });
+
+  test('host-injected schemaV1Bytes and bundledSkills preserve digests without core bundle imports', () async {
+    // Bundled default workflow loaded through host retains all skill digests.
+    final loaded = await loadWorkflow() as ConfiguredWorkflowRunner;
+    expect(loaded.codec.workflow.skills, isNotEmpty);
+    for (final skill in loaded.codec.workflow.skills) {
+      expect(skill.sha256.length, 64, reason: skill.id);
+    }
+    // Replacement workflow with no bundled skills compiles with injected
+    // schemaV1Bytes and preserves its own skill digest when provided.
+    final customSkillBytes = utf8.encode(
+      '---\nname: desk-guide\ndescription: Desk guide\n---\nCheck desk.\n',
+    );
+    final customSkillDigest = sha256.convert(customSkillBytes).toString();
+    final withSkillYaml = newsroom.replaceFirst(
+      'roles: [editor, publisher]',
+      'roles: [editor, publisher]\nskills:\n  - {id: desk-guide, version: 1.0.0, directory: skills/desk-guide, sha256: $customSkillDigest}\n',
+    );
+    final customLoaded = await loadWorkflow(
+      project: source(withSkillYaml),
+      modules: [press()],
+      resources: [
+        (name: 'skills/desk-guide/SKILL.md', bytes: customSkillBytes),
+      ],
+    ) as ConfiguredWorkflowRunner;
+    final deskSkill = customLoaded.codec.workflow.skills.single;
+    expect(deskSkill.id, 'desk-guide');
+    expect(deskSkill.sha256, sha256.convert(customSkillBytes).toString());
+  });
 }
 
 class _MainOnlyExternalCodec implements DocumentCodec {

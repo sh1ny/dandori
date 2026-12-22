@@ -10,7 +10,6 @@ import 'codec.dart';
 import 'core/checks.dart';
 import 'core/configuration_types.dart';
 import 'core/modules.dart';
-import 'default_workflow_bundle.dart';
 import 'engine.dart';
 import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
@@ -45,17 +44,47 @@ const Set<String> _reservedMetadataFields = {
   'revision',
 };
 
-/// Parsed defaults loaded from the shipped `lib/workflows/schema-v1.yaml`.
-final Fields _schemaV1Defaults = (() {
+/// Neutral core v1 schema defaults used when a direct caller does not supply
+/// host-injected `schema-v1.yaml` bytes.
+const Fields _coreSchemaV1Defaults = <String, Object?>{
+  'formatVersion': 1,
+  'summaryMaxScalarLength': 240,
+  'summaryFieldName': 'summary',
+  'fieldOrder': <String>[
+    'format',
+    'id',
+    'kind',
+    'status',
+    'summary',
+    'owner',
+    'assignee',
+    'parent',
+    'depends',
+    'design',
+    'history',
+    'locks',
+  ],
+  'cliChannel': 'cli',
+  'bootstrapChannel': 'bootstrap',
+  'terminalApprovalProvider': 'terminal',
+  'createAction': 'create',
+  'editAction': 'edit',
+  'editSectionField': 'section',
+  'importAction': 'import',
+  'lockExtraFields': <String>['title', 'summary', 'identity'],
+  'titleLockKey': 'title',
+  'identityLockKey': 'identity',
+  'identityLockFields': <String>['format', 'id', 'kind', 'owner'],
+};
+
+Fields _resolveSchemaV1Defaults(List<int>? schemaV1Bytes) {
+  if (schemaV1Bytes == null) return _coreSchemaV1Defaults;
   final doc = parseWorkflowYamlNode((
     name: 'schema-v1.yaml',
-    bytes: bundledSchemaV1Bytes,
+    bytes: schemaV1Bytes,
   )).toPlain();
   return Map<String, Object?>.unmodifiable(doc['defaults'] as Fields);
-})();
-
-List<String> _schemaDefaultStringList(String key) =>
-    List<String>.unmodifiable((_schemaV1Defaults[key] as List).cast<String>());
+}
 
 const Set<String> _workflowTopLevelKeys = {
   'schema',
@@ -283,6 +312,8 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   List<WorkflowHandler> handlers = const [],
   List<HandlerSpec> extraHandlers = const [],
   Map<String, List<int>> resources = const {},
+  Map<String, List<int>> bundledSkills = const {},
+  List<int>? schemaV1Bytes,
   List<WorkflowModule> modules = const [],
   List<String> defaultSelection = const [],
   CheckRegistry? baseRegistry,
@@ -300,9 +331,14 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
     knownChecks: effectiveBaseRegistry,
     selectedModules: selectedModules,
+    schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
   );
   final parsed = compiler.compile();
-  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  final resolvedSkills = resolveWorkflowSkills(
+    parsed.workflow,
+    resources,
+    bundledSkills: bundledSkills,
+  );
   compiler.validateLocalBindings(
     resolvedSkills.workflow,
     parsed,
@@ -340,6 +376,8 @@ compileWorkflowNodeAsync(
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
   Map<String, List<int>> resources = const {},
+  Map<String, List<int>> bundledSkills = const {},
+  List<int>? schemaV1Bytes,
   List<({String name, String sha256})> policySources = const [],
   List<WorkflowModule> modules = const [],
   List<String> defaultSelection = const [],
@@ -361,9 +399,14 @@ compileWorkflowNodeAsync(
     allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
     knownChecks: effectiveBaseRegistry,
     selectedModules: selectedModules,
+    schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
   );
   final parsed = compiler.compile();
-  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  final resolvedSkills = resolveWorkflowSkills(
+    parsed.workflow,
+    resources,
+    bundledSkills: bundledSkills,
+  );
   compiler.validateLocalBindings(
     resolvedSkills.workflow,
     parsed,
@@ -402,6 +445,8 @@ compileWorkflowNodeAsync(
 compileWorkflowNodeForSetup(
   YamlMapNode root, {
   Map<String, List<int>> resources = const {},
+  Map<String, List<int>> bundledSkills = const {},
+  List<int>? schemaV1Bytes,
   List<({String name, String sha256})> policySources = const [],
   List<WorkflowModule> modules = const [],
   List<String> defaultSelection = const [],
@@ -418,9 +463,14 @@ compileWorkflowNodeForSetup(
     allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
     knownChecks: effectiveBaseRegistry,
     selectedModules: selectedModules,
+    schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
   );
   final parsed = compiler.compile();
-  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  final resolvedSkills = resolveWorkflowSkills(
+    parsed.workflow,
+    resources,
+    bundledSkills: bundledSkills,
+  );
   compiler.validateLocalBindings(
     resolvedSkills.workflow,
     parsed,
@@ -747,6 +797,7 @@ class _WorkflowCompiler {
     this.allowedSectionShapes = coreSectionShapes,
     this.knownChecks,
     this.selectedModules = const [],
+    this.schemaDefaults = _coreSchemaV1Defaults,
   });
 
   final YamlMapNode root;
@@ -754,6 +805,10 @@ class _WorkflowCompiler {
   final Set<String> allowedSectionShapes;
   final CheckRegistry? knownChecks;
   final List<WorkflowModule> selectedModules;
+  final Fields schemaDefaults;
+
+  List<String> _schemaDefaultStringList(String key) =>
+      List<String>.unmodifiable((schemaDefaults[key] as List).cast<String>());
 
   Never _fail(YamlNode node, String message) {
     throw FormatException('${node.location}: $message');
@@ -1336,7 +1391,7 @@ class _WorkflowCompiler {
     final workflowId = _reqId(root, 'id', 'workflow');
     final formatVersion =
         _optInt(root, 'formatVersion') ??
-        (_schemaV1Defaults['formatVersion'] as int);
+        (schemaDefaults['formatVersion'] as int);
     if (formatVersion < 1) {
       _fail(
         root['formatVersion']!,
@@ -1345,7 +1400,7 @@ class _WorkflowCompiler {
     }
     final summaryMaxScalarLength =
         _optInt(root, 'summaryMaxScalarLength') ??
-        (_schemaV1Defaults['summaryMaxScalarLength'] as int);
+        (schemaDefaults['summaryMaxScalarLength'] as int);
     if (summaryMaxScalarLength < 1) {
       _fail(
         root['summaryMaxScalarLength']!,
@@ -1354,7 +1409,7 @@ class _WorkflowCompiler {
     }
     final summaryFieldName =
         _optString(root, 'summaryFieldName') ??
-        (_schemaV1Defaults['summaryFieldName'] as String);
+        (schemaDefaults['summaryFieldName'] as String);
     final fieldOrderNode = _optList(root, 'fieldOrder');
     final fieldOrder = fieldOrderNode == null
         ? _schemaDefaultStringList('fieldOrder')
@@ -1363,25 +1418,25 @@ class _WorkflowCompiler {
           );
     final cliChannel =
         _optString(root, 'cliChannel') ??
-        (_schemaV1Defaults['cliChannel'] as String);
+        (schemaDefaults['cliChannel'] as String);
     final bootstrapChannel =
         _optString(root, 'bootstrapChannel') ??
-        (_schemaV1Defaults['bootstrapChannel'] as String);
+        (schemaDefaults['bootstrapChannel'] as String);
     final terminalApprovalProvider =
         _optString(root, 'terminalApprovalProvider') ??
-        (_schemaV1Defaults['terminalApprovalProvider'] as String);
+        (schemaDefaults['terminalApprovalProvider'] as String);
     final createAction =
         _optString(root, 'createAction') ??
-        (_schemaV1Defaults['createAction'] as String);
+        (schemaDefaults['createAction'] as String);
     final editAction =
         _optString(root, 'editAction') ??
-        (_schemaV1Defaults['editAction'] as String);
+        (schemaDefaults['editAction'] as String);
     final editSectionField =
         _optString(root, 'editSectionField') ??
-        (_schemaV1Defaults['editSectionField'] as String);
+        (schemaDefaults['editSectionField'] as String);
     final importAction =
         _optString(root, 'importAction') ??
-        (_schemaV1Defaults['importAction'] as String);
+        (schemaDefaults['importAction'] as String);
     final seenSpecialActions = <String>{};
     for (final (fieldName, actionName) in [
       ('createAction', createAction),
@@ -1410,10 +1465,10 @@ class _WorkflowCompiler {
           );
     final titleLockKey =
         _optString(root, 'titleLockKey') ??
-        (_schemaV1Defaults['titleLockKey'] as String);
+        (schemaDefaults['titleLockKey'] as String);
     final identityLockKey =
         _optString(root, 'identityLockKey') ??
-        (_schemaV1Defaults['identityLockKey'] as String);
+        (schemaDefaults['identityLockKey'] as String);
     final identityLockNode = _optList(root, 'identityLockFields');
     final identityLockFields = identityLockNode == null
         ? _schemaDefaultStringList('identityLockFields')

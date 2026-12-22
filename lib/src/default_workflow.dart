@@ -22,6 +22,8 @@ final Workflow defaultWorkflow = compileWorkflowNode(
     name: 'default.yaml',
     bytes: bundledDefaultWorkflowBytes,
   )),
+  bundledSkills: bundledDefaultSkills,
+  schemaV1Bytes: bundledSchemaV1Bytes,
   modules: shippedModuleCatalog,
   defaultSelection: v1DefaultModuleIds,
 ).workflow;

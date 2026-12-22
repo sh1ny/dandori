@@ -199,6 +199,8 @@ Future<ConfiguredWorkflowRunner> loadComposedWorkflow(
       effective.document,
       handlers: handlers,
       resources: resourceBytes,
+      bundledSkills: bundledDefaultSkills,
+      schemaV1Bytes: bundledSchemaV1Bytes,
       policySources: effective.policySources,
       modules: [...shippedModuleCatalog, ...modules],
       defaultSelection: v1DefaultModuleIds,

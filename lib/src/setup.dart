@@ -5,6 +5,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import 'configuration.dart';
+import 'default_workflow_bundle.dart'
+    show bundledDefaultSkills, bundledSchemaV1Bytes;
 import 'integrity.dart';
 import 'json_splice.dart';
 import 'json_strict.dart';
@@ -514,6 +516,8 @@ Future<Result> runSetupCommand({
     workflow = compileWorkflowNodeForSetup(
       effective.document,
       resources: resourceMap,
+      bundledSkills: bundledDefaultSkills,
+      schemaV1Bytes: bundledSchemaV1Bytes,
       policySources: effective.policySources,
       modules: shippedModuleCatalog,
       defaultSelection: v1DefaultModuleIds,
