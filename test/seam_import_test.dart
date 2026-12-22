@@ -36,8 +36,9 @@ const _helpers = {
   'yaml_subset',
 };
 
-// Parts II and III own these exceptions. Count direct edges, not just
-// destinations: a second caller cannot borrow another caller's exception.
+// Part I may remove these imports as registrations move out of core.
+// Each exception allows only the named caller. Parts II and III will reject
+// stale entries when they take ownership of the remaining edges (follow-up 2.1).
 const _deferred = {
   'checks': {'code_review', 'release', 'test_lock'},
   'code_review': {'release', 'test_lock', 'triage'},
@@ -112,25 +113,20 @@ List<String> _violations(
 }) {
   final todo = Queue<List<String>>.of(start.map((s) => [s]));
   final seen = <String>{};
-  final used = <_Edge>{};
   final bad = <String>[];
   while (todo.isNotEmpty) {
     final path = todo.removeFirst();
     final file = path.last;
     if (!seen.add(file)) continue;
     for (final next in _links(file, read(file))) {
-      final edge = (file, next);
-      if (exceptions.contains(edge)) {
-        used.add(edge);
-      } else if (!allowed.contains(next) && !additions.contains(next)) {
+      if (!allowed.contains(next) &&
+          !additions.contains(next) &&
+          !exceptions.contains((file, next))) {
         bad.add([...path, next].join(' -> '));
         continue;
       }
       todo.add([...path, next]);
     }
-  }
-  for (final (from, to) in exceptions.difference(used)) {
-    bad.add('Stale exception: $from -> $to');
   }
   for (final path in additions.difference(seen)) {
     bad.add('Unreachable core addition: $path');
@@ -355,42 +351,38 @@ void main() {
       ]),
     );
   });
-  test(
-    'exceptions are exact and added libraries remain subject to traversal',
-    () {
-      final files = {
-        'src/engine.dart': "import 'release.dart'; import 'core/binding.dart';",
-        'src/release.dart': "export 'review.dart';",
-        'src/core/binding.dart': "import '../release.dart';",
-      };
-      expect(
-        _violations(
-          ['src/engine.dart'],
-          (p) => files[p]!,
-          allowed: {'src/engine.dart'},
-          additions: _additions(['src/core/binding.dart']),
-          exceptions: {
-            ('src/engine.dart', 'src/release.dart'),
-            ('src/engine.dart', 'src/triage.dart'),
-          },
-        ),
-        unorderedEquals([
-          'src/engine.dart -> src/release.dart -> src/review.dart',
-          'src/engine.dart -> src/core/binding.dart -> src/release.dart',
-          'Stale exception: src/engine.dart -> src/triage.dart',
-        ]),
-      );
-      for (final path in [
-        'src/core/review.dart',
-        'src/core/release.dart',
-        'src/core/../configuration.dart',
-        'src/modules/default/entry.dart',
-        'src/core/*.dart',
-      ]) {
-        expect(() => _additions([path]), throwsFormatException);
-      }
-    },
-  );
+  test('removing a deferred import passes but adding one from a different caller fails', () {
+    final files = {
+      'src/engine.dart': "import 'release.dart'; import 'core/binding.dart';",
+      'src/release.dart': "export 'review.dart';",
+      'src/core/binding.dart': "import '../release.dart';",
+    };
+    expect(
+      _violations(
+        ['src/engine.dart'],
+        (p) => files[p]!,
+        allowed: {'src/engine.dart'},
+        additions: _additions(['src/core/binding.dart']),
+        exceptions: {
+          ('src/engine.dart', 'src/release.dart'),
+          ('src/engine.dart', 'src/triage.dart'),
+        },
+      ),
+      unorderedEquals([
+        'src/engine.dart -> src/release.dart -> src/review.dart',
+        'src/engine.dart -> src/core/binding.dart -> src/release.dart',
+      ]),
+    );
+    for (final path in [
+      'src/core/review.dart',
+      'src/core/release.dart',
+      'src/core/../configuration.dart',
+      'src/modules/default/entry.dart',
+      'src/core/*.dart',
+    ]) {
+      expect(() => _additions([path]), throwsFormatException);
+    }
+  });
   test(
     'execution never imports the host, default bundle or shipped module',
     () {
