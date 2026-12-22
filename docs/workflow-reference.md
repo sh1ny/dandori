@@ -96,9 +96,12 @@ Workflow modules are trusted Dart code compiled into the host application. They 
 
 Pass `WorkflowModule` instances to `loadWorkflow(..., modules: [...])` in the Dart host to install modules. The shipped catalog installs `cycles` and `default`.
 
-- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and their `depends`, and breaks ties for anchored fields and prime rules in selection order.
+- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and breaks ties for anchored fields and prime rules in selection order. Every module in a selected module's `depends` must also appear in `modules`; Dandori refuses unlisted dependencies at load with `modules.missing_dependency`.
 - **Omitted `modules` versus `modules: []`.** Omitting `modules` in a `schema: 1` workflow keeps the legacy selection `[cycles, default]` so existing v1 workflows load unchanged. Writing `modules: []` selects no modules; the engine runs with core checks only and loads no shipped review rules, read steps or display fields.
-- **Diagnostics.** Load-time module errors report the YAML source file, line number, module ID and offending path (field, slot, anchor, rule or role). Common rules are `modules.unknown_module`, `modules.duplicate_owner`, `modules.unknown_field`, `modules.reserved_slot`, `modules.duplicate_slot`, `modules.unknown_anchor`, `modules.duplicate_rule`, `modules.unknown_role` and `modules.missing_actor_role`.
+- **Diagnostics.**
+  - *Load-time YAML and selection rules* report the source file, line number and offending field, ID or command (plus the module ID when a module owns the field or dependency): `modules.unknown`, `modules.invalid_id`, `modules.duplicate`, `modules.missing_dependency`, `modules.type`, `modules.unknown_field`, `modules.missing_field`, `modules.invalid_value`, `modules.immutable`, `modules.unknown_shape`, `modules.unknown_read_step`, `modules.unknown_check`, `modules.invalid_gate_check`, `modules.unknown_role` and `modules.missing_actor_role`.
+  - *Load-time registry rules* report the module ID and conflicting registration name, slot, anchor or rule ID (without a YAML file or line): `modules.invalid_fragment`, `modules.duplicate_owner`, `modules.invalid_check`, `modules.reserved_slot`, `modules.duplicate_slot`, `modules.unknown_anchor`, `modules.invalid_rule`, `modules.duplicate_rule` and `modules.shadow`.
+  - *Run-time rules* report a failing module callback or invalid output during validation, reads, checks or projections: `modules.section_validator_failed`, `modules.check_failed`, `modules.read_failed`, `modules.invalid_read_data`, `modules.projection_failed`, `modules.undeclared_slot` and `modules.invalid_projection`.
 
 Minimal public registration (imports only `package:dandori/dandori.dart`):
 
