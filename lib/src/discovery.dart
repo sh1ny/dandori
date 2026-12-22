@@ -403,7 +403,8 @@ bool isTaskReady(GraphSnapshot graph, String id) {
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.snapshot != null) {
-      final diag = reg.snapshot!(
+      final diag = runSnapshotForRead(
+        reg,
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
       if (diag != null) return false;
@@ -829,7 +830,8 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
         continue;
       }
       if (reg.snapshot != null) {
-        final diag = reg.snapshot!(
+        final diag = runSnapshotForRead(
+          reg,
           SnapshotCheckContext(graph: graph, id: id, action: transition.action),
         );
         if (diag != null) {
@@ -848,10 +850,6 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
           final gate = graph.workflow.gates[gateId];
           if (gate == null) continue;
           for (final checkRef in gate.checks) {
-            if (checkRef.negated) {
-              conditional = true;
-              continue;
-            }
             if (!graph.registry.contains(checkRef.name)) {
               conditional = true;
               continue;
@@ -861,8 +859,27 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
               needsTerminal = true;
               continue;
             }
+            if (checkRef.negated) {
+              if (reg.snapshot != null) {
+                final crash = probeSnapshotCrash(
+                  reg,
+                  SnapshotCheckContext(
+                    graph: graph,
+                    id: id,
+                    action: transition.action,
+                  ),
+                );
+                if (crash != null) {
+                  unmet = crash;
+                  break;
+                }
+              }
+              conditional = true;
+              continue;
+            }
             if (reg.snapshot != null) {
-              final diag = reg.snapshot!(
+              final diag = runSnapshotForRead(
+                reg,
                 SnapshotCheckContext(
                   graph: graph,
                   id: id,
@@ -889,7 +906,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
             final gate = graph.workflow.gates[gateId];
             if (gate == null) continue;
             for (final checkRef in gate.checks) {
-              if (checkRef.negated || !graph.registry.contains(checkRef.name)) {
+              if (!graph.registry.contains(checkRef.name)) {
                 continue;
               }
               final reg = graph.registry.lookup(checkRef.name);
@@ -897,8 +914,26 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
                 needsTerminal = true;
                 continue;
               }
+              if (checkRef.negated) {
+                if (reg.snapshot != null) {
+                  final crash = probeSnapshotCrash(
+                    reg,
+                    SnapshotCheckContext(
+                      graph: graph,
+                      id: id,
+                      action: transition.action,
+                    ),
+                  );
+                  if (crash != null) {
+                    edgeUnmet = crash;
+                    break;
+                  }
+                }
+                continue;
+              }
               if (reg.snapshot != null) {
-                final diag = reg.snapshot!(
+                final diag = runSnapshotForRead(
+                  reg,
                   SnapshotCheckContext(
                     graph: graph,
                     id: id,
@@ -1394,7 +1429,8 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       final reg = graph.registry.lookup(checkName);
       if (reg.requiresInteractiveTerminal) continue;
       if (reg.snapshot != null) {
-        final diag = reg.snapshot!(
+        final diag = runSnapshotForRead(
+          reg,
           SnapshotCheckContext(
             graph: graph,
             id: id,
@@ -1414,17 +1450,18 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
           final gate = graph.workflow.gates[gateId];
           if (gate == null) continue;
           for (final checkRef in gate.checks) {
-            if (!checkRef.negated && graph.registry.contains(checkRef.name)) {
+            if (graph.registry.contains(checkRef.name)) {
               final reg = graph.registry.lookup(checkRef.name);
               if (reg.requiresInteractiveTerminal) continue;
               if (reg.snapshot != null) {
-                final diag = reg.snapshot!(
-                  SnapshotCheckContext(
-                    graph: graph,
-                    id: id,
-                    action: targetTransition.action,
-                  ),
+                final ctx = SnapshotCheckContext(
+                  graph: graph,
+                  id: id,
+                  action: targetTransition.action,
                 );
+                final diag = checkRef.negated
+                    ? probeSnapshotCrash(reg, ctx)
+                    : runSnapshotForRead(reg, ctx);
                 if (diag != null) {
                   prerequisite = diag.reason;
                   break;
@@ -1688,7 +1725,8 @@ String _explainNoReadyTask(
       for (final checkName in act.checks) {
         final reg = graph.registry.lookup(checkName);
         if (reg.snapshot != null) {
-          final diag = reg.snapshot!(
+          final diag = runSnapshotForRead(
+            reg,
             SnapshotCheckContext(graph: graph, id: id, action: act.action),
           );
           if (diag != null) {

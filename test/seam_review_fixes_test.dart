@@ -997,4 +997,140 @@ transitions:
       ),
     );
   });
+
+  test('closing last child succeeds and reports parent diagnostic when parent check crashes', () async {
+    for (final negated in [false, true]) {
+      final crashMod = WorkflowModule(
+        id: 'parent-crash',
+        checks: {
+          'parentCheck': ModuleCheck(
+            snapshot: (_) => throw StateError('parent check boom'),
+          ),
+        },
+      );
+      final checkExpr = negated ? '"!parentCheck"' : 'parentCheck';
+      final yaml =
+          '${newsroom.replaceFirst('[press]', '[press, parent-crash]').replaceFirst('{id: print, from: assembling, to: printed}', '{id: print, from: assembling, to: printed, gates: [g1]}')}gates:\n  - id: g1\n    checks: [{id: c1, name: $checkExpr}]\n';
+      final s = Project(
+        await loadPress(yaml: yaml, catalog: [press(), crashMod]),
+      );
+      final editionId = await create(s, 'CITY');
+      final articleId = await create(s, 'CITY', parent: editionId);
+      await s.write('take', articleId, agent: author);
+      final writesBefore = s.store.writes;
+      final fileRes = await s.write('file', articleId, agent: author);
+      final data = (jsonDecode(fileRes.out) as Fields)['data'] as Fields;
+      expect(data['status'], 'filed', reason: 'negated=$negated');
+      expect(
+        s.store.writes,
+        greaterThan(writesBefore),
+        reason: 'negated=$negated',
+      );
+      expect(
+        s.item(articleId).fields['status'],
+        'filed',
+        reason: 'negated=$negated',
+      );
+      final parentGuidance = data['parent'] as Fields?;
+      expect(parentGuidance, isNotNull, reason: 'negated=$negated');
+      expect(
+        parentGuidance!['prerequisite'],
+        allOf(
+          contains('parent-crash'),
+          contains('parentCheck'),
+          contains('parent check boom'),
+        ),
+        reason: 'negated=$negated',
+      );
+    }
+  });
+
+  test('next, prime and show stay exit 0 when one item has a crashing check and another is ready', () async {
+    for (final mode in ['guard', 'gate', 'negated_gate']) {
+      String? badId;
+      final crashMod = WorkflowModule(
+        id: 'item-crash',
+        checks: {
+          'itemCheck': ModuleCheck(
+            snapshot: (ctx) {
+              if (ctx.id == badId) {
+                throw StateError('bad item boom');
+              }
+              if (mode == 'negated_gate') {
+                // Negated gate passes when the inner check returns a Diagnostic.
+                return Diagnostic(
+                  location: ctx.id,
+                  field: 'status',
+                  rule: 'item-crash.not_blocked',
+                  reason: 'not blocked',
+                  repair: 'none',
+                );
+              }
+              return null;
+            },
+          ),
+        },
+      );
+      var yaml = newsroom.replaceFirst('[press]', '[press, item-crash]');
+      if (mode == 'guard') {
+        yaml = yaml.replaceFirst(
+          'guards: [{id: matching, name: reviewVerdict}]',
+          'guards: [{id: matching, name: reviewVerdict}, {id: g0, name: itemCheck}]',
+        );
+      } else {
+        final checkExpr = mode == 'negated_gate' ? '"!itemCheck"' : 'itemCheck';
+        yaml =
+            '${yaml.replaceFirst('{id: begin, from: queued, to: editing}', '{id: begin, from: queued, to: editing, gates: [g1]}')}gates:\n  - id: g1\n    checks: [{id: c1, name: $checkExpr}]\n';
+      }
+      final s = Project(
+        await loadPress(yaml: yaml, catalog: [press(), crashMod]),
+      );
+      final editionId = await create(s, 'CITY');
+      badId = await create(s, 'CITY', parent: editionId);
+      final goodId = await create(s, 'CITY', parent: editionId);
+
+      final nextRes = await s.run(['next', '--person', owner]);
+      final nextData = (jsonDecode(nextRes.out) as Fields)['data'] as Fields;
+      expect(nextData['id'], goodId, reason: 'mode=$mode');
+
+      final primeRes = await s.run(['prime', '--person', owner]);
+      final primeData = (jsonDecode(primeRes.out) as Fields)['data'] as Fields;
+      final agentList = (primeData['agent'] as List).cast<Fields>();
+      final waitingList = (primeData['waiting'] as List).cast<Fields>();
+      expect(
+        agentList.map((e) => e['id']),
+        contains(goodId),
+        reason: 'mode=$mode',
+      );
+      expect(
+        agentList.map((e) => e['id']),
+        isNot(contains(badId)),
+        reason: 'mode=$mode',
+      );
+      final badWaiting = waitingList.singleWhere((e) => e['id'] == badId);
+      expect(
+        badWaiting['next'].toString(),
+        allOf(
+          contains('item-crash'),
+          contains('itemCheck'),
+          contains('bad item boom'),
+        ),
+        reason: 'mode=$mode',
+      );
+
+      final showRes = await s.run(['show', badId]);
+      final showData = (jsonDecode(showRes.out) as Fields)['data'] as Fields;
+      final nextInfo = showData['next'];
+      expect(nextInfo, isNotNull, reason: 'mode=$mode');
+      expect(
+        nextInfo.toString(),
+        allOf(
+          contains('item-crash'),
+          contains('itemCheck'),
+          contains('bad item boom'),
+        ),
+        reason: 'mode=$mode',
+      );
+    }
+  });
 }

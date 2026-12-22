@@ -4139,15 +4139,20 @@ class DandoriEngine {
         continue;
       }
       if (registered.snapshot != null) {
-        final diag = registered.snapshot!(
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: transition.action,
-            actor: actor,
-            terminal: terminal,
-          ),
-        );
+        Diagnostic? diag;
+        try {
+          diag = registered.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              actor: actor,
+              terminal: terminal,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          diag = failure.diagnostic;
+        }
         if (diag != null) {
           return fail(1, [diag]);
         }

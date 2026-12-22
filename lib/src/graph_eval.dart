@@ -842,7 +842,8 @@ Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.snapshot != null) {
-      final diag = reg.snapshot!(
+      final diag = runSnapshotForRead(
+        reg,
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
       if (diag != null) return (ready: false, error: null);
@@ -862,7 +863,8 @@ Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
     );
     if (selection.error != null) {
       if (selection.error!.rule == 'workflow.gate_unmet' ||
-          selection.error!.rule == 'workflow.loop_limit') {
+          selection.error!.rule == 'workflow.loop_limit' ||
+          selection.error!.rule == 'modules.check_failed') {
         return (ready: false, error: null);
       }
       return (ready: false, error: selection.error);
