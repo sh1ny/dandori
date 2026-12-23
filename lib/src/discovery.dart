@@ -423,7 +423,8 @@ Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
   return {'id': skill.id, 'version': skill.version, 'hint': setupInstallHint};
 }
 
-Map<String, Object?> buildItemPayload(
+/// The payload of one item and the warnings that belong next to it.
+({Map<String, Object?> payload, List<Fields> warnings}) buildItemPayload(
   GraphSnapshot graph,
   String id, {
   ModuleTarget target = ModuleTarget.show,
@@ -514,7 +515,7 @@ Map<String, Object?> buildItemPayload(
     id: id,
     target: target,
   );
-  return payload;
+  return (payload: payload, warnings: [?guidance.warning?.toJson()]);
 }
 
 class ModuleProjectionException implements Exception {
@@ -755,6 +756,7 @@ class NextTransitionCandidate {
   const NextTransitionCandidate({
     required this.transition,
     required this.unmet,
+    required this.undeclaredRead,
     required this.needsTerminal,
     required this.conditional,
     required this.blockedForMissingChildren,
@@ -763,6 +765,7 @@ class NextTransitionCandidate {
 
   final TransitionSpec transition;
   final Diagnostic? unmet;
+  final Diagnostic? undeclaredRead;
   final bool needsTerminal;
   final bool conditional;
   final bool blockedForMissingChildren;
@@ -800,8 +803,11 @@ class NextGuidanceChoice {
   }
 }
 
+/// `undeclaredRead` comes from a gate check that runs, or runs if the undecided
+/// checks before it hold. It is the reason when no edge works, else a warning.
 typedef _TransitionSnapshotEvaluation = ({
   Diagnostic? unmet,
+  Diagnostic? undeclaredRead,
   bool needsTerminal,
   bool conditional,
   bool guardFailed,
@@ -824,6 +830,19 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     (a) => a.provider == graph.workflow.terminalApprovalProvider,
   );
   var conditional = false;
+  Diagnostic? undeclaredRead;
+  _TransitionSnapshotEvaluation result(
+    Diagnostic? unmet, {
+    bool guardFailed = false,
+    String? target,
+  }) => (
+    unmet: unmet == null ? null : undeclaredRead ?? unmet,
+    undeclaredRead: undeclaredRead,
+    needsTerminal: needsTerminal,
+    conditional: conditional,
+    guardFailed: guardFailed,
+    definiteTargetStatus: target,
+  );
 
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
@@ -837,13 +856,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
       if (diag != null) {
-        return (
-          unmet: diag,
-          needsTerminal: needsTerminal,
-          conditional: conditional,
-          guardFailed: true,
-          definiteTargetStatus: null,
-        );
+        return result(diag, guardFailed: true);
       }
     } else {
       conditional = true;
@@ -851,19 +864,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
   }
 
   if (transition.edges.isEmpty) {
-    return (
-      unmet: null,
-      needsTerminal: needsTerminal,
-      conditional: conditional,
-      guardFailed: false,
-      definiteTargetStatus: null,
-    );
+    return result(null);
   }
 
   final fromEdges = transition.edgesFromStatus(status);
   if (fromEdges.isEmpty) {
-    return (
-      unmet: Diagnostic(
+    return result(
+      Diagnostic(
         location: id,
         field: 'status',
         rule: 'states.transition',
@@ -872,10 +879,6 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         repair:
             'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
       ),
-      needsTerminal: needsTerminal,
-      conditional: conditional,
-      guardFailed: false,
-      definiteTargetStatus: null,
     );
   }
 
@@ -891,18 +894,14 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     if (edge.restoreBeforeBlock) {
       resolvedToStatus = replay?.statusBeforeLatestBlock;
       if (resolvedToStatus == null) {
-        return (
-          unmet: Diagnostic(
+        return result(
+          Diagnostic(
             location: id,
             field: 'history',
             rule: 'states.resume',
             reason: 'No prior block event found to restore status for "$id".',
             repair: 'Inspect history for "$id".',
           ),
-          needsTerminal: needsTerminal,
-          conditional: conditional,
-          guardFailed: false,
-          definiteTargetStatus: null,
         );
       }
       resolvedToStepId = kindSpec.stepsByStatus[resolvedToStatus]?.id;
@@ -955,14 +954,9 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
             conditional = true;
             continue;
           }
-          if (undeclared || !edgeUnknown) {
-            return (
-              unmet: failure.diagnostic,
-              needsTerminal: needsTerminal,
-              conditional: conditional,
-              guardFailed: false,
-              definiteTargetStatus: null,
-            );
+          if (undeclared) undeclaredRead ??= failure.diagnostic;
+          if (!edgeUnknown) {
+            return result(failure.diagnostic);
           }
           edgeMiss = failure.diagnostic;
           break;
@@ -1010,13 +1004,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
             },
           );
           if (!edgeUnknown) {
-            return (
-              unmet: loopDiag,
-              needsTerminal: needsTerminal,
-              conditional: conditional,
-              guardFailed: false,
-              definiteTargetStatus: null,
-            );
+            return result(loopDiag);
           }
           edgeMiss = loopDiag;
         }
@@ -1024,31 +1012,20 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     }
 
     if (edgeMiss == null) {
-      return (
-        unmet: null,
-        needsTerminal: needsTerminal,
-        conditional: conditional,
-        guardFailed: false,
-        definiteTargetStatus: edgeUnknown ? null : resolvedToStatus,
-      );
+      return result(null, target: edgeUnknown ? null : resolvedToStatus);
     }
 
     firstMiss ??= edgeMiss;
   }
 
-  return (
-    unmet:
-        firstMiss ??
+  return result(
+    firstMiss ??
         Diagnostic(
           location: id,
           rule: 'workflow.gate_unmet',
           reason: 'No edge matched for "${transition.action}" on "$id".',
           repair: 'Satisfy the unmet gate conditions and retry.',
         ),
-    needsTerminal: needsTerminal,
-    conditional: conditional,
-    guardFailed: false,
-    definiteTargetStatus: null,
   );
 }
 
@@ -1161,6 +1138,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
       NextTransitionCandidate(
         transition: transition,
         unmet: unmet,
+        undeclaredRead: eval.undeclaredRead,
         needsTerminal: needsTerminal,
         conditional: conditional,
         blockedForMissingChildren: blockedForMissingChildren,
@@ -1215,10 +1193,8 @@ bool _isBlockedForMissingChildren({
 /// Computes the suggested next guidance text and runnable direct-person
 /// command purely from the workflow's transition table, actor roles, evidence
 /// field options, and check registry.
-({String text, String? command}) computeNextGuidanceDetails(
-  GraphSnapshot graph,
-  String id,
-) {
+({String text, String? command, Diagnostic? warning})
+computeNextGuidanceDetails(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final choice = selectNextGuidanceChoice(graph, id);
 
@@ -1226,12 +1202,14 @@ bool _isBlockedForMissingChildren({
     return (
       text: 'Item is ${choice.status}; no further action.',
       command: null,
+      warning: null,
     );
   }
   if (choice.candidates.isEmpty) {
     return (
       text: 'No further transition from status "${choice.status}".',
       command: null,
+      warning: null,
     );
   }
 
@@ -1253,7 +1231,7 @@ bool _isBlockedForMissingChildren({
     );
     final readHint = formatActiveReadStepHint(id, choice.activeReads);
     final text = readHint == null ? formatted : '$readHint; then $formatted';
-    return (text: text, command: command);
+    return (text: text, command: command, warning: viable.undeclaredRead);
   }
 
   final blocked = choice.firstBlocked!;
@@ -1271,7 +1249,11 @@ bool _isBlockedForMissingChildren({
     command: command,
     needsTerminal: blocked.needsTerminal,
   );
-  return (text: '${blocked.unmet!.reason} ($formatted)', command: command);
+  return (
+    text: '${blocked.unmet!.reason} ($formatted)',
+    command: command,
+    warning: null,
+  );
 }
 
 /// Formats a read-step command hint from already-validated [activeReads]
@@ -1800,7 +1782,11 @@ selectNextReadyTaskAsync(
   return (id: null, error: null, noReadySummary: acc.toSummary());
 }
 
-typedef ParentGuidance = ({Map<String, Object?> data, ActingRole actorRole});
+typedef ParentGuidance = ({
+  Map<String, Object?> data,
+  ActingRole actorRole,
+  Diagnostic? warning,
+});
 
 /// Resolves the target transition for a waiting parent [id], or returns null
 /// if [id] is not awaiting parent completion or test locking.
@@ -1872,6 +1858,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   );
 
   String? prerequisite;
+  Diagnostic? warning;
   if (!targetTransition.from.contains(status)) {
     prerequisite =
         '"${kindSpec.name}" "$id" is "$status"; "${targetTransition.action}" is unavailable until it resumes to ${targetTransition.from.join(' or ')}.';
@@ -1881,12 +1868,14 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       graph.workflow,
       kindSpec,
     );
-    prerequisite = _evaluateTransitionSnapshot(
+    final eval = _evaluateTransitionSnapshot(
       graph,
       id,
       targetTransition,
       loopCounts,
-    ).unmet?.reason;
+    );
+    prerequisite = eval.unmet?.reason;
+    if (eval.unmet == null) warning = eval.undeclaredRead;
   }
 
   final parentSkill = buildStepSkillPayload(graph, id);
@@ -1908,7 +1897,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     id: id,
     target: ModuleTarget.waiting,
   );
-  return (data: data, actorRole: targetTransition.actor);
+  return (data: data, actorRole: targetTransition.actor, warning: warning);
 }
 
 /// Builds completion guidance for [id] if it is a live parent whose children
@@ -1922,14 +1911,18 @@ Map<String, Object?>? buildWaitingParentGuidance(
 /// Builds the no-ready-task payload with explanation reason and waiting
 /// parents evaluated through the workflow's completion transition and
 /// [CheckRegistry].
-({Map<String, Object?> payload, List<ParentGuidance> parents})
+({
+  Map<String, Object?> payload,
+  List<ParentGuidance> parents,
+  List<Fields> warnings,
+})
 buildNoReadyDetails(
   GraphSnapshot graph, {
   String? planId,
   String? person,
   NoReadyScanSummary? previewSummary,
 }) {
-  final reason = _explainNoReadyTask(
+  final (:reason, :warning) = _explainNoReadyTask(
     graph,
     planId: planId,
     person: person,
@@ -1952,6 +1945,10 @@ buildNoReadyDetails(
       'parents': [for (final p in parents) p.data],
     },
     parents: parents,
+    warnings: [
+      ?warning?.toJson(),
+      for (final parent in parents) ?parent.warning?.toJson(),
+    ],
   );
 }
 
@@ -2084,7 +2081,7 @@ TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
   return null;
 }
 
-String _explainNoReadyTask(
+({String reason, Diagnostic? warning}) _explainNoReadyTask(
   GraphSnapshot graph, {
   String? planId,
   String? person,
@@ -2105,5 +2102,25 @@ String _explainNoReadyTask(
     }
   }
 
-  return acc.formatReason(person);
+  final reason = acc.formatReason(person);
+  final refusal = acc.firstRefusal;
+  if (refusal == null || reason != refusal.reason) {
+    return (reason: reason, warning: null);
+  }
+  // The preview has no actor, so it can stop before an undeclared read that
+  // show and prime report for the same item.
+  final id = graph.orderedIds[refusal.index];
+  final kindSpec = graph.kindOf(id);
+  final warning = _evaluateTransitionSnapshot(
+    graph,
+    id,
+    kindSpec.activationTransition!,
+    countCommittedLoopCrossings(graph.byId[id]!.item, graph.workflow, kindSpec),
+  ).undeclaredRead;
+  return (
+    reason: reason,
+    warning: warning != null && reason.contains(warning.reason)
+        ? null
+        : warning,
+  );
 }

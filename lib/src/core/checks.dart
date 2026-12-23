@@ -1107,8 +1107,8 @@ String moduleCallbackRepair(Object error, String fallback) =>
 Diagnostic markUndeclaredRead(Object error, Diagnostic diagnostic) =>
     error is ModuleAccessException ? _UndeclaredRead(diagnostic) : diagnostic;
 
-/// Whether [diagnostic] reports an undeclared read. That fails for every actor
-/// and state, so guidance must not explain it by something else.
+/// Whether [diagnostic] reports an undeclared read. A check with one fails for
+/// every actor and state once it runs, so guidance must always name it.
 bool isUndeclaredRead(Diagnostic? diagnostic) => diagnostic is _UndeclaredRead;
 
 final class _UndeclaredRead extends Diagnostic {

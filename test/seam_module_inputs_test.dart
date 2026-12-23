@@ -169,20 +169,27 @@ void main() {
     });
   }
 
-  // Guidance does not know the actor. That excuses a check that needs one, but
-  // never an undeclared read.
+  // Guidance does not know the actor or the answer of a handler. What follows
+  // such a check may not run, so an undeclared read there is only a warning
+  // while another route is open.
   Object? undeclared(ModuleWorkflowView w) => w.extension('catalog', 'shelf');
+  var stocked = true;
+  Diagnostic no(ModuleSnapshotContext c) =>
+      Diagnostic(location: c.id, rule: 'x', reason: 'no', repair: 'x');
   Future<Project> open(
     String from,
     String to,
     String gate, {
     bool crash = false,
+    String steps = '',
   }) async {
+    stocked = true;
     expect(newsroom, contains(from));
     return Project(
       await loadPress(
         yaml: (newsroom + gate)
             .replaceFirst('[press]', '[press, catalog]')
+            .replaceFirst('transitions:', '${steps}transitions:')
             .replaceFirst(RegExp(r' +readSteps:\n.*\n'), '')
             .replaceFirst('name: reviewVerdict', 'name: free')
             .replaceFirst(from, to),
@@ -192,7 +199,7 @@ void main() {
             kind: 'check',
             params: {},
             outputs: {},
-            invoke: (_, _) => {'value': true},
+            invoke: (_, _) => {'value': stocked},
           ),
         ],
         catalog: [
@@ -204,26 +211,32 @@ void main() {
             checks: {
               'free': ModuleCheck(snapshot: (_) => null),
               'needsActor': ModuleCheck(
-                snapshot: (c) =>
-                    c.actor == null ? throw StateError('who') : null,
+                snapshot: (c) => c.actor == null
+                    ? throw StateError('who')
+                    : c.actor!.agent == author
+                    ? null
+                    : no(c),
               ),
+              'refuse': ModuleCheck(snapshot: no),
+              'crash': ModuleCheck(snapshot: (_) => throw StateError('x')),
               'broken': ModuleCheck(
                 snapshot: (c) =>
                     (c.actor, undeclared(c.graph.workflow)).$2 as Diagnostic?,
               ),
             },
             descriptions: [
-              ModuleDescription(
-                target: ModuleTarget.waiting,
-                describe: (c) => (
-                  topLevel: {
-                    'shelf': crash
-                        ? throw StateError('x')
-                        : undeclared(c.workflow),
-                  },
-                  namespaced: {},
+              if (steps.isEmpty)
+                ModuleDescription(
+                  target: ModuleTarget.waiting,
+                  describe: (c) => (
+                    topLevel: {
+                      'shelf': crash
+                          ? throw StateError('x')
+                          : undeclared(c.workflow),
+                    },
+                    namespaced: {},
+                  ),
                 ),
-              ),
             ],
           ),
           const WorkflowModule(id: 'catalog'),
@@ -241,31 +254,65 @@ void main() {
     return row['next'] as Fields;
   }
 
-  for (final (first, second, fails) in [
-    ('{id: a, name: broken}', ', gates: [first]', true),
-    ('{id: a, name: "!broken"}', ', gates: [first]', true),
-    ('{id: a, name: needsActor}, {id: b, name: broken}', '', true),
-    ('{id: a, name: needsActor}', ', gates: [first]', false),
+  // The last two columns are what take does if the undecided check holds, and
+  // if it does not.
+  const failed = 'modules.check_failed', unmet = 'workflow.gate_unmet';
+  for (final (first, second, free, held, not) in [
+    ('broken', '', false, failed, failed),
+    ('!broken', '', false, failed, failed),
+    ('needsActor, broken', '', true, failed, 'editing'),
+    ('!needsActor, broken', '', true, 'editing', failed),
+    ('local.stock, !broken', '', true, failed, 'editing'),
+    ('needsActor, broken', '!needsActor', true, failed, 'editing'),
+    ('needsActor, broken', 'refuse', false, failed, unmet),
+    ('needsActor, broken', 'loop', false, failed, 'workflow.loop_limit'),
+    ('refuse', 'needsActor, broken', false, failed, unmet),
+    ('needsActor, refuse', 'broken', false, failed, failed),
+    ('needsActor', '', true, 'filed', 'editing'),
+    ('needsActor, crash', '', true, failed, 'editing'),
   ]) {
-    test('guidance for a gate with $first', () async {
-      const edge = '{id: begin, from: queued, to: editing';
+    test('guidance for the routes [$first] and [$second]', () async {
+      String gate(String id, String checks) =>
+          '  - {id: $id, checks: [${[for (final (i, name) in checks.split(', ').indexed) '{id: c$i, name: "$name"}'].join(', ')}]}\n';
+      final loop = second == 'loop', gated = !loop && second.isNotEmpty;
       final s = await open(
-        '[$edge}]',
-        '[$edge, gates: [first]}, {id: skip, from: queued, to: filed$second}]',
-        'gates: [{id: first, checks: [$first]}]\n',
+        '[{id: begin, from: queued, to: editing}]',
+        '[{id: a, from: queued, to: ${loop ? 'editing' : 'filed'}, gates: [a]}, {id: b, from: queued, to: ${loop ? 'queued, loop: once' : 'editing'}${gated ? ', gates: [b]' : ''}}]',
+        'gates:\n${gate('a', first)}${gated ? gate('b', second) : ''}'
+            '${loop ? 'loops: [{id: once, limit: 1}]\n' : ''}',
       );
       final a = await create(s, 'CITY', parent: await create(s, 'CITY'));
-      final shown = data(await s.run(['show', a]))['next'];
-      final told = (await s.run(['next'])).out;
-      final next = await primed(s, a);
-      final took = await s.write('take', a, agent: author, code: fails ? 1 : 0);
-      final names = fails ? contains('"shelf"') : isNot(contains('threw'));
-      expect(shown, names);
-      expect(next['mode'], fails ? 'waiting' : 'conditional_delegated');
-      if (!fails) return;
-      if (second.isNotEmpty) expect(told, contains('without declaring'));
-      expect(next['diagnosticCodes'], ['modules.check_failed']);
-      refused(took, 'modules.check_failed');
+      if (loop) await s.write('take', a, agent: 'other');
+      final before = [for (final row in s.store.rows) row.item];
+      for (final (holds, result) in [(true, held), (false, not)]) {
+        stocked = holds;
+        final now = Project(s.runner, before);
+        final names = '$first$second'.contains('broken');
+        final shelf = names ? contains('"shelf"') : isNot(contains('threw'));
+        final shown = jsonDecode((await now.run(['show', a])).out) as Fields;
+        final text = (shown['data'] as Fields)['next'];
+        expect(text, free ? startsWith('dandori take') : shelf);
+        expect('${shown['warnings']}', free ? shelf : 'null');
+        final next = await primed(now, a);
+        expect(next['mode'], free ? 'conditional_delegated' : 'waiting');
+        expect(next['diagnosticCodes'], [if (names) failed]);
+        expect('${next['reason']}', shelf);
+        for (final command in ['show $a', 'next']) {
+          for (final json in [true, false]) {
+            final told = await now.run(command.split(' '), json: json);
+            final count = RegExp('"shelf').allMatches(told.out + told.err);
+            expect(count, hasLength(names ? 1 : 0));
+          }
+        }
+        final fails = result.contains('.');
+        final took = await now.write(
+          'take',
+          a,
+          agent: holds ? author : 'other',
+          code: fails ? 1 : 0,
+        );
+        fails ? refused(took, result) : expect(data(took)['status'], result);
+      }
     });
   }
 
@@ -275,8 +322,37 @@ void main() {
     final s = await open(publish, guard, '');
     final next = await primed(s, await create(s, 'CITY'));
     expect(next['mode'], 'waiting');
-    expect(next['diagnosticCodes'], ['modules.check_failed']);
+    expect(next['diagnosticCodes'], [failed]);
   });
+
+  for (final last in ['free', 'refuse']) {
+    test('a parent hint for an undeclared read before $last', () async {
+      final s = await open(
+        '[{id: print, from: assembling, to: printed}]',
+        '[{id: a, from: assembling, to: archived, gates: [a]}, {id: print, from: assembling, to: printed, gates: [b]}]',
+        'gates: [{id: a, checks: [{id: a, name: local.stock}, {id: b, name: broken}]}, {id: b, checks: [{id: a, name: $last}]}]\n',
+        steps: '  - {id: archived, formatRef: edition-v1, status: archived, terminal: true}\n',
+      );
+      stocked = false;
+      final works = last == 'free';
+      final e = await create(s, 'CITY');
+      final a = await create(s, 'CITY', parent: e);
+      await s.write('take', a, agent: author);
+      final filed =
+          jsonDecode((await s.write('file', a, agent: author)).out) as Fields;
+      final next = jsonDecode((await s.run(['next'])).out) as Fields;
+      for (final (answer, parent) in [
+        (filed, (filed['data'] as Fields)['parent'] as Fields),
+        (next, rows(next['data'] as Fields, 'parents').single),
+      ]) {
+        final warned = answer['warnings'], needs = parent['prerequisite'];
+        expect('${works ? warned : needs}', contains('"shelf"'));
+        expect(works ? needs : warned, isNull);
+      }
+      expect((await primed(s, e))['diagnosticCodes'], [failed]);
+      await s.write('publish', e, code: works ? 0 : 1);
+    });
+  }
 
   // A handler sends the write down the other of its two paths.
   for (final (check, crash) in [

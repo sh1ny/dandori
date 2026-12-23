@@ -975,7 +975,7 @@ class DandoriEngine {
       return _errorResult(code: 1, json: args.json, diagnostics: affecting);
     }
 
-    final payload = buildItemPayload(graph, id);
+    final (:payload, :warnings) = buildItemPayload(graph, id);
     final pendingForItem = inspectPendingReleases(graph)
         .where((p) => p.rootId == id)
         .toList();
@@ -985,7 +985,7 @@ class DandoriEngine {
       ];
     }
     if (args.json) {
-      return _okJson(payload);
+      return _okJson(payload, extraWarnings: warnings);
     }
     final plain = StringBuffer(renderItemPlain(payload, graph));
     if (pendingForItem.isNotEmpty) {
@@ -993,7 +993,7 @@ class DandoriEngine {
         'Release pending: missing generated task(s): ${pendingForItem.single.missing.map((m) => m.id).join(', ')}',
       );
     }
-    return (code: 0, out: plain.toString(), err: '');
+    return (code: 0, out: plain.toString(), err: _warningLines(warnings));
   }
 
   Future<Result> _runApprovalRequest(_ParsedArgs args, Store store) async {
@@ -1262,13 +1262,13 @@ class DandoriEngine {
     }
     final selected = ready.id;
     if (selected != null) {
-      final payload = buildItemPayload(
+      final (:payload, :warnings) = buildItemPayload(
         graph,
         selected,
         target: ModuleTarget.next,
       );
       if (args.json) {
-        return _okJson(payload);
+        return _okJson(payload, extraWarnings: warnings);
       }
       return (
         code: 0,
@@ -1278,7 +1278,7 @@ class DandoriEngine {
           includeDesignBodies: false,
           target: ModuleTarget.next,
         ),
-        err: '',
+        err: _warningLines(warnings),
       );
     }
 
@@ -1289,7 +1289,7 @@ class DandoriEngine {
       previewSummary: ready.noReadySummary,
     );
     if (args.json) {
-      return _okJson(noReady.payload);
+      return _okJson(noReady.payload, extraWarnings: noReady.warnings);
     }
     return (
       code: 0,
@@ -1298,7 +1298,7 @@ class DandoriEngine {
         parents: noReady.parents,
         registry: graph.registry,
       ),
-      err: '',
+      err: _warningLines(noReady.warnings),
     );
   }
 
@@ -4771,8 +4771,7 @@ class DandoriEngine {
     return null;
   }
 
-  /// The hint for a parent whose last child just closed, or the warnings that
-  /// replace it.
+  /// The hint for a parent whose last child just closed, and its warnings.
   ({ParentGuidance? parent, List<Fields> warnings}) _computeClosedParentHint({
     required GraphSnapshot afterGraph,
     required KindSpec kindSpec,
@@ -4789,7 +4788,7 @@ class DandoriEngine {
     if (!afterGraph.byId.containsKey(parentId)) return none;
     try {
       final parent = buildWaitingParentGuidanceDetails(afterGraph, parentId);
-      return (parent: parent, warnings: const []);
+      return (parent: parent, warnings: [?parent?.warning?.toJson()]);
     } on ModuleProjectionException catch (error) {
       // The write has already committed; do not fail a committed write due to
       // an optional post-commit parent hint projection error.
@@ -4859,8 +4858,10 @@ class DandoriEngine {
     );
   }
 
-  String _plainWarnings({List<Fields> extraWarnings = const []}) {
-    final all = [...warnings, ...extraWarnings];
+  String _plainWarnings({List<Fields> extraWarnings = const []}) =>
+      _warningLines([...warnings, ...extraWarnings]);
+
+  String _warningLines(List<Fields> all) {
     if (all.isEmpty) return '';
     final buffer = StringBuffer();
     for (final w in all) {

@@ -270,12 +270,25 @@ enum _PrimeGroup { agent, personOnly, waiting }
   // 2. Otherwise consider the first viable suggested outgoing transition.
   final viable = choice.firstViable;
   if (viable != null) {
-    return _routeViableTransition(
+    final route = _routeViableTransition(
       graph: graph,
       id: id,
       revision: stored.revision,
       candidate: viable,
       person: person,
+    );
+    final warning = viable.undeclaredRead;
+    if (warning == null) return route;
+    return (
+      group: route.group,
+      next: {
+        ...route.next,
+        'diagnosticCodes': [
+          ...route.next['diagnosticCodes'] as List,
+          warning.rule,
+        ],
+        'reason': warning.reason,
+      },
     );
   }
 
