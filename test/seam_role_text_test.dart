@@ -201,13 +201,14 @@ void main() {
           final e = await make(s);
           final pair = await make(s, parent: e, person: creator);
           final solo = await make(s, parent: e, person: creator, agent: null);
-          for (final args in [
-            ['show', pair],
-            ['show', solo],
-            if (cond.isEmpty) ['next'],
+          for (final (args, target) in [
+            (['show', pair], pair),
+            (['show', solo], solo),
+            if (cond.isEmpty) (['next'], anyOf(pair, solo)),
           ]) {
             final item = data(await s.run(args));
             final id = item['id'] as String;
+            expect(id, target);
             final command =
                 'dandori take $id --person $p --revision ${s.revision(id)} --reason WHY';
             final text = fill(terminal ? hint.terminal : hint.text, p, command);
@@ -278,7 +279,8 @@ void main() {
             .replaceFirst(', publisher', roles)
             .replaceFirst('actor: owner', 'actor: $role');
         final s = Project(await loadPress(yaml: yaml));
-        final a = await make(s, parent: await make(s));
+        final e = await make(s);
+        final a = await make(s, parent: e);
         for (final step in ['take', 'file']) {
           await s.write(step, a, person: assignee, agent: author);
         }
@@ -287,6 +289,9 @@ void main() {
         expect((parent['role'], parent['person']), (l, who));
         final plain = (await s.run(['next'], json: false)).out;
         expect(plain, contains(', ${fill(hint.summary, who)}\n'));
+        final run =
+            'dandori publish $e --person $who --revision ${s.revision(e)}';
+        expect(plain, contains('run: $run\n'));
       });
     }
   }
@@ -301,28 +306,37 @@ void main() {
     );
   });
 
-  for (final (role, identity, refusal) in [
-    ('creator', 'creator-pair', 'not the item author (cora, null).'),
-    ('copyist', 'creator-pair', 'not the item copyist (cora, null).'),
+  for (final (role, identity, agent, refusal) in [
+    ('creator', 'creator-pair', author, 'not the item author (cora, writer).'),
+    ('creator', 'creator-pair', null, 'not the item author (cora, null).'),
+    ('copyist', 'creator-pair', null, 'not the item copyist (cora, null).'),
     (
       'authorOrOwner',
       'creator-or-owner',
+      author,
       'neither the author nor the owner "alex".',
     ),
     (
       'copyist',
       'creator-or-owner',
+      null,
       'neither the creator nor the root owner "alex".',
     ),
   ]) {
-    test('$role ($identity) refuses others and accepts its creator', () async {
+    test('$role ($identity, $agent) refuses all but its creator', () async {
       final s = await loadRole(role, identity);
       final e = await make(s);
-      final a = await make(s, parent: e, person: creator, agent: null);
-      Future<Result> take(String person, int code) =>
-          s.write('take', a, person: person, reason: 'Mine', code: code);
-      problem(await take(assignee, 1), 'actor (drew, null) is $refusal');
-      await take(creator, 0);
+      final a = await make(s, parent: e, person: creator, agent: agent);
+      Future<Result> take(String person, String? agent, int code) => s.write(
+        'take',
+        a,
+        person: person,
+        agent: agent,
+        reason: 'Mine',
+        code: code,
+      );
+      problem(await take(assignee, null, 1), 'actor (drew, null) is $refusal');
+      await take(creator, agent, 0);
       expect(s.item(a).fields['status'], 'editing');
     });
   }
