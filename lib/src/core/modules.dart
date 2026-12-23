@@ -48,6 +48,7 @@ class ModuleFragment {
     this.scalar,
     this.fields = const {},
     this.entryFields = const {},
+    this.depends = const [],
     required this.decode,
     this.validate,
   });
@@ -57,6 +58,7 @@ class ModuleFragment {
   final ModuleField? scalar;
   final Map<String, ModuleField> fields;
   final Map<String, ModuleField> entryFields;
+  final List<String> depends;
   final Object? Function(ModuleSchemaNode node) decode;
   final Diagnostic? Function(
     ModuleWorkflowView workflow,
@@ -198,12 +200,14 @@ typedef ModuleDescriptionOutput = ({Fields topLevel, Fields namespaced});
 /// stop until it is fixed.
 class ModuleCheck {
   const ModuleCheck({
+    this.depends = const [],
     this.snapshot,
     this.replay,
     this.stateInvariant = false,
     this.nonNegatable = false,
   });
 
+  final List<String> depends;
   final Diagnostic? Function(ModuleSnapshotContext ctx)? snapshot;
   final Diagnostic? Function(ModuleReplayContext ctx)? replay;
   final bool stateInvariant;
@@ -212,7 +216,13 @@ class ModuleCheck {
 
 /// A module-registered workflow read step.
 class ModuleReadStep {
-  const ModuleReadStep({required this.run, this.description});
+  const ModuleReadStep({
+    required this.run,
+    this.description,
+    this.depends = const [],
+  });
+
+  final List<String> depends;
 
   final ModuleReadOutput Function(ModuleReadContext ctx) run;
   final String? description;
