@@ -7,7 +7,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 /// Exception thrown by a plugin transport or handler call carrying structured
 /// failure metadata (`provider`, `method`, `stage`).

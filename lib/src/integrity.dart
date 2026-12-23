@@ -3,7 +3,7 @@ import 'core/checks.dart';
 import 'codec.dart';
 import 'graph_eval.dart' show matchEdgeForHistoryEvent;
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp _utcTimestampPattern = RegExp(
   r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$',
@@ -1092,7 +1092,8 @@ bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
   return designKeyPattern.hasMatch(key);
 }
 
-/// Checks whether [actor] satisfies [role].
+/// Checks whether [actor] satisfies the identity bound to [role]. Live writes
+/// and replay share this decision.
 ///
 /// During single-record decoding (such as `decodeMarkdown` on a work item),
 /// [planOwner] is null because the owning root record is not yet loaded;
@@ -1100,47 +1101,46 @@ bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
 /// set on the item. Those cross-record checks are intentionally deferred until
 /// graph validation replays the record with the resolved root owner.
 String? checkActorRole({
-  required ActorRole role,
+  required ActingRole role,
   required ActorPair actor,
   required ActorPair? createAuthor,
   required String? planOwner,
   required String? effectiveAssignee,
 }) {
-  switch (role) {
-    case ActorRole.author:
+  final pair = '(${actor.person}, ${actor.agent})';
+  switch (role.identity) {
+    case ActorIdentity.any:
       return null;
-    case ActorRole.creator:
+    case ActorIdentity.creatorPair:
       if (createAuthor != null && actor != createAuthor) {
-        return 'actor (${actor.person}, ${actor.agent}) is not the item author (${createAuthor.person}, ${createAuthor.agent}).';
+        return 'actor $pair is not the item ${role.label} (${createAuthor.person}, ${createAuthor.agent}).';
       }
       return null;
-    case ActorRole.reviewer:
-      return null;
-    case ActorRole.directPerson:
+    case ActorIdentity.directPerson:
       if (actor.agent != null) {
         return 'this action must be performed directly by a person (agent: null).';
       }
       return null;
-    case ActorRole.owner:
+    case ActorIdentity.rootOwner:
       if (actor.agent != null) {
-        return 'owner actions require agent to be null.';
+        return '${role.label} actions require agent to be null.';
       }
       if (planOwner != null && actor.person != planOwner) {
-        return 'person "${actor.person}" is not the owner "$planOwner".';
+        return 'person "${actor.person}" is not the ${role.label} "$planOwner".';
       }
       return null;
-    case ActorRole.assignee:
+    case ActorIdentity.effectiveAssignee:
       if (effectiveAssignee != null && actor.person != effectiveAssignee) {
-        return 'person "${actor.person}" is not the effective assignee "$effectiveAssignee".';
+        return 'person "${actor.person}" is not the effective ${role.label} "$effectiveAssignee".';
       }
       return null;
-    case ActorRole.authorOrOwner:
-      final isAuthor = createAuthor != null && actor == createAuthor;
+    case ActorIdentity.creatorOrOwner:
+      final isCreator = createAuthor != null && actor == createAuthor;
       final isOwner =
           actor.agent == null &&
           (planOwner == null || actor.person == planOwner);
-      if (!isAuthor && !isOwner) {
-        return 'actor (${actor.person}, ${actor.agent}) is neither the author nor the owner "$planOwner".';
+      if (!isCreator && !isOwner) {
+        return 'actor $pair is not the ${role.label} of this item (root owner: "$planOwner").';
       }
       return null;
   }

@@ -9,7 +9,7 @@ import '../graph.dart';
 import '../integrity.dart';
 import '../release.dart';
 import '../types.dart';
-import '../workflow.dart';
+import 'workflow.dart';
 import 'modules.dart';
 
 class ReplayCheckContext {

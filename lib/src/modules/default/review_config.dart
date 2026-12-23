@@ -6,7 +6,7 @@ import '../../core/modules.dart';
 import '../../integrity.dart';
 import '../../triage.dart'
     show reviewersOf, stepCycleOf, transitionVerdictRoleOf;
-import '../../workflow.dart';
+import '../../core/workflow.dart';
 import '../../workflow_loader.dart' show validWorkflowIdPattern;
 
 export '../../triage.dart'

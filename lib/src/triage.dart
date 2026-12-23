@@ -2,7 +2,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 class TriageRow {
   const TriageRow({

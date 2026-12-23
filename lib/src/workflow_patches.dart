@@ -278,6 +278,10 @@ void _applyOperation(
 
   final leaf = segments.last;
 
+  if (segments.first.key == 'roles') {
+    fail('Role declarations are immutable; "$op" cannot change "$rawPath".');
+  }
+
   if (segments.length == 1 && leaf.key == 'modules') {
     fail(
       '[modules.immutable] Field "modules" is immutable and cannot be modified by "$op".',

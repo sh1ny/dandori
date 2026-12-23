@@ -10,7 +10,7 @@ import 'release.dart' show releasedChildIdsOf;
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp _idPrefixPattern = RegExp(r'^(?:([a-z])-)?([0-9a-f]{8,32})$');
 final RegExp _wordSplitPattern = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
@@ -1295,63 +1295,42 @@ String computeNextGuidance(GraphSnapshot graph, String id) =>
     computeNextGuidanceDetails(graph, id).text;
 
 String _formatTransitionGuidance({
-  required ActorRole role,
+  required ActingRole role,
   required String person,
   required String command,
   required bool needsTerminal,
 }) {
   final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
-  return switch (role) {
-    ActorRole.owner =>
-      'Owner-only ($person; --agent is forbidden$terminalNote): $command',
-    ActorRole.directPerson =>
-      'Direct person only ($person; --agent is forbidden$terminalNote): $command',
-    ActorRole.assignee =>
+  return switch (role.identity) {
+    ActorIdentity.rootOwner =>
+      '${role.title}-only ($person; --agent is forbidden$terminalNote): $command',
+    ActorIdentity.directPerson =>
+      'Direct ${role.label} only ($person; --agent is forbidden$terminalNote): $command',
+    ActorIdentity.effectiveAssignee =>
       needsTerminal
-          ? 'Assignee $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
-          : '$command (assignee: $person acting directly, or add [--agent AGENT] when acting for $person)',
-    ActorRole.author ||
-    ActorRole.creator ||
-    ActorRole.reviewer ||
-    ActorRole.authorOrOwner =>
+          ? '${role.title} $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
+          : '$command (${role.label}: $person acting directly, or add [--agent AGENT] when acting for $person)',
+    ActorIdentity.any ||
+    ActorIdentity.creatorPair ||
+    ActorIdentity.creatorOrOwner =>
       needsTerminal
-          ? '${actorRoleLabel(role)} $person must confirm at a terminal: $command (optional [--agent AGENT])'
+          ? '${role.title} $person must confirm at a terminal: $command (optional [--agent AGENT])'
           : '$command (optional [--agent AGENT])',
   };
 }
 
-String actorRoleLabel(ActorRole role) => switch (role) {
-  ActorRole.author => 'author',
-  ActorRole.creator => 'author',
-  ActorRole.reviewer => 'reviewer',
-  ActorRole.owner => 'owner',
-  ActorRole.assignee => 'assignee',
-  ActorRole.authorOrOwner => 'author or owner',
-  ActorRole.directPerson => 'person',
+String suggestedPersonForRole(
+  GraphSnapshot graph,
+  String id,
+  ActingRole role,
+) => switch (role.identity) {
+  ActorIdentity.any || ActorIdentity.directPerson => role.placeholder,
+  ActorIdentity.creatorPair =>
+    graph.replays[id]?.createAuthor?.person ?? role.placeholder,
+  ActorIdentity.rootOwner ||
+  ActorIdentity.creatorOrOwner => graph.effectiveOwnerOf(id),
+  ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
 };
-
-/// Returns whether [role] permits delegated execution via `--agent`.
-bool actorRoleAllowsAgent(ActorRole role) => switch (role) {
-  ActorRole.owner => false,
-  ActorRole.directPerson => false,
-  ActorRole.author => true,
-  ActorRole.creator => true,
-  ActorRole.reviewer => true,
-  ActorRole.assignee => true,
-  ActorRole.authorOrOwner => true,
-};
-
-String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
-    switch (role) {
-      ActorRole.owner => graph.effectiveOwnerOf(id),
-      ActorRole.assignee => graph.effectiveAssigneeOf(id),
-      ActorRole.author => '<author>',
-      ActorRole.creator =>
-        graph.replays[id]?.createAuthor?.person ?? '<author>',
-      ActorRole.reviewer => '<reviewer>',
-      ActorRole.directPerson => '<person>',
-      ActorRole.authorOrOwner => graph.effectiveOwnerOf(id),
-    };
 
 String formatTransitionCommand({
   required GraphSnapshot graph,
@@ -1813,7 +1792,7 @@ selectNextReadyTaskAsync(
   return (id: null, error: null, noReadySummary: acc.toSummary());
 }
 
-typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
+typedef ParentGuidance = ({Map<String, Object?> data, ActingRole actorRole});
 
 /// Resolves the target transition for a waiting parent [id], or returns null
 /// if [id] is not awaiting parent completion or test locking.
@@ -1862,7 +1841,7 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
             _completionTransitionOf(kindSpec));
 }
 
-/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
+/// Builds completion guidance and its bound [ActingRole] for [id] if it is a
 /// live parent whose children are all closed and that declares a completion
 /// transition; otherwise returns null.
 ParentGuidance? buildWaitingParentGuidanceDetails(
@@ -1909,7 +1888,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     'kind': kindSpec.name,
     'revision': stored.revision,
     'person': responsible,
-    'role': actorRoleLabel(targetTransition.actor),
+    'role': targetTransition.actor.label,
     'command': command,
     'prerequisite': prerequisite,
     if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
@@ -1974,17 +1953,20 @@ Map<String, Object?> buildNoReadyPayload(
   String? person,
 }) => buildNoReadyDetails(graph, planId: planId, person: person).payload;
 
-String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
-  ActorRole.owner => 'owner-only ($person; --agent is forbidden)',
-  ActorRole.directPerson =>
-    'direct person only ($person; --agent is forbidden)',
-  ActorRole.assignee =>
-    'assignee ($person acting directly, or with optional [--agent AGENT])',
-  ActorRole.author ||
-  ActorRole.creator ||
-  ActorRole.reviewer ||
-  ActorRole.authorOrOwner =>
-    '${actorRoleLabel(role)} ($person; optional [--agent AGENT])',
+String _formatActorRoleSummary(
+  ActingRole role,
+  String person,
+) => switch (role.identity) {
+  ActorIdentity.rootOwner =>
+    '${role.label}-only ($person; --agent is forbidden)',
+  ActorIdentity.directPerson =>
+    'direct ${role.label} only ($person; --agent is forbidden)',
+  ActorIdentity.effectiveAssignee =>
+    '${role.label} ($person acting directly, or with optional [--agent AGENT])',
+  ActorIdentity.any ||
+  ActorIdentity.creatorPair ||
+  ActorIdentity.creatorOrOwner =>
+    '${role.label} ($person; optional [--agent AGENT])',
 };
 
 String renderParentGuidancePlain(

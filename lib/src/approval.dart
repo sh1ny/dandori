@@ -4,7 +4,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const Set<String> _providerReplyKeys = {
   'subject',

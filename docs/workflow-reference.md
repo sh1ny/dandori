@@ -24,6 +24,8 @@ A patch has `schema`, `type` and `operations`. Each operation has `op` and `path
 | `append` | Add a mapping with a new `id` to a supported ID list. The list can be omitted in the base. |
 | `remove` | Select one existing list member by ID. Omit `value`. |
 
+A patch cannot change `roles` or `modules`. Declare them in the complete workflow.
+
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
 ## Workflow defaults
@@ -61,13 +63,48 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 
 `steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
 
-`transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. Actor values are `author`, `reviewer`, `owner`, `assignee`, `authorOrOwner` and `directPerson`. Owner and direct-person actions exclude agents. Use a guard such as `distinctReviewer` when a reviewer must be independent.
+`transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. `actor` names a [role](#roles). Use a guard such as `distinctReviewer` when a reviewer must be independent.
 
 - `edges[]`: give each edge an `id`, `from` step and `to` step, or use `restoreBeforeBlock: true` instead of `to`. The first eligible edge wins. `gates` lists gate IDs. `loop` names a counter in `loops[]` with `id` and positive integer `limit`. Every cycle needs a bound.
 - `gates[].checks[]`: each gate has an `id` and ordered checks. Each check has `id`, handler `name` and optional scalar `params` mapping. All must pass. Quote a negated name such as `"!desk.closed"`. False can select a later edge; a handler error stops the operation. Transition `guards[]` use the same binding fields and can refuse the write.
 - `requiredFields` and `bootstrapExtraFields` list evidence IDs. `lockEffect` is `none`, `computeAndSet`, `clear` or `retain`. `verdictRole` is `pass` or `request`. `writesSections` lists writable section IDs; `adviceSection` selects the destination for advice.
 - `setsBlocked`, `recordsAuthorship` and `grantsChildren` mark special effects. `suggest: false` hides an action from suggestions. `successNote` supplies a message. `approvals[]` pairs a channel `id` with its `provider`.
 - `evidenceFields[]` defines `id` and `kind`. Choose `nonblankText`, `structuredJson`, `constantString` (with `constantValue`), `passPosition`, `locksMap`, `orderedSectionList` or `editSectionTarget`. `cliOption` gives the option name without dashes; `placeholder` labels its value in help.
+
+## Roles
+
+A role decides who may run a transition, edit a record or import body edits. These role IDs work without a declaration:
+
+| Role ID | Identity |
+| --- | --- |
+| `author`, `reviewer` | `any` |
+| `creator` | `creator-pair` |
+| `directPerson` | `direct-person` |
+| `owner` | `root-owner` |
+| `assignee` | `effective-assignee` |
+| `authorOrOwner` | `creator-or-owner` |
+
+To use your own names, list them in top-level `roles`. Give each role that writes an `id` and an `identity`. Then use the ID as an `actor`:
+
+```yaml
+roles:
+  - {id: editor, identity: creator-pair}
+  - {id: publisher, identity: root-owner}
+  - auditor
+```
+
+| Identity | Who may write |
+| --- | --- |
+| `any` | Any person, with or without an agent. |
+| `creator-pair` | The person and agent that created the record. Both must match. |
+| `direct-person` | Any person, without an agent. |
+| `root-owner` | The owner of the root record, without an agent. |
+| `effective-assignee` | The assignee, or the root owner if the record has none. An agent may act for them. |
+| `creator-or-owner` | The person and agent that created the record, or the root owner without an agent. |
+
+A plain ID such as `auditor` can only label a read command through `actorRole`. Using it as an `actor` fails at load. You can list one of the built-in IDs as a plain ID for the same purpose, but you cannot give it another identity. Each ID may appear once.
+
+Changing a role's identity in a workflow that has records also changes how `check` reads their history. An old action then fails if its actor does not satisfy the new identity.
 
 ## Review policy
 

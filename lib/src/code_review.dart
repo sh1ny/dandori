@@ -16,7 +16,7 @@ import 'release.dart';
 import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String codeReviewStateKey = 'codeReview';
 

@@ -4,7 +4,7 @@ import 'integrity.dart';
 import 'release.dart';
 import 'test_lock.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 class GraphSnapshot {
   GraphSnapshot({

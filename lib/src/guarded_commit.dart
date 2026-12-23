@@ -13,7 +13,7 @@ import 'integrity.dart';
 import 'release.dart';
 import 'store.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 typedef SnapshotFingerprintEntry = ({

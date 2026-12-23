@@ -11,7 +11,7 @@ import 'integrity.dart';
 import 'store_index.dart';
 import 'store_layout.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String storeDirName = '.dandori';
 const String storePlansDirName = 'plans';

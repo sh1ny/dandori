@@ -15,7 +15,7 @@ import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
 import 'test_lock.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'yaml_subset.dart';
 
 final RegExp validWorkflowIdPattern = RegExp(
@@ -122,6 +122,8 @@ const Set<String> _workflowTopLevelKeys = {
   'transitions',
   'loops',
 };
+
+const Set<String> _roleKeys = {'id', 'identity'};
 
 const Set<String> _kindKeys = {
   'id',
@@ -697,13 +699,13 @@ class _ParsedFormat {
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
-  final ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+  final ({List<String> stepIds, ActingRole actor, List<String> requiredFields})?
   importSpec;
   final List<
     ({
       String id,
       List<String> stepIds,
-      ActorRole actor,
+      ActingRole actor,
       List<String>? sectionIds,
       bool allowAnySection,
       bool allowDesignBlock,
@@ -764,7 +766,7 @@ class _ParsedTransition {
 
   final String id;
   final String command;
-  final ActorRole actor;
+  final ActingRole actor;
   final String formatRef;
   final TransitionSpec spec;
   final YamlMapNode node;
@@ -993,19 +995,16 @@ class _WorkflowCompiler {
     return Map<String, Object?>.unmodifiable(params);
   }
 
-  ActorRole _parseActor(YamlMapNode map, String key) {
-    final node = map[key];
+  ActingRole _parseActor(YamlMapNode map, String key) {
     final raw = _reqString(map, key);
-    return switch (raw) {
-      'author' => ActorRole.author,
-      'creator' => ActorRole.creator,
-      'reviewer' => ActorRole.reviewer,
-      'owner' => ActorRole.owner,
-      'assignee' => ActorRole.assignee,
-      'authorOrOwner' => ActorRole.authorOrOwner,
-      'directPerson' => ActorRole.directPerson,
-      _ => _fail(node!, 'Unknown actor role "$raw".'),
-    };
+    final role = _actingRoles[raw];
+    if (role != null) return role;
+    _fail(
+      map[key]!,
+      _readRoles.contains(raw)
+          ? 'Role "$raw" can only read; declare it with an identity to use it as an actor.'
+          : 'Unknown actor role "$raw".',
+    );
   }
 
   ({SectionShape shape, String shapeId}) _parseShape(
@@ -1372,6 +1371,51 @@ class _WorkflowCompiler {
     }
   }
 
+  /// Declared roles in order. Each may label a read command.
+  final Set<String> _readRoles = {};
+
+  /// Roles that may write: the host's own and those declared with an identity.
+  final Map<String, ActingRole> _actingRoles = {};
+
+  void _parseRoles() {
+    if (root case HostedWorkflowNode(:final actingRoles)) {
+      for (final role in actingRoles) {
+        _actingRoles[role.id] = role;
+      }
+    }
+    for (final item in _optList(root, 'roles')?.items ?? const <YamlNode>[]) {
+      final map = item is YamlMapNode ? item : null;
+      final id = map != null
+          ? _reqId(map, 'id', 'role')
+          : switch (item) {
+              YamlScalarNode(value: final String value) => value,
+              _ => _fail(item, 'Entries of roles must be IDs or mappings.'),
+            };
+      if (!validWorkflowIdPattern.hasMatch(id)) {
+        _fail(item, 'Invalid role ID "$id" in "roles".');
+      }
+      if (!_readRoles.add(id)) {
+        _fail(item, 'Duplicate role ID "$id" in "roles".');
+      }
+      if (map == null) continue;
+      _checkClosedKeys(map, _roleKeys, 'role "$id"');
+      final identity = _reqString(map, 'identity');
+      final rule = ActorIdentity.values
+          .where((rule) => rule.id == identity)
+          .firstOrNull;
+      if (rule == null) {
+        _fail(
+          map['identity']!,
+          'Unknown identity "$identity" for role "$id"; expected one of ${ActorIdentity.values.map((rule) => rule.id).join(', ')}.',
+        );
+      }
+      if (_actingRoles.containsKey(id)) {
+        _fail(map, 'Role "$id" is reserved; its identity cannot change.');
+      }
+      _actingRoles[id] = ActingRole(id: id, identity: rule);
+    }
+  }
+
   _CompiledIntermediate compile() {
     _compileScopeFragments(
       scope: ModuleScope.workflow,
@@ -1484,19 +1528,7 @@ class _WorkflowCompiler {
             _stringList(identityLockNode, 'identityLockFields', unique: true),
           );
 
-    // Parse declared workflow roles.
-    final rolesNode = _optList(root, 'roles');
-    final roles = rolesNode == null
-        ? const <String>[]
-        : List<String>.unmodifiable(
-            _stringList(rolesNode, 'roles', unique: true),
-          );
-    for (final role in roles) {
-      if (!validWorkflowIdPattern.hasMatch(role)) {
-        _fail(rolesNode!, 'Invalid role ID "$role" in "roles".');
-      }
-    }
-    final declaredRoles = roles.toSet();
+    _parseRoles();
 
     // Parse readCommands.
     final readCommands = <String, String>{};
@@ -1533,7 +1565,7 @@ class _WorkflowCompiler {
         }
         final actorRole = _optString(map, 'actorRole');
         if (actorRole != null) {
-          if (!declaredRoles.contains(actorRole)) {
+          if (!_readRoles.contains(actorRole)) {
             _fail(
               map['actorRole'] ?? map,
               '[modules.unknown_role] readCommands entry "$id" references undeclared actorRole "$actorRole".',
@@ -2239,7 +2271,7 @@ class _WorkflowCompiler {
         }
 
         // Optional import config.
-        ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+        ({List<String> stepIds, ActingRole actor, List<String> requiredFields})?
         importSpec;
         final importNode = fmap['import'];
         if (importNode != null) {
@@ -2276,7 +2308,7 @@ class _WorkflowCompiler {
               ({
                 String id,
                 List<String> stepIds,
-                ActorRole actor,
+                ActingRole actor,
                 List<String>? sectionIds,
                 bool allowAnySection,
                 bool allowDesignBlock,
@@ -3958,7 +3990,11 @@ class _WorkflowCompiler {
       readCommandActorRoles: Map<String, String>.unmodifiable(
         readCommandActorRoles,
       ),
-      roles: roles,
+      roles: List<String>.unmodifiable(_readRoles),
+      createRole: switch (root) {
+        HostedWorkflowNode(:final createRole) => createRole,
+        _ => null,
+      },
       gates: Map<String, GateSpec>.unmodifiable(gates),
       loops: Map<String, LoopSpec>.unmodifiable(loops),
       steps: Map<String, StepSpec>.unmodifiable({

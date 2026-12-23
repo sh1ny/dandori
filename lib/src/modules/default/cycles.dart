@@ -4,7 +4,7 @@ library;
 import '../../core/modules.dart';
 import '../../integrity.dart';
 import '../../triage.dart' show cyclesModuleId, stepCycleOf;
-import '../../workflow.dart';
+import '../../core/workflow.dart';
 import '../../workflow_loader.dart' show validWorkflowIdPattern;
 
 export '../../triage.dart'

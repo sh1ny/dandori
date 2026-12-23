@@ -17,7 +17,7 @@ import 'release.dart';
 import 'store.dart';
 import 'triage.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 /// Storage-level failure mapped to exit code 3 by the engine.
 ///
@@ -145,7 +145,7 @@ String renderWorkflowHelp(
       : ' ${createExtras.join(' ')}';
 
   final replaceAllowsAgent = workflow.allKindSpecs.any(
-    (k) => k.editRules.any((r) => actorRoleAllowsAgent(r.actor)),
+    (k) => k.editRules.any((r) => r.actor.identity.allowsAgent),
   );
   final replaceAgentFlag = replaceAllowsAgent ? ' [--agent <AGENT>]' : '';
 
@@ -191,11 +191,11 @@ String renderWorkflowHelp(
   if (importableKinds.isNotEmpty) {
     final importRoles = <String>{
       for (final kind in importableKinds)
-        if (kind.importActor != null) actorRoleLabel(kind.importActor!),
+        if (kind.importActor != null) kind.importActor!.label,
     };
     final importAllowsAgent = importableKinds.any(
       (kind) =>
-          kind.importActor != null && actorRoleAllowsAgent(kind.importActor!),
+          kind.importActor != null && kind.importActor!.identity.allowsAgent,
     );
     final importOptions = <String>[];
     final seenOpt = <String>{};
@@ -263,9 +263,8 @@ String renderWorkflowHelp(
       final target = first.restoreBeforeBlock
           ? 'previous status'
           : (first.to ?? '');
-      final roles = <String>{for (final t in group) actorRoleLabel(t.actor)}
-          .join(', ');
-      final allowsAgent = group.any((t) => actorRoleAllowsAgent(t.actor));
+      final roles = <String>{for (final t in group) t.actor.label}.join(', ');
+      final allowsAgent = group.any((t) => t.actor.identity.allowsAgent);
       final agentNote = allowsAgent ? '' : ', --agent forbidden';
       final agentFlag = allowsAgent ? ' [--agent <AGENT>]' : '';
       final optionFlags = <String>[];

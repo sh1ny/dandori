@@ -9,7 +9,7 @@ import 'integrity.dart' show Diagnostic;
 import 'json_strict.dart';
 import 'triage.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp designKeyPattern = RegExp(r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$');
 final RegExp digestHexPattern = RegExp(r'^[0-9a-f]{64}$');

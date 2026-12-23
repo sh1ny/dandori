@@ -4,7 +4,7 @@ library;
 import '../../core/checks.dart';
 import '../../core/modules.dart';
 import '../../integrity.dart';
-import '../../workflow.dart';
+import '../../core/workflow.dart';
 
 /// Canonical shape ID for the shipped Open questions section grammar.
 const String openQuestionsShapeId = 'openQuestions';

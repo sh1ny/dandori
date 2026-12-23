@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'codec.dart' show fullIdPattern;
 import 'integrity.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String legacyRootFileName = 'plan.md';
 const String stagingDirPrefix = '.moving-';

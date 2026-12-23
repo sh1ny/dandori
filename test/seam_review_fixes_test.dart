@@ -5648,8 +5648,8 @@ transitions:
 
     // Core schema-v1 fallback defaults must match shipped schema-v1.yaml
     // exactly so the two never drift.
-    final minNode = parseWorkflowYamlNode(
-      source('''
+    final minNode = composeEffectiveWorkflow(
+      project: source('''
 schema: 1
 type: workflow
 id: defaults-check
@@ -5675,7 +5675,7 @@ transitions:
     actor: owner
     edges: [{id: e1, from: open, to: closed}]
 '''),
-    );
+    ).document;
     final withNull = compileWorkflowNode(minNode).workflow;
     final withBundled = compileWorkflowNode(
       minNode,

@@ -15,7 +15,7 @@ import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String testLockStateKey = 'testLock';
 const String testLockManifestCheckName = 'testLockManifest';

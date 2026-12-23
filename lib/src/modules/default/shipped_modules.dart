@@ -15,7 +15,7 @@ import '../../release.dart';
 import '../../test_lock.dart';
 import '../../triage.dart';
 import '../../types.dart';
-import '../../workflow.dart';
+import '../../core/workflow.dart';
 import 'cycles.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';

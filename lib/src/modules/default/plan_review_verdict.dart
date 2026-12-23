@@ -12,7 +12,7 @@ import '../../integrity.dart';
 import '../../json_strict.dart';
 import '../../triage.dart';
 import '../../types.dart';
-import '../../workflow.dart';
+import '../../core/workflow.dart';
 import 'open_questions.dart';
 
 const String reviewStateKey = 'review';
