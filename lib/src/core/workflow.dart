@@ -55,8 +55,9 @@ class ActingRole {
     String? title,
     String? placeholder,
     this.mismatchCode = 'states.actor',
+    this.neitherText = 'is neither the creator nor the root owner',
   }) : label = label ?? id,
-       title = title ?? id,
+       title = title ?? label ?? id,
        placeholder = placeholder ?? '<$id>';
 
   final String id;
@@ -71,6 +72,10 @@ class ActingRole {
 
   /// The code guidance reports when the current person does not match.
   final String mismatchCode;
+
+  /// How a refusal describes an actor outside both halves of
+  /// [ActorIdentity.creatorOrOwner].
+  final String neitherText;
 }
 
 enum LockEffect { none, computeAndSet, clear, retain }

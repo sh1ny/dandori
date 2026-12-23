@@ -1140,7 +1140,7 @@ String? checkActorRole({
           actor.agent == null &&
           (planOwner == null || actor.person == planOwner);
       if (!isCreator && !isOwner) {
-        return 'actor $pair is not the ${role.label} of this item (root owner: "$planOwner").';
+        return 'actor $pair ${role.neitherText} "$planOwner".';
       }
       return null;
   }

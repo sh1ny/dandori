@@ -34,7 +34,7 @@ abstract final class ActorRole {
     id: 'authorOrOwner',
     identity: ActorIdentity.creatorOrOwner,
     label: 'author or owner',
-    title: 'author or owner',
+    neitherText: 'is neither the author nor the owner',
     mismatchCode: 'actor.author_or_owner_required',
   );
   static const directPerson = ActingRole(
