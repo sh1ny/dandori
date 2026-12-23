@@ -8,7 +8,7 @@ import 'graph.dart';
 import 'integrity.dart';
 import 'triage.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String releaseReceiptKey = 'release';
 

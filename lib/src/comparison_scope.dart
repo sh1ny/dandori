@@ -11,7 +11,7 @@ import 'integrity.dart';
 import 'store.dart'
     show storeDirName, storeIndexFileName, storeLockFileName, storePlansDirName;
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const int _maxDiffEditDistance = 4000;
 const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';

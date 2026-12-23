@@ -9,7 +9,7 @@ import '../graph.dart';
 import '../integrity.dart';
 import '../release.dart';
 import '../types.dart';
-import '../workflow.dart';
+import 'workflow.dart';
 import 'modules.dart';
 
 class ReplayCheckContext {
@@ -243,6 +243,7 @@ bool isProtectedActionOutputField(Workflow workflow, String fieldName) {
 /// A named workflow check registered with the engine.
 class RegisteredCheck {
   const RegisteredCheck({
+    this.depends = const [],
     this.replay,
     this.snapshot,
     this.prepare,
@@ -257,6 +258,8 @@ class RegisteredCheck {
     this.moduleId,
   });
 
+  /// IDs of the modules this check needs when a guard or gate names it.
+  final List<String> depends;
   final ReplayCheckFn? replay;
   final SnapshotCheckFn? snapshot;
   final TransitionPrepareFn? prepare;
@@ -419,7 +422,9 @@ class InternalWorkflowModule extends WorkflowModule {
   final Map<String, RegisteredReadStep> internalReadSteps;
   final Set<String> internalSectionShapes;
   final List<LockedRecordCheckFn> internalLockedRecordChecks;
-  final List<Diagnostic? Function(Workflow workflow)>
+
+  /// Each also receives the IDs of the selected modules.
+  final List<Diagnostic? Function(Workflow workflow, Set<String> modules)>
   internalWorkflowValidators;
   final List<RegisteredDescription> internalDescriptions;
   final List<RegisteredPrimeRule> internalPrimeRules;
@@ -1064,28 +1069,90 @@ Item freezeItemForModule(Item item) => (
   sections: Map<String, String>.unmodifiable(item.sections),
 );
 
+/// The modules whose settings one registration may read: its own module, the
+/// ones that module always needs, and the ones the registration itself needs.
+class ModuleInputs {
+  ModuleInputs(
+    WorkflowModule module, {
+    String? user,
+    List<String> depends = const [],
+  }) : ids = Set<String>.unmodifiable({
+         module.id,
+         ...module.depends,
+         ...depends,
+       }),
+       lists = 'module "${module.id}"${user == null ? '' : ' or its $user'}';
+
+  final Set<String> ids;
+
+  /// Names the places that can declare another input.
+  final String lists;
+}
+
+/// Thrown when a callback reads settings of a module it did not declare.
+class ModuleAccessException implements Exception {
+  const ModuleAccessException(this.diagnostic);
+
+  final Diagnostic diagnostic;
+
+  @override
+  String toString() => diagnostic.reason;
+}
+
+/// How to fix a callback that threw [error], or [fallback] when unknown.
+String moduleCallbackRepair(Object error, String fallback) =>
+    error is ModuleAccessException ? error.diagnostic.repair : fallback;
+
+/// Marks [diagnostic] when the callback threw [error] for an undeclared read.
+Diagnostic markUndeclaredRead(Object error, Diagnostic diagnostic) =>
+    error is ModuleAccessException ? _UndeclaredRead(diagnostic) : diagnostic;
+
+/// Whether [diagnostic] reports an undeclared read. A check with one fails for
+/// every actor and state once it runs, so guidance must always name it.
+bool isUndeclaredRead(Diagnostic? diagnostic) => diagnostic is _UndeclaredRead;
+
+final class _UndeclaredRead extends Diagnostic {
+  _UndeclaredRead(Diagnostic of)
+    : super(
+        location: of.location,
+        field: of.field,
+        rule: of.rule,
+        reason: of.reason,
+        repair: of.repair,
+      );
+}
+
 class _ImmutableWorkflowView implements ModuleWorkflowView {
-  const _ImmutableWorkflowView(this._workflow);
+  const _ImmutableWorkflowView(this._workflow, this._inputs);
 
   final Workflow _workflow;
+  final ModuleInputs _inputs;
 
   @override
   String get id => _workflow.id ?? '';
 
   @override
-  Object? extension(String moduleId, String key, {String? path}) =>
-      _workflow.extension(moduleId, key, path: path);
+  Object? extension(String moduleId, String key, {String? path}) {
+    if (!_inputs.ids.contains(moduleId)) {
+      final at = path ?? 'workflow';
+      throw ModuleAccessException(
+        Diagnostic(
+          location: at,
+          field: key,
+          rule: 'modules.missing_dependency',
+          reason:
+              'It reads "$key" of module "$moduleId" at "$at" without declaring that module.',
+          repair:
+              'Add "$moduleId" to the depends list of ${_inputs.lists}, or do not read it.',
+        ),
+      );
+    }
+    return _workflow.extension(moduleId, key, path: path);
+  }
 }
 
 class _ImmutableGraphView implements ModuleGraphView {
-  _ImmutableGraphView.from(GraphSnapshot graph)
-    : byId = Map<String, ModuleGraphNode>.unmodifiable({
-        for (final entry in graph.byId.entries)
-          entry.key: ModuleGraphNode(
-            item: freezeItemForModule(entry.value.item),
-          ),
-      }),
-      workflow = _ImmutableWorkflowView(graph.workflow);
+  const _ImmutableGraphView(this.byId, this.workflow);
 
   @override
   final Map<String, ModuleGraphNode> byId;
@@ -1094,23 +1161,42 @@ class _ImmutableGraphView implements ModuleGraphView {
   final ModuleWorkflowView workflow;
 }
 
-final Expando<_ImmutableGraphView> _frozenGraphViews =
-    Expando<_ImmutableGraphView>('frozenModuleGraphView');
+typedef _FrozenGraph = ({
+  Map<String, ModuleGraphNode> byId,
+  Map<ModuleInputs, ModuleGraphView> views,
+});
+
+final Expando<_FrozenGraph> _frozenGraphs = Expando<_FrozenGraph>(
+  'frozenModuleGraph',
+);
 
 int _moduleGraphViewBuildCount = 0;
 
-/// Number of frozen [ModuleGraphView] snapshots constructed in this isolate.
+/// Number of graphs whose records were frozen for modules in this isolate.
 int get debugModuleGraphViewBuildCount => _moduleGraphViewBuildCount;
 
-/// Returns the frozen [ModuleGraphView] for [graph], building it at most once
-/// per [GraphSnapshot] instance.
-ModuleGraphView moduleGraphViewFor(GraphSnapshot graph) {
-  final cached = _frozenGraphViews[graph];
-  if (cached != null) return cached;
-  _moduleGraphViewBuildCount++;
-  final created = _ImmutableGraphView.from(graph);
-  _frozenGraphViews[graph] = created;
-  return created;
+/// Returns [graph] as the registration with [inputs] may see it. The records
+/// are frozen at most once per [GraphSnapshot] instance.
+ModuleGraphView moduleGraphViewFor(GraphSnapshot graph, ModuleInputs inputs) {
+  var frozen = _frozenGraphs[graph];
+  if (frozen == null) {
+    _moduleGraphViewBuildCount++;
+    frozen = (
+      byId: Map<String, ModuleGraphNode>.unmodifiable({
+        for (final entry in graph.byId.entries)
+          entry.key: ModuleGraphNode(
+            item: freezeItemForModule(entry.value.item),
+          ),
+      }),
+      views: {},
+    );
+    _frozenGraphs[graph] = frozen;
+  }
+  final byId = frozen.byId;
+  return frozen.views[inputs] ??= _ImmutableGraphView(
+    byId,
+    workflowViewForModule(graph.workflow, inputs),
+  );
 }
 
 bool isValidModuleJsonValue(Object? value) {
@@ -1174,6 +1260,7 @@ RegisteredCheck _adaptModuleCheck(
   String moduleId,
   String checkName,
   ModuleCheck check,
+  ModuleInputs inputs,
 ) => RegisteredCheck(
   moduleId: moduleId,
   stateInvariant: check.stateInvariant,
@@ -1184,7 +1271,7 @@ RegisteredCheck _adaptModuleCheck(
           try {
             return check.snapshot!(
               _TrackingModuleSnapshotContext(
-                graph: moduleGraphViewFor(ctx.graph),
+                graph: moduleGraphViewFor(ctx.graph, inputs),
                 id: ctx.id,
                 action: ctx.action,
                 actor: ctx._actor,
@@ -1193,13 +1280,19 @@ RegisteredCheck _adaptModuleCheck(
             );
           } catch (error) {
             throw ModuleCheckFailure(
-              Diagnostic(
-                location: ctx.id,
-                field: checkName,
-                rule: 'modules.check_failed',
-                reason:
-                    'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
-                repair: 'Fix the module check implementation.',
+              markUndeclaredRead(
+                error,
+                Diagnostic(
+                  location: ctx.id,
+                  field: checkName,
+                  rule: 'modules.check_failed',
+                  reason:
+                      'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
+                  repair: moduleCallbackRepair(
+                    error,
+                    'Fix the module check implementation.',
+                  ),
+                ),
               ),
             );
           }
@@ -1216,7 +1309,7 @@ RegisteredCheck _adaptModuleCheck(
                 actor: ctx.actor,
                 event: _freezeFields(ctx.event),
                 item: freezeItemForModule(ctx.item),
-                workflow: _ImmutableWorkflowView(ctx.workflow),
+                workflow: workflowViewForModule(ctx.workflow, inputs),
               ),
             );
           } catch (error) {
@@ -1226,7 +1319,10 @@ RegisteredCheck _adaptModuleCheck(
               rule: 'modules.check_failed',
               reason:
                   'Module "$moduleId" check "$checkName" threw during replay of "${ctx.id}" at event ${ctx.position}: $error',
-              repair: 'Fix the module check implementation.',
+              repair: moduleCallbackRepair(
+                error,
+                'Fix the module check implementation.',
+              ),
             );
           }
         },
@@ -1236,6 +1332,7 @@ RegisteredReadStep _adaptModuleReadStep(
   String moduleId,
   String stepName,
   ModuleReadStep step,
+  ModuleInputs inputs,
 ) => RegisteredReadStep(
   description: step.description,
   run: (ctx) {
@@ -1243,7 +1340,7 @@ RegisteredReadStep _adaptModuleReadStep(
     try {
       output = step.run(
         ModuleReadContext(
-          graph: moduleGraphViewFor(ctx.graph),
+          graph: moduleGraphViewFor(ctx.graph, inputs),
           id: ctx.id,
           command: ctx.command,
           options: Map<String, String>.unmodifiable(ctx.options),
@@ -1260,7 +1357,10 @@ RegisteredReadStep _adaptModuleReadStep(
             rule: 'modules.read_failed',
             reason:
                 'Module "$moduleId" read step "$stepName" threw on "${ctx.id}": $error',
-            repair: 'Fix the module read step implementation.',
+            repair: moduleCallbackRepair(
+              error,
+              'Fix the module read step implementation.',
+            ),
           ),
         ],
       );
@@ -1289,8 +1389,10 @@ RegisteredReadStep _adaptModuleReadStep(
   },
 );
 
-ModuleWorkflowView workflowViewForModule(Workflow workflow) =>
-    _ImmutableWorkflowView(workflow);
+ModuleWorkflowView workflowViewForModule(
+  Workflow workflow,
+  ModuleInputs inputs,
+) => _ImmutableWorkflowView(workflow, inputs);
 
 const Set<String> corePrimeRuleAnchors = {
   'cli_only_writes',
@@ -1568,14 +1670,19 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
 
   final lockedChecks = <LockedRecordCheckFn>[];
   final workflowValidators = <Diagnostic? Function(Workflow workflow)>[];
+  final selectedIds = {for (final module in selected) module.id};
 
   for (final module in selected) {
+    final inputs = ModuleInputs(module);
     if (module is InternalWorkflowModule) {
       addChecks(module.id, module.internalChecks);
       addReadSteps(module.id, module.internalReadSteps);
       addShapes(module.id, module.internalSectionShapes);
       lockedChecks.addAll(module.internalLockedRecordChecks);
-      workflowValidators.addAll(module.internalWorkflowValidators);
+      workflowValidators.addAll([
+        for (final validate in module.internalWorkflowValidators)
+          (workflow) => validate(workflow, selectedIds),
+      ]);
       for (final desc in module.internalDescriptions) {
         addDescription(desc);
       }
@@ -1597,14 +1704,32 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
             '[modules.invalid_check] Module "${module.id}" check "${entry.key}" declares stateInvariant: true without a snapshot callback.',
           );
         }
-        adapted[entry.key] = _adaptModuleCheck(module.id, entry.key, check);
+        adapted[entry.key] = _adaptModuleCheck(
+          module.id,
+          entry.key,
+          check,
+          ModuleInputs(
+            module,
+            user: 'check "${entry.key}"',
+            depends: check.depends,
+          ),
+        );
       }
       addChecks(module.id, adapted);
     }
     if (module.readSteps.isNotEmpty) {
       addReadSteps(module.id, {
         for (final entry in module.readSteps.entries)
-          entry.key: _adaptModuleReadStep(module.id, entry.key, entry.value),
+          entry.key: _adaptModuleReadStep(
+            module.id,
+            entry.key,
+            entry.value,
+            ModuleInputs(
+              module,
+              user: 'read step "${entry.key}"',
+              depends: entry.value.depends,
+            ),
+          ),
       });
     }
     if (module.sectionValidators.isNotEmpty) {
@@ -1624,7 +1749,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
             ModuleDescribeContext(
               target: target,
               item: freezeItemForModule(item),
-              workflow: workflowViewForModule(graph.workflow),
+              workflow: workflowViewForModule(graph.workflow, inputs),
             ),
           ),
         ),
@@ -1637,7 +1762,8 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         id: rule.id,
         after: rule.after,
         text: rule.text,
-        applies: (workflow) => predicate(workflowViewForModule(workflow)),
+        applies: (workflow) =>
+            predicate(workflowViewForModule(workflow, inputs)),
       ));
     }
   }

@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp exactSemverPattern = RegExp(r'^\d+\.\d+\.\d+$');
 final RegExp _safePathSegmentPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
@@ -386,6 +386,7 @@ resolveWorkflowSkills(
     readCommandOptions: workflow.readCommandOptions,
     readCommandActorRoles: workflow.readCommandActorRoles,
     roles: workflow.roles,
+    createRole: workflow.createRole,
     gates: workflow.gates,
     loops: workflow.loops,
     steps: workflow.steps,

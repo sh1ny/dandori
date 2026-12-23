@@ -5,8 +5,13 @@ library;
 import '../../core/modules.dart';
 import '../../integrity.dart';
 import '../../triage.dart'
-    show reviewersOf, stepCycleOf, transitionVerdictRoleOf;
-import '../../workflow.dart';
+    show
+        cyclesModuleId,
+        defaultModuleId,
+        reviewersOf,
+        stepCycleOf,
+        transitionVerdictRoleOf;
+import '../../core/workflow.dart';
 import '../../workflow_loader.dart' show validWorkflowIdPattern;
 
 export '../../triage.dart'
@@ -234,7 +239,7 @@ final List<ModuleFragment> shippedDefaultFragments = [
 
 /// Validates reviewer skill/step/rank references and review-step policy
 /// invariants across [workflow].
-Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
+Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
   final validLevelRanks = {for (final l in workflow.levels) l.rank};
   final reviewers = reviewersOf(workflow);
   final reviewersById = <String, ReviewerSpec>{};
@@ -293,6 +298,17 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
         step.release != null ||
         attached.isNotEmpty;
     if (hasReviewPolicy) {
+      if (!modules.contains(cyclesModuleId)) {
+        return Diagnostic(
+          location: 'steps[id=${step.id}]',
+          field: 'cycle',
+          rule: 'modules.missing_dependency',
+          reason:
+              'Module "$defaultModuleId" review policy on step "${step.id}" requires unselected module "$cyclesModuleId".',
+          repair:
+              'Add "$cyclesModuleId" to "modules" or remove the review policy from step "${step.id}".',
+        );
+      }
       final hasAlways = attached.any((e) => e.attachment.when == 'always');
       if (!hasAlways) {
         return Diagnostic(
@@ -300,7 +316,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
           field: 'reviewers',
           rule: 'review.missing_always_reviewer',
           reason:
-              'Step "${step.id}" must have at least one reviewer attached with when "always".',
+              'Step "${step.id}" must have at least one reviewer attached with when "always". Module "$defaultModuleId" owns this field.',
           repair: 'Attach an "always" reviewer to step "${step.id}".',
         );
       }
@@ -309,7 +325,8 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
           location: 'steps[id=${step.id}]',
           field: 'cycle',
           rule: 'cycles.missing_step_cycle',
-          reason: 'Review step "${step.id}" must declare a cycle binding.',
+          reason:
+              'Review step "${step.id}" must declare a cycle binding. Module "$cyclesModuleId" owns this field.',
           repair: 'Bind step "${step.id}" to a declared review cycle.',
         );
       }

@@ -6,11 +6,11 @@
 /// `const MarkdownCodec(workflow: defaultWorkflow)` should use `final` instead.
 library;
 
+import 'configuration.dart' show composeEffectiveWorkflow;
 import 'default_workflow_bundle.dart';
 import 'modules/default/shipped_modules.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'workflow_loader.dart';
-import 'yaml_subset.dart';
 
 /// The shipped dandori default workflow compiled from `lib/workflows/default.yaml`.
 ///
@@ -18,10 +18,7 @@ import 'yaml_subset.dart';
 /// public YAML subset parser and schema compiler. This is a cached `final`
 /// value rather than a `const`.
 final Workflow defaultWorkflow = compileWorkflowNode(
-  parseWorkflowYamlNode((
-    name: 'default.yaml',
-    bytes: bundledDefaultWorkflowBytes,
-  )),
+  composeEffectiveWorkflow().document,
   bundledSkills: bundledDefaultSkills,
   schemaV1Bytes: bundledSchemaV1Bytes,
   modules: shippedModuleCatalog,

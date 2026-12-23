@@ -13,7 +13,7 @@ import 'json_strict.dart';
 import 'modules/default/shipped_modules.dart';
 import 'skills.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'workflow_loader.dart';
 import 'yaml_subset.dart' as yaml_subset;
 

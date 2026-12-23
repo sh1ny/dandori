@@ -14,6 +14,7 @@ library;
 import 'dart:convert';
 
 import 'core/configuration_types.dart' show WorkflowSource;
+import 'core/workflow.dart' show ActingRole;
 import 'types.dart' show Fields;
 
 const int maxWorkflowYamlBytes = 1048576; // 1 MiB
@@ -81,6 +82,24 @@ final class YamlMapNode extends YamlNode {
   Fields toPlain() => {
     for (final entry in entries.entries) entry.key: entry.value.toPlain(),
   };
+}
+
+/// A composed document with the roles its host supplies. YAML cannot declare
+/// these fields.
+final class HostedWorkflowNode extends YamlMapNode {
+  HostedWorkflowNode(
+    YamlMapNode document, {
+    required this.actingRoles,
+    required this.createRole,
+  }) : super(
+         sourceName: document.sourceName,
+         line: document.line,
+         entries: document.entries,
+         keyLines: document.keyLines,
+       );
+
+  final List<ActingRole> actingRoles;
+  final ActingRole createRole;
 }
 
 /// Parses a single UTF-8 workflow or patch YAML document into a location-aware

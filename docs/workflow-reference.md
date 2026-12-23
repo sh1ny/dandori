@@ -24,6 +24,8 @@ A patch has `schema`, `type` and `operations`. Each operation has `op` and `path
 | `append` | Add a mapping with a new `id` to a supported ID list. The list can be omitted in the base. |
 | `remove` | Select one existing list member by ID. Omit `value`. |
 
+A patch cannot change `roles` or `modules`. Declare them in the complete workflow.
+
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
 ## Workflow defaults
@@ -61,13 +63,50 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 
 `steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
 
-`transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. Actor values are `author`, `reviewer`, `owner`, `assignee`, `authorOrOwner` and `directPerson`. Owner and direct-person actions exclude agents. Use a guard such as `distinctReviewer` when a reviewer must be independent.
+`transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. `actor` names a [role](#roles). Use a guard such as `distinctReviewer` when a reviewer must be independent.
 
 - `edges[]`: give each edge an `id`, `from` step and `to` step, or use `restoreBeforeBlock: true` instead of `to`. The first eligible edge wins. `gates` lists gate IDs. `loop` names a counter in `loops[]` with `id` and positive integer `limit`. Every cycle needs a bound.
 - `gates[].checks[]`: each gate has an `id` and ordered checks. Each check has `id`, handler `name` and optional scalar `params` mapping. All must pass. Quote a negated name such as `"!desk.closed"`. False can select a later edge; a handler error stops the operation. Transition `guards[]` use the same binding fields and can refuse the write.
 - `requiredFields` and `bootstrapExtraFields` list evidence IDs. `lockEffect` is `none`, `computeAndSet`, `clear` or `retain`. `verdictRole` is `pass` or `request`. `writesSections` lists writable section IDs; `adviceSection` selects the destination for advice.
 - `setsBlocked`, `recordsAuthorship` and `grantsChildren` mark special effects. `suggest: false` hides an action from suggestions. `successNote` supplies a message. `approvals[]` pairs a channel `id` with its `provider`.
 - `evidenceFields[]` defines `id` and `kind`. Choose `nonblankText`, `structuredJson`, `constantString` (with `constantValue`), `passPosition`, `locksMap`, `orderedSectionList` or `editSectionTarget`. `cliOption` gives the option name without dashes; `placeholder` labels its value in help.
+
+## Roles
+
+A role decides who may run a transition, edit a record or import body edits. These role IDs work without a declaration:
+
+| Role ID | Identity |
+| --- | --- |
+| `author`, `reviewer` | `any` |
+| `creator` | `creator-pair` |
+| `directPerson` | `direct-person` |
+| `owner` | `root-owner` |
+| `assignee` | `effective-assignee` |
+| `authorOrOwner` | `creator-or-owner` |
+
+To use your own names, list them in top-level `roles`. Give each role that writes an `id` and an `identity`. Then use the ID as an `actor`:
+
+```yaml
+roles:
+  - {id: editor, identity: creator-pair}
+  - {id: publisher, identity: root-owner}
+  - auditor
+```
+
+| Identity | Who may write |
+| --- | --- |
+| `any` | Any person, with or without an agent. |
+| `creator-pair` | The person and agent that created the record. Both must match. |
+| `direct-person` | Any person, without an agent. |
+| `root-owner` | The owner of the root record, without an agent. An owner stored on a child does not count. |
+| `effective-assignee` | The record's assignee. If it has none, its own owner, then the root owner. An agent may act for them. |
+| `creator-or-owner` | The person and agent that created the record, or the root owner without an agent. |
+
+If the root record has no owner, `check` refuses `root-owner` actions, accepts only the creator for `creator-or-owner`, and refuses `effective-assignee` actions unless the record has an assignee or an owner of its own. Most other commands do not support a root without an owner yet.
+
+A plain ID such as `auditor` can only label a read command through `actorRole`. Using it as an `actor` fails at load. You can list one of the built-in IDs as a plain ID for the same purpose, but you cannot give it another identity. Each ID may appear once.
+
+Changing a role's identity in a workflow that has records also changes how `check` reads their history. An old action then fails if its actor does not satisfy the new identity.
 
 ## Review policy
 
@@ -96,7 +135,19 @@ Workflow modules are trusted Dart code compiled into the host application. They 
 
 Pass `WorkflowModule` instances to `loadWorkflow(..., modules: [...])` in the Dart host to install modules. The shipped catalog installs `cycles` and `default`.
 
-- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and breaks ties for anchored fields and prime rules in selection order. Every module in a selected module's `depends` must also appear in `modules`; Dandori refuses unlisted dependencies at load with `modules.missing_dependency`.
+- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and breaks ties for anchored fields and prime rules in selection order.
+- **Dependencies.** A module that always needs another module lists its ID in `WorkflowModule.depends`. If only one check, read step or field needs it, list the ID in the `depends` of that `ModuleCheck`, `ModuleReadStep` or `ModuleFragment` instead.
+  - Dandori checks `WorkflowModule.depends` for every selected module, before it applies patches.
+  - It checks the other lists on the patched workflow, before it starts any provider, and only for what the workflow uses. A check is used when a guard or a gate names it. A read step is used when `readCommands` or a format's `readSteps` names it. A field is used when the workflow sets it, even to `null`. A patch can therefore add or remove a requirement.
+  - A required module that is not in `modules` fails with `modules.missing_dependency`. Dandori never adds or reorders modules itself, and two modules may require each other.
+  - An invalid ID or the module's own ID in a list fails with `modules.invalid_id`. A repeated ID fails with `modules.duplicate`. Dandori checks this in every list of a selected module, used or not.
+  - The shipped `default` module needs `cycles` only for the checks `reviewVerdict`, `codeReviewSubmit`, `codeReviewVerdict` and `codeReviewRelease`, and for a step with a review policy. A step has one when it sets `selection`, `release` or a nonempty `choices` list, or when a reviewer is attached to it. Without those, `modules: [default]` works alone. If a workflow already has code reviews and still uses `codeReviewSubmit`, keep `cycles` selected.
+- **What a callback can read.** `extension(moduleId, key)` returns settings of the callback's own module and of the modules it declares. Every callback can read the modules in `WorkflowModule.depends`. A check, read step or field validator can also read the modules in its own `depends`.
+  - Any other module is refused, even if it is selected or if a declared module depends on it. The message names the setting, its path and the list to extend. A field validator fails the load with `modules.missing_dependency`. Other callbacks fail with their run-time rule, such as `modules.check_failed`.
+  - `show`, `next` and `prime` report a check that fails this way as the reason the command is blocked, even if the check also reads the actor. They cannot decide a handler, or a check that needs the actor. If such an undecided check comes first in the gates of the same edge and a later edge is still open, the command stays suggested. `show` and `next` then add the failure to `warnings`. When `next` has no item to suggest, it reports the failure only if its normal run reaches it. `prime --json` adds its code to `diagnosticCodes`, and its reason if the item has no other code. Plain `prime` prints only the command, and an item for which `prime` suggests a read step does not show the failure. Checks after a suggested edge do not run, so their failures are not reported.
+  - A parent hint after a write follows the same rules. If the hint itself fails this way, the write stands and the result carries a warning.
+  - The validator of a field runs once if the workflow sets that field, even if the decoded value is `null`.
+  - A setting that a declared module does not have at that path is `null`. The callback decides whether that is an error.
 - **Omitted `modules` versus `modules: []`.** Omitting `modules` in a `schema: 1` workflow keeps the legacy selection `[cycles, default]` so existing v1 workflows load unchanged. Writing `modules: []` selects no modules; the engine runs with core checks only and loads no shipped review rules, read steps or display fields.
 - **Diagnostics.**
   - *Load-time YAML and selection rules* report the source file, line number and offending field, ID or command (plus the module ID when a module owns the field or dependency): `modules.unknown`, `modules.invalid_id`, `modules.duplicate`, `modules.missing_dependency`, `modules.type`, `modules.unknown_field`, `modules.missing_field`, `modules.invalid_value`, `modules.immutable`, `modules.unknown_shape`, `modules.unknown_read_step`, `modules.unknown_check`, `modules.invalid_gate_check`, `modules.unknown_role` and `modules.missing_actor_role`.

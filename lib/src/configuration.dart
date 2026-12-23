@@ -149,7 +149,11 @@ EffectiveWorkflow composeEffectiveWorkflow({
   }
 
   return (
-    document: effectiveNode,
+    document: yaml_subset.HostedWorkflowNode(
+      effectiveNode,
+      actingRoles: ActorRole.values,
+      createRole: ActorRole.author,
+    ),
     layerBaseDirs: Map<String, String>.unmodifiable(layerBaseDirs),
     policySources: List<({String name, String sha256})>.unmodifiable(
       policySources,

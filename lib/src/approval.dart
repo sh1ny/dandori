@@ -4,7 +4,7 @@ import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const Set<String> _providerReplyKeys = {
   'subject',
@@ -134,6 +134,7 @@ Diagnostic? validateApprovalReplay({
   required Map<String, String>? latestPassLocks,
   required int position,
   String? expectedOwner,
+  bool awaitingRoot = false,
 }) {
   final fieldLabel = 'history[$position]';
   final channel = event['channel'];
@@ -265,7 +266,6 @@ Diagnostic? validateApprovalReplay({
     );
   }
 
-  final ownerValue = expectedOwner ?? item.fields['owner'];
   if (transition.approvalPurpose != null) {
     if (subject['workflow'] != (workflow.id ?? 'default') ||
         subject['transition'] != (transition.id ?? transition.action) ||
@@ -282,7 +282,7 @@ Diagnostic? validateApprovalReplay({
     final subjOwner = subject['owner'];
     if (subjOwner is! String ||
         subjOwner.trim().isEmpty ||
-        (ownerValue != null && subjOwner != ownerValue) ||
+        (expectedOwner == null ? !awaitingRoot : subjOwner != expectedOwner) ||
         subjOwner != event['person']) {
       return Diagnostic(
         location: id,

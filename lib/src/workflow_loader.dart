@@ -15,7 +15,7 @@ import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
 import 'test_lock.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'yaml_subset.dart';
 
 final RegExp validWorkflowIdPattern = RegExp(
@@ -122,6 +122,8 @@ const Set<String> _workflowTopLevelKeys = {
   'transitions',
   'loops',
 };
+
+const Set<String> _roleKeys = {'id', 'identity'};
 
 const Set<String> _kindKeys = {
   'id',
@@ -697,13 +699,13 @@ class _ParsedFormat {
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
-  final ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+  final ({List<String> stepIds, ActingRole actor, List<String> requiredFields})?
   importSpec;
   final List<
     ({
       String id,
       List<String> stepIds,
-      ActorRole actor,
+      ActingRole actor,
       List<String>? sectionIds,
       bool allowAnySection,
       bool allowDesignBlock,
@@ -764,7 +766,7 @@ class _ParsedTransition {
 
   final String id;
   final String command;
-  final ActorRole actor;
+  final ActingRole actor;
   final String formatRef;
   final TransitionSpec spec;
   final YamlMapNode node;
@@ -993,19 +995,16 @@ class _WorkflowCompiler {
     return Map<String, Object?>.unmodifiable(params);
   }
 
-  ActorRole _parseActor(YamlMapNode map, String key) {
-    final node = map[key];
+  ActingRole _parseActor(YamlMapNode map, String key) {
     final raw = _reqString(map, key);
-    return switch (raw) {
-      'author' => ActorRole.author,
-      'creator' => ActorRole.creator,
-      'reviewer' => ActorRole.reviewer,
-      'owner' => ActorRole.owner,
-      'assignee' => ActorRole.assignee,
-      'authorOrOwner' => ActorRole.authorOrOwner,
-      'directPerson' => ActorRole.directPerson,
-      _ => _fail(node!, 'Unknown actor role "$raw".'),
-    };
+    final role = _actingRoles[raw];
+    if (role != null) return role;
+    _fail(
+      map[key]!,
+      _readRoles.contains(raw)
+          ? 'Role "$raw" can only read; declare it with an identity to use it as an actor.'
+          : 'Unknown actor role "$raw".',
+    );
   }
 
   ({SectionShape shape, String shapeId}) _parseShape(
@@ -1217,6 +1216,7 @@ class _WorkflowCompiler {
     YamlMapNode node,
     Map<String, ModuleField> fields,
     String path,
+    String moduleId,
   ) {
     for (final childKey in node.entries.keys) {
       if (!fields.containsKey(childKey)) {
@@ -1235,7 +1235,7 @@ class _WorkflowCompiler {
         if (fieldSpec.required) {
           _fail(
             node,
-            '[modules.missing_field] Missing required key "$childKey" in "$path".',
+            '[modules.missing_field] Missing required key "$childKey" in "$path".${settingOwnerAndRepair(moduleId, 'Set "$childKey" to a ${fieldSpec.type}.')}',
           );
         }
         continue;
@@ -1244,9 +1244,40 @@ class _WorkflowCompiler {
           childNode.value.runtimeType != fieldSpec.type) {
         _fail(
           childNode,
-          '[modules.type] Field "$childKey" in "$path" must be ${fieldSpec.type}.',
+          '[modules.type] Field "$childKey" in "$path" must be ${fieldSpec.type}.${settingOwnerAndRepair(moduleId, 'Set "$childKey" to a ${fieldSpec.type}.')}',
         );
       }
+    }
+  }
+
+  /// Refuses the registration that [use] activates when a module it [depends]
+  /// on is not selected.
+  void _requireModules(YamlNode use, String user, List<String> depends) {
+    for (final dep in depends) {
+      if (!selectedModules.any((module) => module.id == dep)) {
+        _fail(
+          use,
+          '[modules.missing_dependency] $user requires unselected module "$dep" in "modules" (${(root['modules'] ?? root).location}).',
+        );
+      }
+    }
+  }
+
+  void _requireCheckModules(YamlNode use, String name) {
+    for (final module in selectedModules) {
+      final internal = module is InternalWorkflowModule
+          ? module.internalChecks[name]
+          : null;
+      final depends = internal?.depends ?? module.checks[name]?.depends;
+      final user = 'Module "${module.id}" check "$name"';
+      _requireModules(use, user, depends ?? const []);
+    }
+  }
+
+  void _requireReadStepModules(YamlNode use, String name) {
+    for (final module in selectedModules) {
+      final depends = module.readSteps[name]?.depends ?? const [];
+      _requireModules(use, 'Module "${module.id}" read step "$name"', depends);
     }
   }
 
@@ -1278,10 +1309,16 @@ class _WorkflowCompiler {
         if (binding.fragment.scalar?.required == true) {
           _fail(
             map,
-            '[modules.missing_field] Module "${binding.moduleId}" requires field "$fullPath".',
+            '[modules.missing_field] Module "${binding.moduleId}" requires field "$fullPath". Repair: Set "$key" to a ${binding.fragment.scalar!.type}.',
           );
         }
         if (!binding.invokeWhenAbsent) continue;
+      } else {
+        _requireModules(
+          node,
+          'Module "${binding.moduleId}" field "$fullPath"',
+          binding.fragment.depends,
+        );
       }
       final location = node?.location ?? '${map.sourceName}:${map.line}';
       if (node != null && binding.fragment.scalar != null) {
@@ -1290,17 +1327,28 @@ class _WorkflowCompiler {
             node.value.runtimeType != scalarSpec.type) {
           _fail(
             node,
-            '[modules.type] Field "$fullPath" must be ${scalarSpec.type}.',
+            '[modules.type] Field "$fullPath" must be ${scalarSpec.type}.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a ${scalarSpec.type}.')}',
           );
         }
       } else if (node != null && binding.fragment.fields.isNotEmpty) {
         if (node is! YamlMapNode) {
-          _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a mapping.')}',
+          );
         }
-        _validateFragmentFields(node, binding.fragment.fields, fullPath);
+        _validateFragmentFields(
+          node,
+          binding.fragment.fields,
+          fullPath,
+          binding.moduleId,
+        );
       } else if (node != null && binding.fragment.entryFields.isNotEmpty) {
         if (node is! YamlMapNode) {
-          _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a mapping.')}',
+          );
         }
         for (final entry in node.entries.entries) {
           final entryPath = '$fullPath.${entry.key}';
@@ -1308,13 +1356,14 @@ class _WorkflowCompiler {
           if (entryNode is! YamlMapNode) {
             _fail(
               entryNode,
-              '[modules.type] Field "$entryPath" must be a mapping.',
+              '[modules.type] Field "$entryPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "${entry.key}" to a mapping.')}',
             );
           }
           _validateFragmentFields(
             entryNode,
             binding.fragment.entryFields,
             entryPath,
+            binding.moduleId,
           );
         }
       }
@@ -1332,7 +1381,7 @@ class _WorkflowCompiler {
       } catch (error) {
         final msg = error is FormatException ? error.message : '$error';
         throw FormatException(
-          '$location: module "${binding.moduleId}" field "$fullPath": $msg',
+          '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": $msg Repair: Fix the field or its decoder.',
         );
       }
       if (decoded is Diagnostic) {
@@ -1346,29 +1395,76 @@ class _WorkflowCompiler {
           '[${decoded.rule}] $diagLoc: module "${binding.moduleId}" $diagField: ${decoded.reason} Repair: ${decoded.repair}',
         );
       }
+      Object? frozen;
       if (decoded != null) {
         if (decoded is Future) {
           unawaited(decoded.then<void>((_) {}, onError: (_) {}));
         }
         if (!_isPlainModuleData(decoded)) {
           throw FormatException(
-            '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}.',
+            '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}. Repair: Fix the decoder.',
           );
         }
-        final frozen = freezeModuleValue(decoded);
+        frozen = freezeModuleValue(decoded);
         _scopedExtensions
                 .putIfAbsent(binding.moduleId, () => {})
                 .putIfAbsent(key, () => {})[definitionPath] =
             frozen;
-        if (binding.fragment.validate != null) {
-          _pendingFragmentValidations.add((
-            binding: binding,
-            definitionPath: definitionPath,
-            location: location,
-            value: frozen,
-          ));
-        }
       }
+      // A supplied field is validated even when its value is null.
+      if (node != null && binding.fragment.validate != null) {
+        _pendingFragmentValidations.add((
+          binding: binding,
+          definitionPath: definitionPath,
+          location: location,
+          value: frozen,
+        ));
+      }
+    }
+  }
+
+  /// Declared roles in order. Each may label a read command.
+  final Set<String> _readRoles = {};
+
+  /// Roles that may write: the host's own and those declared with an identity.
+  final Map<String, ActingRole> _actingRoles = {};
+
+  void _parseRoles() {
+    if (root case HostedWorkflowNode(:final actingRoles)) {
+      for (final role in actingRoles) {
+        _actingRoles[role.id] = role;
+      }
+    }
+    for (final item in _optList(root, 'roles')?.items ?? const <YamlNode>[]) {
+      final map = item is YamlMapNode ? item : null;
+      final id = map != null
+          ? _reqId(map, 'id', 'role')
+          : switch (item) {
+              YamlScalarNode(value: final String value) => value,
+              _ => _fail(item, 'Entries of roles must be IDs or mappings.'),
+            };
+      if (!validWorkflowIdPattern.hasMatch(id)) {
+        _fail(item, 'Invalid role ID "$id" in "roles".');
+      }
+      if (!_readRoles.add(id)) {
+        _fail(item, 'Duplicate role ID "$id" in "roles".');
+      }
+      if (map == null) continue;
+      _checkClosedKeys(map, _roleKeys, 'role "$id"');
+      final identity = _reqString(map, 'identity');
+      final rule = ActorIdentity.values
+          .where((rule) => rule.id == identity)
+          .firstOrNull;
+      if (rule == null) {
+        _fail(
+          map['identity']!,
+          'Unknown identity "$identity" for role "$id"; expected one of ${ActorIdentity.values.map((rule) => rule.id).join(', ')}.',
+        );
+      }
+      if (_actingRoles.containsKey(id)) {
+        _fail(map, 'Role "$id" is reserved; its identity cannot change.');
+      }
+      _actingRoles[id] = ActingRole(id: id, identity: rule);
     }
   }
 
@@ -1484,19 +1580,7 @@ class _WorkflowCompiler {
             _stringList(identityLockNode, 'identityLockFields', unique: true),
           );
 
-    // Parse declared workflow roles.
-    final rolesNode = _optList(root, 'roles');
-    final roles = rolesNode == null
-        ? const <String>[]
-        : List<String>.unmodifiable(
-            _stringList(rolesNode, 'roles', unique: true),
-          );
-    for (final role in roles) {
-      if (!validWorkflowIdPattern.hasMatch(role)) {
-        _fail(rolesNode!, 'Invalid role ID "$role" in "roles".');
-      }
-    }
-    final declaredRoles = roles.toSet();
+    _parseRoles();
 
     // Parse readCommands.
     final readCommands = <String, String>{};
@@ -1531,9 +1615,10 @@ class _WorkflowCompiler {
             '[modules.unknown_read_step] readCommands entry "$id" references unknown read step "$step".',
           );
         }
+        _requireReadStepModules(map['step'] ?? map, step);
         final actorRole = _optString(map, 'actorRole');
         if (actorRole != null) {
-          if (!declaredRoles.contains(actorRole)) {
+          if (!_readRoles.contains(actorRole)) {
             _fail(
               map['actorRole'] ?? map,
               '[modules.unknown_role] readCommands entry "$id" references undeclared actorRole "$actorRole".',
@@ -2239,7 +2324,7 @@ class _WorkflowCompiler {
         }
 
         // Optional import config.
-        ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+        ({List<String> stepIds, ActingRole actor, List<String> requiredFields})?
         importSpec;
         final importNode = fmap['import'];
         if (importNode != null) {
@@ -2276,7 +2361,7 @@ class _WorkflowCompiler {
               ({
                 String id,
                 List<String> stepIds,
-                ActorRole actor,
+                ActingRole actor,
                 List<String>? sectionIds,
                 bool allowAnySection,
                 bool allowDesignBlock,
@@ -2342,6 +2427,7 @@ class _WorkflowCompiler {
               _fail(rmap, 'Duplicate readStep ID "$rsid" in format "$fid".');
             }
             final stepName = _reqString(rmap, 'step');
+            _requireReadStepModules(rmap['step'] ?? rmap, stepName);
             final stepIds = _stringList(
               _reqList(rmap, 'steps'),
               'readStep "$rsid" steps',
@@ -3002,6 +3088,7 @@ class _WorkflowCompiler {
               );
             }
           }
+          _requireCheckModules(cmap, name);
           final params = _optParams(cmap, 'gate "$id" check "$cid"');
           checks.add(
             CheckRefSpec(id: cid, name: name, negated: negated, params: params),
@@ -3233,6 +3320,7 @@ class _WorkflowCompiler {
               '[modules.unknown_check] Transition "$tid" guards entry "$gid" references unknown check "$gname".',
             );
           }
+          _requireCheckModules(gmap, gname);
         }
       }
 
@@ -3958,7 +4046,11 @@ class _WorkflowCompiler {
       readCommandActorRoles: Map<String, String>.unmodifiable(
         readCommandActorRoles,
       ),
-      roles: roles,
+      roles: List<String>.unmodifiable(_readRoles),
+      createRole: switch (root) {
+        HostedWorkflowNode(:final createRole) => createRole,
+        _ => null,
+      },
       gates: Map<String, GateSpec>.unmodifiable(gates),
       loops: Map<String, LoopSpec>.unmodifiable(loops),
       steps: Map<String, StepSpec>.unmodifiable({
@@ -3980,22 +4072,29 @@ class _WorkflowCompiler {
     );
 
     if (_pendingFragmentValidations.isNotEmpty) {
-      final workflowView = workflowViewForModule(workflow);
       for (final item in _pendingFragmentValidations) {
         final fullPath = item.definitionPath.isEmpty
             ? item.binding.fragment.key
             : '${item.definitionPath}.${item.binding.fragment.key}';
-        final Diagnostic? diag;
+        final owner = item.binding.moduleId;
+        final inputs = ModuleInputs(
+          selectedModules.firstWhere((module) => module.id == owner),
+          user: 'field "${item.binding.fragment.key}"',
+          depends: item.binding.fragment.depends,
+        );
+        Diagnostic? diag;
         try {
           diag = item.binding.fragment.validate!(
-            workflowView,
+            workflowViewForModule(workflow, inputs),
             item.definitionPath,
             item.value,
           );
+        } on ModuleAccessException catch (error) {
+          diag = error.diagnostic;
         } catch (error) {
           final msg = error is FormatException ? error.message : '$error';
           throw FormatException(
-            '${item.location}: module "${item.binding.moduleId}" field "$fullPath": $msg',
+            '[modules.invalid_value] ${item.location}: module "${item.binding.moduleId}" field "$fullPath": $msg Repair: Fix the field, the setting it refers to, or the validator.',
           );
         }
         if (diag != null) {

@@ -10,7 +10,7 @@ import 'release.dart' show releasedChildIdsOf;
 import 'skills.dart' show setupInstallHint;
 import 'test_lock.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp _idPrefixPattern = RegExp(r'^(?:([a-z])-)?([0-9a-f]{8,32})$');
 final RegExp _wordSplitPattern = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
@@ -423,7 +423,8 @@ Map<String, Object?>? buildStepSkillPayload(GraphSnapshot graph, String id) {
   return {'id': skill.id, 'version': skill.version, 'hint': setupInstallHint};
 }
 
-Map<String, Object?> buildItemPayload(
+/// The payload of one item and the warnings that belong next to it.
+({Map<String, Object?> payload, List<Fields> warnings}) buildItemPayload(
   GraphSnapshot graph,
   String id, {
   ModuleTarget target = ModuleTarget.show,
@@ -514,7 +515,7 @@ Map<String, Object?> buildItemPayload(
     id: id,
     target: target,
   );
-  return payload;
+  return (payload: payload, warnings: [?guidance.warning?.toJson()]);
 }
 
 class ModuleProjectionException implements Exception {
@@ -562,13 +563,19 @@ void applyModuleDescriptions({
       output = entry.describe(graph, item, id, target);
     } catch (error) {
       throw ModuleProjectionException(
-        Diagnostic(
-          location: target.name,
-          field: entry.moduleId,
-          rule: 'modules.projection_failed',
-          reason:
-              'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
-          repair: 'Fix the module description hook.',
+        markUndeclaredRead(
+          error,
+          Diagnostic(
+            location: target.name,
+            field: entry.moduleId,
+            rule: 'modules.projection_failed',
+            reason:
+                'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
+            repair: moduleCallbackRepair(
+              error,
+              'Fix the module description hook.',
+            ),
+          ),
         ),
       );
     }
@@ -749,6 +756,7 @@ class NextTransitionCandidate {
   const NextTransitionCandidate({
     required this.transition,
     required this.unmet,
+    required this.undeclaredRead,
     required this.needsTerminal,
     required this.conditional,
     required this.blockedForMissingChildren,
@@ -757,6 +765,7 @@ class NextTransitionCandidate {
 
   final TransitionSpec transition;
   final Diagnostic? unmet;
+  final Diagnostic? undeclaredRead;
   final bool needsTerminal;
   final bool conditional;
   final bool blockedForMissingChildren;
@@ -794,8 +803,11 @@ class NextGuidanceChoice {
   }
 }
 
+/// `undeclaredRead` comes from a gate check that runs, or runs if the undecided
+/// checks before it hold. It is the reason when no edge works, else a warning.
 typedef _TransitionSnapshotEvaluation = ({
   Diagnostic? unmet,
+  Diagnostic? undeclaredRead,
   bool needsTerminal,
   bool conditional,
   bool guardFailed,
@@ -818,6 +830,19 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     (a) => a.provider == graph.workflow.terminalApprovalProvider,
   );
   var conditional = false;
+  Diagnostic? undeclaredRead;
+  _TransitionSnapshotEvaluation result(
+    Diagnostic? unmet, {
+    bool guardFailed = false,
+    String? target,
+  }) => (
+    unmet: unmet == null ? null : undeclaredRead ?? unmet,
+    undeclaredRead: undeclaredRead,
+    needsTerminal: needsTerminal,
+    conditional: conditional,
+    guardFailed: guardFailed,
+    definiteTargetStatus: target,
+  );
 
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
@@ -831,13 +856,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
       if (diag != null) {
-        return (
-          unmet: diag,
-          needsTerminal: needsTerminal,
-          conditional: conditional,
-          guardFailed: true,
-          definiteTargetStatus: null,
-        );
+        return result(diag, guardFailed: true);
       }
     } else {
       conditional = true;
@@ -845,19 +864,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
   }
 
   if (transition.edges.isEmpty) {
-    return (
-      unmet: null,
-      needsTerminal: needsTerminal,
-      conditional: conditional,
-      guardFailed: false,
-      definiteTargetStatus: null,
-    );
+    return result(null);
   }
 
   final fromEdges = transition.edgesFromStatus(status);
   if (fromEdges.isEmpty) {
-    return (
-      unmet: Diagnostic(
+    return result(
+      Diagnostic(
         location: id,
         field: 'status',
         rule: 'states.transition',
@@ -866,10 +879,6 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         repair:
             'Transition "${transition.action}" requires status in: ${transition.from.join(', ')}.',
       ),
-      needsTerminal: needsTerminal,
-      conditional: conditional,
-      guardFailed: false,
-      definiteTargetStatus: null,
     );
   }
 
@@ -885,18 +894,14 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     if (edge.restoreBeforeBlock) {
       resolvedToStatus = replay?.statusBeforeLatestBlock;
       if (resolvedToStatus == null) {
-        return (
-          unmet: Diagnostic(
+        return result(
+          Diagnostic(
             location: id,
             field: 'history',
             rule: 'states.resume',
             reason: 'No prior block event found to restore status for "$id".',
             repair: 'Inspect history for "$id".',
           ),
-          needsTerminal: needsTerminal,
-          conditional: conditional,
-          guardFailed: false,
-          definiteTargetStatus: null,
         );
       }
       resolvedToStepId = kindSpec.stepsByStatus[resolvedToStatus]?.id;
@@ -943,19 +948,15 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
             ),
           );
         } on ModuleCheckFailure catch (failure) {
-          if (readMissingActor && hasMultipleEdges) {
+          final undeclared = isUndeclaredRead(failure.diagnostic);
+          if (!undeclared && readMissingActor && hasMultipleEdges) {
             edgeUnknown = true;
             conditional = true;
             continue;
           }
+          if (undeclared) undeclaredRead ??= failure.diagnostic;
           if (!edgeUnknown) {
-            return (
-              unmet: failure.diagnostic,
-              needsTerminal: needsTerminal,
-              conditional: conditional,
-              guardFailed: false,
-              definiteTargetStatus: null,
-            );
+            return result(failure.diagnostic);
           }
           edgeMiss = failure.diagnostic;
           break;
@@ -1003,13 +1004,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
             },
           );
           if (!edgeUnknown) {
-            return (
-              unmet: loopDiag,
-              needsTerminal: needsTerminal,
-              conditional: conditional,
-              guardFailed: false,
-              definiteTargetStatus: null,
-            );
+            return result(loopDiag);
           }
           edgeMiss = loopDiag;
         }
@@ -1017,31 +1012,20 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     }
 
     if (edgeMiss == null) {
-      return (
-        unmet: null,
-        needsTerminal: needsTerminal,
-        conditional: conditional,
-        guardFailed: false,
-        definiteTargetStatus: edgeUnknown ? null : resolvedToStatus,
-      );
+      return result(null, target: edgeUnknown ? null : resolvedToStatus);
     }
 
     firstMiss ??= edgeMiss;
   }
 
-  return (
-    unmet:
-        firstMiss ??
+  return result(
+    firstMiss ??
         Diagnostic(
           location: id,
           rule: 'workflow.gate_unmet',
           reason: 'No edge matched for "${transition.action}" on "$id".',
           repair: 'Satisfy the unmet gate conditions and retry.',
         ),
-    needsTerminal: needsTerminal,
-    conditional: conditional,
-    guardFailed: false,
-    definiteTargetStatus: null,
   );
 }
 
@@ -1141,6 +1125,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
 
     final blockedForMissingChildren =
         unmet != null &&
+        !isUndeclaredRead(unmet) &&
         _isBlockedForMissingChildren(
           graph: graph,
           id: id,
@@ -1153,6 +1138,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
       NextTransitionCandidate(
         transition: transition,
         unmet: unmet,
+        undeclaredRead: eval.undeclaredRead,
         needsTerminal: needsTerminal,
         conditional: conditional,
         blockedForMissingChildren: blockedForMissingChildren,
@@ -1207,10 +1193,8 @@ bool _isBlockedForMissingChildren({
 /// Computes the suggested next guidance text and runnable direct-person
 /// command purely from the workflow's transition table, actor roles, evidence
 /// field options, and check registry.
-({String text, String? command}) computeNextGuidanceDetails(
-  GraphSnapshot graph,
-  String id,
-) {
+({String text, String? command, Diagnostic? warning})
+computeNextGuidanceDetails(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
   final choice = selectNextGuidanceChoice(graph, id);
 
@@ -1218,12 +1202,14 @@ bool _isBlockedForMissingChildren({
     return (
       text: 'Item is ${choice.status}; no further action.',
       command: null,
+      warning: null,
     );
   }
   if (choice.candidates.isEmpty) {
     return (
       text: 'No further transition from status "${choice.status}".',
       command: null,
+      warning: null,
     );
   }
 
@@ -1245,7 +1231,7 @@ bool _isBlockedForMissingChildren({
     );
     final readHint = formatActiveReadStepHint(id, choice.activeReads);
     final text = readHint == null ? formatted : '$readHint; then $formatted';
-    return (text: text, command: command);
+    return (text: text, command: command, warning: viable.undeclaredRead);
   }
 
   final blocked = choice.firstBlocked!;
@@ -1263,7 +1249,11 @@ bool _isBlockedForMissingChildren({
     command: command,
     needsTerminal: blocked.needsTerminal,
   );
-  return (text: '${blocked.unmet!.reason} ($formatted)', command: command);
+  return (
+    text: '${blocked.unmet!.reason} ($formatted)',
+    command: command,
+    warning: null,
+  );
 }
 
 /// Formats a read-step command hint from already-validated [activeReads]
@@ -1295,63 +1285,42 @@ String computeNextGuidance(GraphSnapshot graph, String id) =>
     computeNextGuidanceDetails(graph, id).text;
 
 String _formatTransitionGuidance({
-  required ActorRole role,
+  required ActingRole role,
   required String person,
   required String command,
   required bool needsTerminal,
 }) {
   final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
-  return switch (role) {
-    ActorRole.owner =>
-      'Owner-only ($person; --agent is forbidden$terminalNote): $command',
-    ActorRole.directPerson =>
-      'Direct person only ($person; --agent is forbidden$terminalNote): $command',
-    ActorRole.assignee =>
+  return switch (role.identity) {
+    ActorIdentity.rootOwner =>
+      '${role.title}-only ($person; --agent is forbidden$terminalNote): $command',
+    ActorIdentity.directPerson =>
+      'Direct ${role.label} only ($person; --agent is forbidden$terminalNote): $command',
+    ActorIdentity.effectiveAssignee =>
       needsTerminal
-          ? 'Assignee $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
-          : '$command (assignee: $person acting directly, or add [--agent AGENT] when acting for $person)',
-    ActorRole.author ||
-    ActorRole.creator ||
-    ActorRole.reviewer ||
-    ActorRole.authorOrOwner =>
+          ? '${role.title} $person must confirm at a terminal: $command (optional [--agent AGENT] when acting for $person)'
+          : '$command (${role.label}: $person acting directly, or add [--agent AGENT] when acting for $person)',
+    ActorIdentity.any ||
+    ActorIdentity.creatorPair ||
+    ActorIdentity.creatorOrOwner =>
       needsTerminal
-          ? '${actorRoleLabel(role)} $person must confirm at a terminal: $command (optional [--agent AGENT])'
+          ? '${role.title} $person must confirm at a terminal: $command (optional [--agent AGENT])'
           : '$command (optional [--agent AGENT])',
   };
 }
 
-String actorRoleLabel(ActorRole role) => switch (role) {
-  ActorRole.author => 'author',
-  ActorRole.creator => 'author',
-  ActorRole.reviewer => 'reviewer',
-  ActorRole.owner => 'owner',
-  ActorRole.assignee => 'assignee',
-  ActorRole.authorOrOwner => 'author or owner',
-  ActorRole.directPerson => 'person',
+String suggestedPersonForRole(
+  GraphSnapshot graph,
+  String id,
+  ActingRole role,
+) => switch (role.identity) {
+  ActorIdentity.any || ActorIdentity.directPerson => role.placeholder,
+  ActorIdentity.creatorPair =>
+    graph.replays[id]?.createAuthor?.person ?? role.placeholder,
+  ActorIdentity.rootOwner ||
+  ActorIdentity.creatorOrOwner => graph.effectiveOwnerOf(id),
+  ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
 };
-
-/// Returns whether [role] permits delegated execution via `--agent`.
-bool actorRoleAllowsAgent(ActorRole role) => switch (role) {
-  ActorRole.owner => false,
-  ActorRole.directPerson => false,
-  ActorRole.author => true,
-  ActorRole.creator => true,
-  ActorRole.reviewer => true,
-  ActorRole.assignee => true,
-  ActorRole.authorOrOwner => true,
-};
-
-String suggestedPersonForRole(GraphSnapshot graph, String id, ActorRole role) =>
-    switch (role) {
-      ActorRole.owner => graph.effectiveOwnerOf(id),
-      ActorRole.assignee => graph.effectiveAssigneeOf(id),
-      ActorRole.author => '<author>',
-      ActorRole.creator =>
-        graph.replays[id]?.createAuthor?.person ?? '<author>',
-      ActorRole.reviewer => '<reviewer>',
-      ActorRole.directPerson => '<person>',
-      ActorRole.authorOrOwner => graph.effectiveOwnerOf(id),
-    };
 
 String formatTransitionCommand({
   required GraphSnapshot graph,
@@ -1813,7 +1782,11 @@ selectNextReadyTaskAsync(
   return (id: null, error: null, noReadySummary: acc.toSummary());
 }
 
-typedef ParentGuidance = ({Map<String, Object?> data, ActorRole actorRole});
+typedef ParentGuidance = ({
+  Map<String, Object?> data,
+  ActingRole actorRole,
+  Diagnostic? warning,
+});
 
 /// Resolves the target transition for a waiting parent [id], or returns null
 /// if [id] is not awaiting parent completion or test locking.
@@ -1862,7 +1835,7 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
             _completionTransitionOf(kindSpec));
 }
 
-/// Builds completion guidance and its typed [ActorRole] for [id] if it is a
+/// Builds completion guidance and its bound [ActingRole] for [id] if it is a
 /// live parent whose children are all closed and that declares a completion
 /// transition; otherwise returns null.
 ParentGuidance? buildWaitingParentGuidanceDetails(
@@ -1885,6 +1858,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   );
 
   String? prerequisite;
+  Diagnostic? warning;
   if (!targetTransition.from.contains(status)) {
     prerequisite =
         '"${kindSpec.name}" "$id" is "$status"; "${targetTransition.action}" is unavailable until it resumes to ${targetTransition.from.join(' or ')}.';
@@ -1894,12 +1868,14 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
       graph.workflow,
       kindSpec,
     );
-    prerequisite = _evaluateTransitionSnapshot(
+    final eval = _evaluateTransitionSnapshot(
       graph,
       id,
       targetTransition,
       loopCounts,
-    ).unmet?.reason;
+    );
+    prerequisite = eval.unmet?.reason;
+    if (eval.unmet == null) warning = eval.undeclaredRead;
   }
 
   final parentSkill = buildStepSkillPayload(graph, id);
@@ -1909,7 +1885,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     'kind': kindSpec.name,
     'revision': stored.revision,
     'person': responsible,
-    'role': actorRoleLabel(targetTransition.actor),
+    'role': targetTransition.actor.label,
     'command': command,
     'prerequisite': prerequisite,
     if (graph.workflow.skills.isNotEmpty) 'skill': parentSkill,
@@ -1921,7 +1897,7 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     id: id,
     target: ModuleTarget.waiting,
   );
-  return (data: data, actorRole: targetTransition.actor);
+  return (data: data, actorRole: targetTransition.actor, warning: warning);
 }
 
 /// Builds completion guidance for [id] if it is a live parent whose children
@@ -1935,7 +1911,11 @@ Map<String, Object?>? buildWaitingParentGuidance(
 /// Builds the no-ready-task payload with explanation reason and waiting
 /// parents evaluated through the workflow's completion transition and
 /// [CheckRegistry].
-({Map<String, Object?> payload, List<ParentGuidance> parents})
+({
+  Map<String, Object?> payload,
+  List<ParentGuidance> parents,
+  List<Fields> warnings,
+})
 buildNoReadyDetails(
   GraphSnapshot graph, {
   String? planId,
@@ -1965,6 +1945,7 @@ buildNoReadyDetails(
       'parents': [for (final p in parents) p.data],
     },
     parents: parents,
+    warnings: [for (final parent in parents) ?parent.warning?.toJson()],
   );
 }
 
@@ -1974,17 +1955,20 @@ Map<String, Object?> buildNoReadyPayload(
   String? person,
 }) => buildNoReadyDetails(graph, planId: planId, person: person).payload;
 
-String _formatActorRoleSummary(ActorRole role, String person) => switch (role) {
-  ActorRole.owner => 'owner-only ($person; --agent is forbidden)',
-  ActorRole.directPerson =>
-    'direct person only ($person; --agent is forbidden)',
-  ActorRole.assignee =>
-    'assignee ($person acting directly, or with optional [--agent AGENT])',
-  ActorRole.author ||
-  ActorRole.creator ||
-  ActorRole.reviewer ||
-  ActorRole.authorOrOwner =>
-    '${actorRoleLabel(role)} ($person; optional [--agent AGENT])',
+String _formatActorRoleSummary(
+  ActingRole role,
+  String person,
+) => switch (role.identity) {
+  ActorIdentity.rootOwner =>
+    '${role.label}-only ($person; --agent is forbidden)',
+  ActorIdentity.directPerson =>
+    'direct ${role.label} only ($person; --agent is forbidden)',
+  ActorIdentity.effectiveAssignee =>
+    '${role.label} ($person acting directly, or with optional [--agent AGENT])',
+  ActorIdentity.any ||
+  ActorIdentity.creatorPair ||
+  ActorIdentity.creatorOrOwner =>
+    '${role.label} ($person; optional [--agent AGENT])',
 };
 
 String renderParentGuidancePlain(
