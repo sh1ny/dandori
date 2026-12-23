@@ -174,6 +174,7 @@ void main() {
   // while another route is open.
   Object? undeclared(ModuleWorkflowView w) => w.extension('catalog', 'shelf');
   var stocked = true;
+  var runs = 0;
   Diagnostic no(ModuleSnapshotContext c) =>
       Diagnostic(location: c.id, rule: 'x', reason: 'no', repair: 'x');
   Future<Project> open(
@@ -218,6 +219,12 @@ void main() {
                     : no(c),
               ),
               'refuse': ModuleCheck(snapshot: no),
+              'counted': ModuleCheck(
+                snapshot: (c) {
+                  runs++;
+                  return stocked ? null : no(c);
+                },
+              ),
               'crash': ModuleCheck(snapshot: (_) => throw StateError('x')),
               'broken': ModuleCheck(
                 snapshot: (c) =>
@@ -306,7 +313,10 @@ void main() {
           for (final json in [true, false]) {
             final told = await now.run(command.split(' '), json: json);
             final count = RegExp('"shelf').allMatches(told.out + told.err);
-            expect(count, hasLength(names ? 1 : 0));
+            // With no item, `next` reports only what its normal run reaches.
+            final unreached =
+                command == 'next' && '$first$second'.contains('needsActor');
+            expect(count, hasLength(names && !unreached ? 1 : 0));
           }
         }
         final fails = result.contains('.');
@@ -340,7 +350,28 @@ void main() {
     await s.write('take', await create(s, 'CITY', parent: e), agent: 'other');
     final next = jsonDecode((await s.run(['next'])).out) as Fields;
     expect((next['data'] as Fields)['reason'], contains('active'));
-    expect('${next['warnings']}', contains('"shelf"'));
+    expect(next['warnings'], isNull);
+  });
+
+  test('next runs a refused gate once', () async {
+    final s = await open(
+      '[{id: begin, from: queued, to: editing}]',
+      '[{id: a, from: queued, to: editing, gates: [a]}]',
+      'gates: [{id: a, checks: [{id: a, name: counted}]}]\n',
+    );
+    final e = await create(s, 'CITY');
+    await create(s, 'CITY', parent: e);
+    for (final active in [false, true]) {
+      if (active) {
+        stocked = true;
+        final b = await create(s, 'CITY', parent: e);
+        await s.write('take', b, agent: author);
+      }
+      stocked = false;
+      runs = 0;
+      await s.run(['next']);
+      expect(runs, 1, reason: 'active sibling: $active');
+    }
   });
 
   test('a parent reports an undeclared read in its guard', () async {

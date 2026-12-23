@@ -1922,7 +1922,7 @@ buildNoReadyDetails(
   String? person,
   NoReadyScanSummary? previewSummary,
 }) {
-  final (:reason, :warning) = _explainNoReadyTask(
+  final reason = _explainNoReadyTask(
     graph,
     planId: planId,
     person: person,
@@ -1945,10 +1945,7 @@ buildNoReadyDetails(
       'parents': [for (final p in parents) p.data],
     },
     parents: parents,
-    warnings: [
-      ?warning?.toJson(),
-      for (final parent in parents) ?parent.warning?.toJson(),
-    ],
+    warnings: [for (final parent in parents) ?parent.warning?.toJson()],
   );
 }
 
@@ -2081,7 +2078,7 @@ TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
   return null;
 }
 
-({String reason, Diagnostic? warning}) _explainNoReadyTask(
+String _explainNoReadyTask(
   GraphSnapshot graph, {
   String? planId,
   String? person,
@@ -2102,23 +2099,5 @@ TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
     }
   }
 
-  final reason = acc.formatReason(person);
-  final refusal = acc.firstRefusal;
-  if (refusal == null) return (reason: reason, warning: null);
-  // The preview has no actor, so it can stop before an undeclared read that
-  // show and prime report for the same item.
-  final id = graph.orderedIds[refusal.index];
-  final kindSpec = graph.kindOf(id);
-  final warning = _evaluateTransitionSnapshot(
-    graph,
-    id,
-    kindSpec.activationTransition!,
-    countCommittedLoopCrossings(graph.byId[id]!.item, graph.workflow, kindSpec),
-  ).undeclaredRead;
-  return (
-    reason: reason,
-    warning: warning != null && reason.contains(warning.reason)
-        ? null
-        : warning,
-  );
+  return acc.formatReason(person);
 }
