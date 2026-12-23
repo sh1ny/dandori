@@ -118,9 +118,10 @@ void main() {
       ),
     );
     final a = await make(s, parent: await make(s), person: creator);
+    final item = data(await s.run(['show', a]));
     expect(
-      data(await s.run(['show', a]))['next'],
-      startsWith('author cora must confirm at a terminal: '),
+      item['next'],
+      'author cora must confirm at a terminal: ${item['command']} (optional [--agent AGENT])',
     );
   });
   for (final identity in ['creator-pair', 'creator-or-owner']) {
@@ -141,6 +142,12 @@ void main() {
       expect(next['command'], 'take');
       expect(next['requiredPerson'], creator);
       expect(next['argv'], isNot(contains('--agent')));
+      problem(
+        await s.write('take', a, person: assignee, agent: null, code: 1),
+        identity == 'creator-pair'
+            ? 'actor (drew, null) is not the item copyist (cora, null).'
+            : 'actor (drew, null) is neither the creator nor the root owner "alex".',
+      );
       await s.write('take', a, person: creator, agent: null);
       expect(s.item(a).fields['status'], 'editing');
     });
