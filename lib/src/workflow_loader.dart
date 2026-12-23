@@ -1265,8 +1265,12 @@ class _WorkflowCompiler {
 
   void _requireCheckModules(YamlNode use, String name) {
     for (final module in selectedModules) {
-      final depends = module.checks[name]?.depends ?? const [];
-      _requireModules(use, 'Module "${module.id}" check "$name"', depends);
+      final internal = module is InternalWorkflowModule
+          ? module.internalChecks[name]
+          : null;
+      final depends = internal?.depends ?? module.checks[name]?.depends;
+      final user = 'Module "${module.id}" check "$name"';
+      _requireModules(use, user, depends ?? const []);
     }
   }
 

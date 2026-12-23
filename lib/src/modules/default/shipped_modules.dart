@@ -250,9 +250,9 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   fragments: shippedDefaultFragments,
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
-  internalWorkflowValidators: const [
+  internalWorkflowValidators: [
     validateReviewersAndPolicy,
-    validateVerdictRoleUniqueness,
+    (workflow, _) => validateVerdictRoleUniqueness(workflow),
   ],
   internalDescriptions: _shippedDefaultDescriptions,
   internalPrimeRules: _shippedDefaultPrimeRules,
@@ -313,6 +313,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       },
     ),
     'reviewVerdict': RegisteredCheck(
+      depends: ['cycles'],
       nonNegatable: true,
       validateTransitionBinding: validateCycleOnSourceStep,
       replay: replayReviewVerdict,
@@ -342,11 +343,13 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       prepareApprovalAsync: prepareCodeReviewAcceptanceAsync,
     ),
     'codeReviewSubmit': RegisteredCheck(
+      depends: ['cycles'],
       nonNegatable: true,
       replay: replayCodeReviewSubmit,
       prepareAsync: prepareCodeReviewSubmitAsync,
     ),
     'codeReviewVerdict': RegisteredCheck(
+      depends: ['cycles'],
       nonNegatable: true,
       validateTransitionBinding: validateCycleOnSourceStep,
       replay: replayCodeReviewVerdict,
@@ -370,7 +373,10 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       replay: replayCodeReviewFinish,
       prepareAsync: prepareCodeReviewFinishAsync,
     ),
-    'codeReviewRelease': RegisteredCheck(snapshot: checkCodeReviewReleaseGate),
+    'codeReviewRelease': RegisteredCheck(
+      depends: ['cycles'],
+      snapshot: checkCodeReviewReleaseGate,
+    ),
     'testLockManifest': RegisteredCheck(
       nonNegatable: true,
       snapshot: checkTestLockManifestSnapshot,

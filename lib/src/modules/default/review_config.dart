@@ -239,7 +239,7 @@ final List<ModuleFragment> shippedDefaultFragments = [
 
 /// Validates reviewer skill/step/rank references and review-step policy
 /// invariants across [workflow].
-Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
+Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
   final validLevelRanks = {for (final l in workflow.levels) l.rank};
   final reviewers = reviewersOf(workflow);
   final reviewersById = <String, ReviewerSpec>{};
@@ -298,6 +298,17 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
         step.release != null ||
         attached.isNotEmpty;
     if (hasReviewPolicy) {
+      if (!modules.contains(cyclesModuleId)) {
+        return Diagnostic(
+          location: 'steps[id=${step.id}]',
+          field: 'cycle',
+          rule: 'modules.missing_dependency',
+          reason:
+              'Module "$defaultModuleId" review policy on step "${step.id}" requires unselected module "$cyclesModuleId".',
+          repair:
+              'Add "$cyclesModuleId" to "modules" or remove the review policy from step "${step.id}".',
+        );
+      }
       final hasAlways = attached.any((e) => e.attachment.when == 'always');
       if (!hasAlways) {
         return Diagnostic(

@@ -243,6 +243,7 @@ bool isProtectedActionOutputField(Workflow workflow, String fieldName) {
 /// A named workflow check registered with the engine.
 class RegisteredCheck {
   const RegisteredCheck({
+    this.depends = const [],
     this.replay,
     this.snapshot,
     this.prepare,
@@ -257,6 +258,8 @@ class RegisteredCheck {
     this.moduleId,
   });
 
+  /// IDs of the modules this check needs when a guard or gate names it.
+  final List<String> depends;
   final ReplayCheckFn? replay;
   final SnapshotCheckFn? snapshot;
   final TransitionPrepareFn? prepare;
@@ -419,7 +422,9 @@ class InternalWorkflowModule extends WorkflowModule {
   final Map<String, RegisteredReadStep> internalReadSteps;
   final Set<String> internalSectionShapes;
   final List<LockedRecordCheckFn> internalLockedRecordChecks;
-  final List<Diagnostic? Function(Workflow workflow)>
+
+  /// Each also receives the IDs of the selected modules.
+  final List<Diagnostic? Function(Workflow workflow, Set<String> modules)>
   internalWorkflowValidators;
   final List<RegisteredDescription> internalDescriptions;
   final List<RegisteredPrimeRule> internalPrimeRules;
@@ -1643,6 +1648,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
 
   final lockedChecks = <LockedRecordCheckFn>[];
   final workflowValidators = <Diagnostic? Function(Workflow workflow)>[];
+  final selectedIds = {for (final module in selected) module.id};
 
   for (final module in selected) {
     final inputs = ModuleInputs(module);
@@ -1651,7 +1657,10 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
       addReadSteps(module.id, module.internalReadSteps);
       addShapes(module.id, module.internalSectionShapes);
       lockedChecks.addAll(module.internalLockedRecordChecks);
-      workflowValidators.addAll(module.internalWorkflowValidators);
+      workflowValidators.addAll([
+        for (final validate in module.internalWorkflowValidators)
+          (workflow) => validate(workflow, selectedIds),
+      ]);
       for (final desc in module.internalDescriptions) {
         addDescription(desc);
       }

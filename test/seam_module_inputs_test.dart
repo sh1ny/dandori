@@ -197,6 +197,41 @@ void main() {
     expect(reads, 1);
   });
 
+  test('default needs cycles only for what reads a cycle', () async {
+    const alone = '${chapter}modules: [default]\n';
+    const evidence =
+        'evidenceFields: [{id: payload, kind: structuredJson, cliOption: text-file, placeholder: FILE}]\n';
+    String guard(String name) =>
+        '${alone.replaceFirst('command: return', 'command: return\n    requiredFields: [payload]\n    guards: [{id: a, name: $name}]')}$evidence';
+    String gate(String name) =>
+        '${alone}gates: [{id: g, checks: [{id: a, name: $name}]}]\n';
+    String step(String policy) =>
+        alone.replaceFirst('status: checking}', 'status: checking, $policy}');
+    for (final (yaml, line, user) in [
+      (guard('codeReviewVerdict'), 34, 'check "codeReviewVerdict"'),
+      (gate('codeReviewRelease'), 44, 'check "codeReviewRelease"'),
+      (step('release: writing'), 23, 'review policy on step "checking"'),
+      (step('selection: default'), 23, 'review policy on step "checking"'),
+      (guard('codeReviewRevise'), 0, ''),
+      (gate('needsCodeAcceptance'), 0, ''),
+      (step('choices: []'), 0, ''),
+    ]) {
+      final load = loadWorkflow(project: source(yaml));
+      if (line == 0) {
+        await load;
+        continue;
+      }
+      await expectLater(
+        load,
+        _fails([
+          'fiction.yaml:$line: [modules.missing_dependency] Module "default" $user',
+          'unselected module "cycles"',
+        ]),
+        reason: user,
+      );
+    }
+  });
+
   // No workflow uses these registrations, so only their lists can be at fault.
   final sites = <String, WorkflowModule Function(List<String>)>{
     'Module "consumer"': (ids) => _module(module: ids),

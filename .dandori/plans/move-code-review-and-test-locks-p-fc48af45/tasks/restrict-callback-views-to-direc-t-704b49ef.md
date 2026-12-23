@@ -2,7 +2,7 @@
 format: 2
 id: "t-704b49ef3b4db4279f1863d89800c02a"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Limit public workflow access, including graph.workflow, to the owner and its direct unconditional and active registration inputs. Extend the callback type guard separately from locked tests."
 parent: "s-d8f6dccc23d1f6803f118559443b16d6"
 depends: ["t-558d473cf69f293a34f81c3a3110c6b5"]
@@ -10,8 +10,9 @@ design: ["p-fc48af457dd80ae8e80a065fa42f4231#context","p-fc48af457dd80ae8e80a065
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-23T00:58:35Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-23T16:00:35Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-23T16:10:13Z","reason":"Callback views expose only the module's own settings and its declared inputs. Built in 5a464ab. seam_module_views 23/23 and seam_module_inputs 15/15 pass locally."}
 complexity: "complex"
-seal: {"metadata":"64bc47509d48cd72ef20ba04a2cc109c5f839159505fe8e68ff5a9d6e2b310c2","structure":"f19435684b0ae4cf8290fca2f039967052c1387e515d0d0667b93ca6fad40523","Triage":"86880c3479d6acfc13c72328dc4e5fcb107b0e2d91b8a317d4a9c54b594bde5f","Design detail":"69880895d6f00e35a89411b7644e3938abafe2a4a2562442e1dc7f4a51d9d2d1","Work":"fe818aae715d3421393364b5a1ae6ca01bc690122299726087e1726d479c9ba9","Acceptance":"188bd6ff3011b771051ef914fe7bc925fee93f9fd846b935333e69ee7229f54d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"42ca39cfd54d60dead0452615b0184db895cd5021f9fdc2cc476dd30986f127f","structure":"f19435684b0ae4cf8290fca2f039967052c1387e515d0d0667b93ca6fad40523","Triage":"86880c3479d6acfc13c72328dc4e5fcb107b0e2d91b8a317d4a9c54b594bde5f","Design detail":"69880895d6f00e35a89411b7644e3938abafe2a4a2562442e1dc7f4a51d9d2d1","Work":"fe818aae715d3421393364b5a1ae6ca01bc690122299726087e1726d479c9ba9","Acceptance":"188bd6ff3011b771051ef914fe7bc925fee93f9fd846b935333e69ee7229f54d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Restrict callback views to direct inputs
 
