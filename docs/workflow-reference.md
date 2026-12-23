@@ -98,8 +98,8 @@ roles:
 | `any` | Any person, with or without an agent. |
 | `creator-pair` | The person and agent that created the record. Both must match. |
 | `direct-person` | Any person, without an agent. |
-| `root-owner` | The owner of the root record, without an agent. |
-| `effective-assignee` | The assignee, or the root owner if the record has none. An agent may act for them. |
+| `root-owner` | The owner of the root record, without an agent. An owner stored on a child does not count. |
+| `effective-assignee` | The record's assignee. If it has none, its own owner, then the root owner. An agent may act for them. |
 | `creator-or-owner` | The person and agent that created the record, or the root owner without an agent. |
 
 A plain ID such as `auditor` can only label a read command through `actorRole`. Using it as an `actor` fails at load. You can list one of the built-in IDs as a plain ID for the same purpose, but you cannot give it another identity. Each ID may appear once.

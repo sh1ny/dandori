@@ -202,12 +202,11 @@ ReplayResult replayRecordHistory(
   final kindName = item.fields['kind'] as String;
   final kindSpec = workflow.resolveKindForItem(item.fields)!;
   final id = item.fields['id'] as String;
-  final effectiveOwner = kindSpec.hasOwner
-      ? item.fields['owner'] as String
+  // A child's own owner is not its root owner, so a child decoded alone waits.
+  final rootOwner = kindSpec.isRoot
+      ? item.fields['owner'] as String?
       : planOwner;
-  final effectiveAssignee = kindSpec.allowsAssignee
-      ? (item.fields['assignee'] as String?) ?? planOwner
-      : null;
+  final effectiveAssignee = resolveEffectiveAssignee(item.fields, rootOwner);
 
   final diagnostics = <Diagnostic>[];
   final rawHistory = (item.fields['history'] as List).cast<Fields>();
@@ -451,7 +450,7 @@ ReplayResult replayRecordHistory(
         role: matchedRule.actor,
         actor: actor,
         createAuthor: createAuthor,
-        planOwner: effectiveOwner,
+        planOwner: rootOwner,
         effectiveAssignee: effectiveAssignee,
       );
       if (actorError != null) {
@@ -493,7 +492,7 @@ ReplayResult replayRecordHistory(
         role: kindSpec.importActor!,
         actor: actor,
         createAuthor: createAuthor,
-        planOwner: effectiveOwner,
+        planOwner: rootOwner,
         effectiveAssignee: effectiveAssignee,
       );
       if (actorError != null) {
@@ -663,7 +662,7 @@ ReplayResult replayRecordHistory(
       role: transition.actor,
       actor: actor,
       createAuthor: createAuthor,
-      planOwner: effectiveOwner,
+      planOwner: rootOwner,
       effectiveAssignee: effectiveAssignee,
     );
     if (actorError != null) {
@@ -739,7 +738,7 @@ ReplayResult replayRecordHistory(
         latestPassPosition: latestPassPosition,
         latestPassLocks: latestPassLocks,
         position: pos,
-        expectedOwner: planOwner,
+        expectedOwner: rootOwner,
       );
       if (approvalDiag != null) {
         diagnostics.add(approvalDiag);
@@ -1092,14 +1091,21 @@ bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
   return designKeyPattern.hasMatch(key);
 }
 
+/// Resolves the person assigned to a record: its explicit assignee, then its own
+/// owner, then [rootOwner]. Guidance, live writes and replay share this rule.
+///
+/// The codec refuses either field on a kind that does not allow it. The result
+/// is null only when the root record that decides it is not loaded yet.
+String? resolveEffectiveAssignee(Fields fields, String? rootOwner) =>
+    (fields['assignee'] ?? fields['owner'] ?? rootOwner) as String?;
+
 /// Checks whether [actor] satisfies the identity bound to [role]. Live writes
 /// and replay share this decision.
 ///
-/// During single-record decoding (such as `decodeMarkdown` on a work item),
-/// [planOwner] is null because the owning root record is not yet loaded;
-/// similarly [effectiveAssignee] is null when no explicit `assignee` field is
-/// set on the item. Those cross-record checks are intentionally deferred until
-/// graph validation replays the record with the resolved root owner.
+/// When a child record is decoded alone, [planOwner] is null because the root
+/// record is not loaded, even if the child stores an owner of its own.
+/// [effectiveAssignee] is null then too, unless the child names an assignee or
+/// owner. Graph validation makes the deferred checks with the root owner.
 String? checkActorRole({
   required ActingRole role,
   required ActorPair actor,

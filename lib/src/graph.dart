@@ -51,13 +51,11 @@ class GraphSnapshot {
   }
 
   String effectiveAssigneeOf(String id) {
-    final item = byId[id]!.item;
-    final kindSpec = kindOf(id);
-    if (kindSpec.hasOwner) {
-      return item.fields['owner'] as String;
-    }
-    final explicit = item.fields['assignee'] as String?;
-    return explicit ?? effectiveOwnerOf(id);
+    final root = byId[rootPlanById[id] ?? id]!.item;
+    return resolveEffectiveAssignee(
+      byId[id]!.item.fields,
+      root.fields['owner'] as String?,
+    )!;
   }
 
   /// Ancestors from root down to immediate parent (excluding [id]).

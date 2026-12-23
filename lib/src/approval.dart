@@ -265,7 +265,6 @@ Diagnostic? validateApprovalReplay({
     );
   }
 
-  final ownerValue = expectedOwner ?? item.fields['owner'];
   if (transition.approvalPurpose != null) {
     if (subject['workflow'] != (workflow.id ?? 'default') ||
         subject['transition'] != (transition.id ?? transition.action) ||
@@ -282,7 +281,7 @@ Diagnostic? validateApprovalReplay({
     final subjOwner = subject['owner'];
     if (subjOwner is! String ||
         subjOwner.trim().isEmpty ||
-        (ownerValue != null && subjOwner != ownerValue) ||
+        (expectedOwner != null && subjOwner != expectedOwner) ||
         subjOwner != event['person']) {
       return Diagnostic(
         location: id,
