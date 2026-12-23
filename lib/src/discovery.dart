@@ -2104,9 +2104,7 @@ TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
 
   final reason = acc.formatReason(person);
   final refusal = acc.firstRefusal;
-  if (refusal == null || reason != refusal.reason) {
-    return (reason: reason, warning: null);
-  }
+  if (refusal == null) return (reason: reason, warning: null);
   // The preview has no actor, so it can stop before an undeclared read that
   // show and prime report for the same item.
   final id = graph.orderedIds[refusal.index];

@@ -279,15 +279,14 @@ enum _PrimeGroup { agent, personOnly, waiting }
     );
     final warning = viable.undeclaredRead;
     if (warning == null) return route;
+    // A reason explains the first code, so it stays out behind another one.
+    final codes = route.next['diagnosticCodes'] as List;
     return (
       group: route.group,
       next: {
         ...route.next,
-        'diagnosticCodes': [
-          ...route.next['diagnosticCodes'] as List,
-          warning.rule,
-        ],
-        'reason': warning.reason,
+        'diagnosticCodes': [...codes, warning.rule],
+        if (codes.isEmpty) 'reason': warning.reason,
       },
     );
   }

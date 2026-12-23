@@ -245,8 +245,13 @@ void main() {
     );
   }
 
-  Future<Fields> primed(Project s, String id) async {
-    final all = data(await s.run(['prime', '--person', owner]));
+  Future<Fields> primed(Project s, String id, {String? who = owner}) async {
+    final all = data(
+      await s.run([
+        'prime',
+        if (who != null) ...['--person', who],
+      ]),
+    );
     final row = [
       for (final group in ['agent', 'personOnly', 'waiting'])
         ...rows(all, group),
@@ -315,6 +320,28 @@ void main() {
       }
     });
   }
+
+  test('an undeclared read behind another actor or active work', () async {
+    final s = await open(
+      '[{id: begin, from: queued, to: editing}]',
+      '[{id: a, from: queued, to: filed, gates: [a]}, {id: b, from: queued, to: editing}]',
+      'gates: [{id: a, checks: [{id: a, name: needsActor}, {id: b, name: broken}]}]\n',
+    );
+    final e = await create(s, 'CITY');
+    final a = await create(s, 'CITY', parent: e);
+    for (final (who, code) in [
+      ('sam', 'actor.different_assignee'),
+      (null, 'identity.required'),
+    ]) {
+      final next = await primed(s, a, who: who);
+      expect(next['diagnosticCodes'], [code, failed]);
+      expect(next['reason'], isNull);
+    }
+    await s.write('take', await create(s, 'CITY', parent: e), agent: 'other');
+    final next = jsonDecode((await s.run(['next'])).out) as Fields;
+    expect((next['data'] as Fields)['reason'], contains('active'));
+    expect('${next['warnings']}', contains('"shelf"'));
+  });
 
   test('a parent reports an undeclared read in its guard', () async {
     const publish = 'command: publish\n    actor: owner\n';
