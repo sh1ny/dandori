@@ -1,7 +1,8 @@
 /// Ordered, atomic ID-based patch composition for workflow YAML AST nodes.
 library;
 
-import 'core/modules.dart' show ModuleField, ModuleFragmentBinding, ModuleScope;
+import 'core/modules.dart'
+    show ModuleField, ModuleFragmentBinding, ModuleScope, settingOwnerAndRepair;
 import 'workflow_loader.dart' show validWorkflowIdPattern;
 import 'yaml_subset.dart';
 
@@ -301,11 +302,13 @@ void _applyOperation(
         final existing = current.entries[leaf.key];
         if (existing != null && existing is! YamlScalarNode) {
           fail(
-            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".${settingOwnerAndRepair(binding.moduleId, 'Fix the value that "$rawPath" has before this patch.')}',
           );
         }
         if (valueNode is! YamlScalarNode) {
-          fail('Operation "set" on "$rawPath" requires a scalar value.');
+          fail(
+            'Operation "set" on "$rawPath" requires a scalar value.${settingOwnerAndRepair(binding.moduleId, 'Set "$rawPath" to a scalar.')}',
+          );
         }
         current.entries[leaf.key] = cloneYamlNode(valueNode);
         current.keyLines[leaf.key] = opMap.line;
@@ -330,15 +333,17 @@ void _applyOperation(
         final existing = current.entries[leaf.key];
         if (existing != null && existing is! YamlScalarNode) {
           fail(
-            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".${settingOwnerAndRepair(binding.moduleId, 'Fix the value that "$rawPath" has before this patch.')}',
           );
         }
         if (valueNode is! YamlScalarNode) {
-          fail('Operation "set" on "$rawPath" requires a scalar value.');
+          fail(
+            'Operation "set" on "$rawPath" requires a scalar value.${settingOwnerAndRepair(binding.moduleId, 'Set "$rawPath" to a scalar.')}',
+          );
         }
         if (valueNode.value.runtimeType != fieldSpec.type) {
           fail(
-            '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
+            '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.${settingOwnerAndRepair(binding.moduleId, 'Set "$rawPath" to a ${fieldSpec.type}.')}',
           );
         }
         current.entries[leaf.key] = cloneYamlNode(valueNode);
@@ -370,15 +375,17 @@ void _applyOperation(
         final existing = current.entries[leaf.key];
         if (existing != null && existing is! YamlScalarNode) {
           fail(
-            'Target "$rawPath" is not a scalar and cannot be replaced by "set".',
+            'Target "$rawPath" is not a scalar and cannot be replaced by "set".${settingOwnerAndRepair(binding.moduleId, 'Fix the value that "$rawPath" has before this patch.')}',
           );
         }
         if (valueNode is! YamlScalarNode) {
-          fail('Operation "set" on "$rawPath" requires a scalar value.');
+          fail(
+            'Operation "set" on "$rawPath" requires a scalar value.${settingOwnerAndRepair(binding.moduleId, 'Set "$rawPath" to a scalar.')}',
+          );
         }
         if (valueNode.value.runtimeType != fieldSpec.type) {
           fail(
-            '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.',
+            '[modules.type] Type mismatch for "set" on "$rawPath": expected ${fieldSpec.type}, got ${valueNode.value.runtimeType}.${settingOwnerAndRepair(binding.moduleId, 'Set "$rawPath" to a ${fieldSpec.type}.')}',
           );
         }
         current.entries[leaf.key] = cloneYamlNode(valueNode);

@@ -568,7 +568,10 @@ void applyModuleDescriptions({
           rule: 'modules.projection_failed',
           reason:
               'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
-          repair: 'Fix the module description hook.',
+          repair: moduleCallbackRepair(
+            error,
+            'Fix the module description hook.',
+          ),
         ),
       );
     }

@@ -8,6 +8,7 @@ WorkflowModule _module({
   List<String> check = const [],
   List<String> read = const [],
   List<String> field = const [],
+  ModuleScope scope = ModuleScope.step,
 }) => WorkflowModule(
   id: id,
   depends: module,
@@ -19,8 +20,9 @@ WorkflowModule _module({
     ),
   },
   fragments: [
+    ModuleFragment(scope: scope, key: 'colour', decode: (n) => n.value),
     ModuleFragment(
-      scope: ModuleScope.step,
+      scope: scope,
       key: 'copyRef',
       depends: field,
       decode: (n) => n.value,
@@ -38,6 +40,7 @@ Future<ConfiguredWorkflow> _load(
   modules: [
     module,
     const WorkflowModule(id: 'source'),
+    const WorkflowModule(id: 'editor'),
   ],
 );
 
@@ -49,7 +52,151 @@ Matcher _fails(List<String> parts) => throwsA(
   ),
 );
 
+const _step = 'steps[id=queued]';
+
+/// Reads a setting of `catalog`, which it never declares, only at [site].
+WorkflowModule _reader(String site) {
+  final base = press();
+  Object? read(String at, ModuleWorkflowView view) =>
+      at == site ? view.extension('catalog', 'shelf', path: _step) : null;
+  return WorkflowModule(
+    id: 'press',
+    workflowFields: base.workflowFields,
+    sectionValidators: base.sectionValidators,
+    checks: {
+      'reviewVerdict': ModuleCheck(
+        snapshot: (c) => read('snapshot', c.graph.workflow) as Diagnostic?,
+        replay: (c) => read('replay', c.workflow) as Diagnostic?,
+      ),
+    },
+    readSteps: {
+      'deskRead': ModuleReadStep(
+        run: (c) => (
+          data: {'shelf': read('read', c.graph.workflow)},
+          plain: null,
+          diagnostics: [],
+        ),
+      ),
+    },
+    fragments: [
+      ModuleFragment(
+        scope: ModuleScope.workflow,
+        key: 'route',
+        decode: (n) => n.value,
+        validate: (w, _, _) => read('field', w) as Diagnostic?,
+      ),
+    ],
+    descriptions: [
+      ModuleDescription(
+        target: ModuleTarget.show,
+        describe: (c) => (
+          topLevel: {'shelf': ?read('description', c.workflow)},
+          namespaced: {},
+        ),
+      ),
+    ],
+    primeRules: [
+      ModuleRule(
+        id: 'inspect_copy',
+        after: 'follow_skill_and_checks',
+        text: 'Inspect copy.',
+        applies: (w) => read('prime', w) != null,
+      ),
+    ],
+  );
+}
+
 void main() {
+  for (final (site, rule, user) in [
+    ('snapshot', 'modules.check_failed', 'check "reviewVerdict"'),
+    ('replay', 'modules.check_failed', 'check "reviewVerdict"'),
+    ('read', 'modules.read_failed', 'read step "deskRead"'),
+    ('description', 'modules.projection_failed', null),
+    ('prime', 'modules.projection_failed', null),
+    ('field', 'modules.missing_dependency', 'field "route"'),
+  ]) {
+    test('$site names the owner, path and repair of an undeclared read', () async {
+      final load = loadPress(
+        yaml:
+            '${newsroom.replaceFirst('[press]', '[press, catalog]').replaceFirst('status: queued}', 'status: queued, shelf: CITY}')}route: queued\n',
+        catalog: [
+          _reader(site),
+          WorkflowModule(
+            id: 'catalog',
+            fragments: [
+              ModuleFragment(
+                scope: ModuleScope.step,
+                key: 'shelf',
+                decode: (n) => n.value,
+              ),
+            ],
+          ),
+        ],
+      );
+      final String reason, repair;
+      if (site == 'field') {
+        final message = await load.then<String>(
+          (_) => fail('loaded'),
+          onError: (Object e) => (e as FormatException).message,
+        );
+        expect(message, startsWith('[$rule] fiction.yaml:'));
+        [reason, repair] = message.split(' Repair: ');
+      } else {
+        final s = Project(await load);
+        final e = await create(s, 'CITY');
+        final a = await create(s, 'CITY', parent: e);
+        final result = switch (site) {
+          'read' => await s.run(['inspect', e], code: 1),
+          'description' => await s.run(['show', a], code: 1),
+          'prime' => await s.run(['prime', '--person', owner], code: 1),
+          _ => await s.write('take', a, agent: author, code: 1),
+        };
+        final error = rows(jsonDecode(result.out) as Fields, 'errors').single;
+        expect(error['rule'], rule);
+        reason = error['reason'] as String;
+        repair = error['repair'] as String;
+      }
+      for (final part in ['odule "press"', '"catalog"', '"shelf"', _step]) {
+        expect(reason, contains(part));
+      }
+      expect(
+        repair,
+        contains('"catalog" to the depends list of module "press"'),
+      );
+      if (user != null) expect(repair, contains(user));
+    });
+  }
+
+  test('a check cannot read through the inputs of its sibling', () async {
+    var reads = 0;
+    Diagnostic? read(ModuleSnapshotContext c) {
+      c.graph.workflow.extension('source', 'shelf');
+      reads++;
+      return null;
+    }
+
+    final book = Book(
+      await _load(
+        _plain.replaceFirst(
+          'command: submit',
+          'command: submit\n    guards: [{id: a, name: declared}, {id: b, name: sibling}]',
+        ),
+        WorkflowModule(
+          id: 'consumer',
+          checks: {
+            'declared': ModuleCheck(depends: ['source'], snapshot: read),
+            'sibling': ModuleCheck(snapshot: read),
+          },
+        ),
+      ),
+    );
+    await book.run(createChapter());
+    final result = await book.move('submit', code: 1);
+    expect(result.out, contains('modules.check_failed'));
+    expect(result.out, contains('check \\"sibling\\"'));
+    expect(reads, 1);
+  });
+
   // No workflow uses these registrations, so only their lists can be at fault.
   final sites = <String, WorkflowModule Function(List<String>)>{
     'Module "consumer"': (ids) => _module(module: ids),
@@ -75,39 +222,193 @@ void main() {
     await _load('${chapter}modules: [source]\n', _module(check: ['bad_id']));
   });
 
-  test('every use names its own line and the module list', () async {
-    final yaml = _plain.replaceFirst(', source]', ']');
-    const at = '(fiction.yaml:';
+  // The user comes second in "modules", and only its second input is missing.
+  final yaml = _plain.replaceFirst('[consumer, source]', '[editor, consumer]');
+  const inputs = ['editor', 'source'];
+  Matcher missing(String location, String user) => _fails([
+    '$location: [modules.missing_dependency] Module "consumer" $user',
+    'unselected module "source"',
+    '(fiction.yaml:',
+  ]);
+
+  test('every check and read step names its own line', () async {
     for (final (operation, module, user) in [
       (
         'path: "transitions[id=submit-chapter].guards", value: {id: a, name: verifyCopy}',
-        _module(check: ['source']),
+        _module(check: inputs),
         'check "verifyCopy"',
       ),
       (
         'path: gates, value: {id: quality, checks: [{id: a, name: "!verifyCopy"}]}',
-        _module(check: ['source']),
+        _module(check: inputs),
         'check "verifyCopy"',
       ),
       (
         'path: "kinds[id=chapter].formats[id=chapter-v1].readSteps", value: {id: a, step: inspectCopy, steps: [writing]}',
-        _module(read: ['source']),
+        _module(read: inputs),
         'read step "inspectCopy"',
       ),
       (
         'path: readCommands, value: {id: a, command: inspect, step: inspectCopy}',
-        _module(read: ['source']),
+        _module(read: inputs),
         'read step "inspectCopy"',
       ),
     ]) {
       final patch = layer('  - {op: append, $operation}');
       await expectLater(
         _load(yaml, module, patches: [patch]),
+        missing('team.yaml:4', user),
+      );
+    }
+  });
+
+  test('a field in every scope names its own line', () async {
+    for (final (scope, before, path) in [
+      (ModuleScope.workflow, 'id: publishing\n', ''),
+      (ModuleScope.kind, '    prefix: c\n    ', 'kinds[id=chapter].'),
+      (
+        ModuleScope.format,
+        'initial: writing\n        ',
+        'kinds[id=chapter].formats[id=chapter-v1].',
+      ),
+      (ModuleScope.section, 'name: Story, ', '[id=story].'),
+      (ModuleScope.step, 'id: writing, ', 'steps[id=writing].'),
+      (
+        ModuleScope.transition,
+        'command: submit\n    ',
+        'transitions[id=submit-chapter].',
+      ),
+    ]) {
+      final end = yaml.indexOf(before) + before.length;
+      final inline = before.endsWith(', ');
+      final used = yaml.replaceRange(
+        end,
+        end,
+        inline
+            ? 'copyRef: x, '
+            : 'copyRef: x\n${before.substring(before.indexOf('\n') + 1)}',
+      );
+      final line = '\n'.allMatches(yaml.substring(0, end)).length + 1;
+      final module = _module(field: inputs, scope: scope);
+      await expectLater(
+        _load(used, module),
+        missing('fiction.yaml:$line', 'field "'),
+        reason: scope.name,
+      );
+      await expectLater(_load(used, module), _fails(['${path}copyRef"']));
+      await _load(yaml, module);
+    }
+  });
+
+  test('a bad setting names its owner, path, rule and repair', () async {
+    const text = ModuleField(type: String, required: true);
+    ModuleFragment shelf({
+      ModuleField? scalar,
+      Map<String, ModuleField> fields = const {},
+      Map<String, ModuleField> entries = const {},
+    }) => ModuleFragment(
+      scope: ModuleScope.step,
+      key: 'shelf',
+      scalar: scalar,
+      fields: fields,
+      entryFields: entries,
+      decode: (n) => n.value,
+    );
+    // Follows a reference to another step without checking what it finds.
+    final follow = ModuleFragment(
+      scope: ModuleScope.transition,
+      key: 'route',
+      decode: (n) => n.value,
+      validate: (w, _, step) {
+        final path = 'steps[id=$step]';
+        (w.extension('consumer', 'shelf', path: path) as String).trim();
+        return null;
+      },
+    );
+    for (final (fragment, value, rule, path) in [
+      (shelf(scalar: text), '17', 'type', 'shelf'),
+      (shelf(scalar: text), null, 'missing_field', 'shelf'),
+      (shelf(fields: {'code': text}), '17', 'type', 'shelf'),
+      (shelf(fields: {'code': text}), '{code: 17}', 'type', 'shelf'),
+      (shelf(fields: {'code': text}), '{}', 'missing_field', 'shelf'),
+      (shelf(entries: {'code': text}), '17', 'type', 'shelf'),
+      (shelf(entries: {'code': text}), '{top: 17}', 'type', 'shelf.top'),
+      (shelf(), '17', 'invalid_value', 'route'),
+      (shelf(), null, 'invalid_value', 'route'),
+    ]) {
+      final route = path == 'route';
+      final doc = _plain
+          .replaceFirst(
+            'status: checking}',
+            'status: checking${value == null ? '' : ', shelf: $value'}}',
+          )
+          .replaceFirst(
+            'command: submit',
+            'command: submit${route ? '\n    route: checking' : ''}',
+          );
+      // A required field is checked on the first step, which has none.
+      final steps = !route && fragment.scalar != null && value != null
+          ? doc.replaceFirst('status: draft}', 'status: draft, shelf: A}')
+          : doc;
+      final where = route ? 'transitions[id=submit-chapter]' : 'steps[id=';
+      await expectLater(
+        _load(
+          steps,
+          WorkflowModule(id: 'consumer', fragments: [fragment, follow]),
+        ),
         _fails([
-          'team.yaml:4: [modules.missing_dependency] Module "consumer" $user',
-          'unselected module "source"',
-          at,
+          'fiction.yaml:',
+          '[modules.$rule]',
+          'odule "consumer"',
+          where,
+          path,
+          ' Repair: ',
         ]),
+        reason: '$rule $value',
+      );
+    }
+
+    // The same mistakes made by a patch, and a decoder that crashes.
+    const code = ModuleField(type: String, patchable: true);
+    for (final (fragment, value, set, parts) in [
+      (shelf(scalar: code), 'A', '17', ['[modules.type]']),
+      (shelf(scalar: code), 'A', '[B]', ['requires a scalar value']),
+      (shelf(scalar: code), '{a: b}', 'B', ['is not a scalar']),
+      (shelf(fields: {'code': code}), '{code: A}', '17', ['[modules.type]']),
+      (
+        ModuleFragment(
+          scope: ModuleScope.step,
+          key: 'shelf',
+          decode: (n) => (n.value as String).trim(),
+        ),
+        '17',
+        null,
+        ['[modules.invalid_value]', 'fiction.yaml:'],
+      ),
+    ]) {
+      final leaf = fragment.fields.isEmpty ? 'shelf' : 'shelf.code';
+      await expectLater(
+        _load(
+          _plain.replaceFirst(
+            'status: draft}',
+            'status: draft, shelf: $value}',
+          ),
+          WorkflowModule(id: 'consumer', fragments: [fragment]),
+          patches: [
+            if (set != null)
+              layer(
+                '  - {op: set, path: "steps[id=writing].$leaf", value: $set}',
+              ),
+          ],
+        ),
+        _fails([
+          ...parts,
+          'odule "consumer"',
+          'steps[id=writing].$leaf"',
+          ' Repair: ',
+          if (set != null) 'team.yaml:4',
+        ]),
+        reason: '$parts',
       );
     }
   });

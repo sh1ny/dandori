@@ -5,7 +5,12 @@ library;
 import '../../core/modules.dart';
 import '../../integrity.dart';
 import '../../triage.dart'
-    show reviewersOf, stepCycleOf, transitionVerdictRoleOf;
+    show
+        cyclesModuleId,
+        defaultModuleId,
+        reviewersOf,
+        stepCycleOf,
+        transitionVerdictRoleOf;
 import '../../core/workflow.dart';
 import '../../workflow_loader.dart' show validWorkflowIdPattern;
 
@@ -300,7 +305,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
           field: 'reviewers',
           rule: 'review.missing_always_reviewer',
           reason:
-              'Step "${step.id}" must have at least one reviewer attached with when "always".',
+              'Step "${step.id}" must have at least one reviewer attached with when "always". Module "$defaultModuleId" owns this field.',
           repair: 'Attach an "always" reviewer to step "${step.id}".',
         );
       }
@@ -309,7 +314,8 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow) {
           location: 'steps[id=${step.id}]',
           field: 'cycle',
           rule: 'cycles.missing_step_cycle',
-          reason: 'Review step "${step.id}" must declare a cycle binding.',
+          reason:
+              'Review step "${step.id}" must declare a cycle binding. Module "$cyclesModuleId" owns this field.',
           repair: 'Bind step "${step.id}" to a declared review cycle.',
         );
       }

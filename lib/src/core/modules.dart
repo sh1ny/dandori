@@ -363,6 +363,10 @@ Map<ModuleScope, Map<String, ModuleFragmentBinding>> buildModuleFragmentIndex(
   });
 }
 
+/// Ends a load message about a bad module setting with its owner and [repair].
+String settingOwnerAndRepair(String moduleId, String repair) =>
+    ' Module "$moduleId" owns this field. Repair: $repair';
+
 /// Strict module identifier pattern (lowercase kebab-case).
 final RegExp validModuleIdPattern = RegExp(r'^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$');
 

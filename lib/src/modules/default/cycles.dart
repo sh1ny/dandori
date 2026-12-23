@@ -198,7 +198,7 @@ Diagnostic? validateCycleOnTargetStep(
         field: 'cycle',
         rule: 'cycles.missing_step_cycle',
         reason:
-            'Step "$toStepId" requires a cycle binding for transition "${transition.id ?? transition.action}" guard "$guardId".',
+            'Step "$toStepId" requires a cycle binding for transition "${transition.id ?? transition.action}" guard "$guardId". Module "$cyclesModuleId" owns this field.',
         repair: 'Bind step "$toStepId" to a declared review cycle.',
       );
     }
@@ -220,7 +220,7 @@ Diagnostic? validateCycleOnSourceStep(
         field: 'cycle',
         rule: 'cycles.missing_step_cycle',
         reason:
-            'Step "$fromStepId" requires a cycle binding for transition "${transition.id ?? transition.action}" guard "$guardId".',
+            'Step "$fromStepId" requires a cycle binding for transition "${transition.id ?? transition.action}" guard "$guardId". Module "$cyclesModuleId" owns this field.',
         repair: 'Bind step "$fromStepId" to a declared review cycle.',
       );
     }

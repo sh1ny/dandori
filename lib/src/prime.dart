@@ -782,7 +782,10 @@ List<({String id, String text})> _resolvePrimeRules(
           rule: 'modules.projection_failed',
           reason:
               'Module "${rule.moduleId}" prime rule "${rule.id}" failed for target "${ModuleTarget.prime.name}": $error',
-          repair: 'Fix the module prime rule predicate.',
+          repair: moduleCallbackRepair(
+            error,
+            'Fix the module prime rule predicate.',
+          ),
         ),
       );
     }

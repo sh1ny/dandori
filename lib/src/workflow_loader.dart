@@ -1216,6 +1216,7 @@ class _WorkflowCompiler {
     YamlMapNode node,
     Map<String, ModuleField> fields,
     String path,
+    String moduleId,
   ) {
     for (final childKey in node.entries.keys) {
       if (!fields.containsKey(childKey)) {
@@ -1234,7 +1235,7 @@ class _WorkflowCompiler {
         if (fieldSpec.required) {
           _fail(
             node,
-            '[modules.missing_field] Missing required key "$childKey" in "$path".',
+            '[modules.missing_field] Missing required key "$childKey" in "$path".${settingOwnerAndRepair(moduleId, 'Set "$childKey" to a ${fieldSpec.type}.')}',
           );
         }
         continue;
@@ -1243,7 +1244,7 @@ class _WorkflowCompiler {
           childNode.value.runtimeType != fieldSpec.type) {
         _fail(
           childNode,
-          '[modules.type] Field "$childKey" in "$path" must be ${fieldSpec.type}.',
+          '[modules.type] Field "$childKey" in "$path" must be ${fieldSpec.type}.${settingOwnerAndRepair(moduleId, 'Set "$childKey" to a ${fieldSpec.type}.')}',
         );
       }
     }
@@ -1304,7 +1305,7 @@ class _WorkflowCompiler {
         if (binding.fragment.scalar?.required == true) {
           _fail(
             map,
-            '[modules.missing_field] Module "${binding.moduleId}" requires field "$fullPath".',
+            '[modules.missing_field] Module "${binding.moduleId}" requires field "$fullPath". Repair: Set "$key" to a ${binding.fragment.scalar!.type}.',
           );
         }
         if (!binding.invokeWhenAbsent) continue;
@@ -1322,17 +1323,28 @@ class _WorkflowCompiler {
             node.value.runtimeType != scalarSpec.type) {
           _fail(
             node,
-            '[modules.type] Field "$fullPath" must be ${scalarSpec.type}.',
+            '[modules.type] Field "$fullPath" must be ${scalarSpec.type}.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a ${scalarSpec.type}.')}',
           );
         }
       } else if (node != null && binding.fragment.fields.isNotEmpty) {
         if (node is! YamlMapNode) {
-          _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a mapping.')}',
+          );
         }
-        _validateFragmentFields(node, binding.fragment.fields, fullPath);
+        _validateFragmentFields(
+          node,
+          binding.fragment.fields,
+          fullPath,
+          binding.moduleId,
+        );
       } else if (node != null && binding.fragment.entryFields.isNotEmpty) {
         if (node is! YamlMapNode) {
-          _fail(node, '[modules.type] Field "$fullPath" must be a mapping.');
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a mapping.')}',
+          );
         }
         for (final entry in node.entries.entries) {
           final entryPath = '$fullPath.${entry.key}';
@@ -1340,13 +1352,14 @@ class _WorkflowCompiler {
           if (entryNode is! YamlMapNode) {
             _fail(
               entryNode,
-              '[modules.type] Field "$entryPath" must be a mapping.',
+              '[modules.type] Field "$entryPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "${entry.key}" to a mapping.')}',
             );
           }
           _validateFragmentFields(
             entryNode,
             binding.fragment.entryFields,
             entryPath,
+            binding.moduleId,
           );
         }
       }
@@ -1364,7 +1377,7 @@ class _WorkflowCompiler {
       } catch (error) {
         final msg = error is FormatException ? error.message : '$error';
         throw FormatException(
-          '$location: module "${binding.moduleId}" field "$fullPath": $msg',
+          '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": $msg Repair: Fix the field or its decoder.',
         );
       }
       if (decoded is Diagnostic) {
@@ -1384,7 +1397,7 @@ class _WorkflowCompiler {
         }
         if (!_isPlainModuleData(decoded)) {
           throw FormatException(
-            '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}.',
+            '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}. Repair: Fix the decoder.',
           );
         }
         final frozen = freezeModuleValue(decoded);
@@ -4053,22 +4066,29 @@ class _WorkflowCompiler {
     );
 
     if (_pendingFragmentValidations.isNotEmpty) {
-      final workflowView = workflowViewForModule(workflow);
       for (final item in _pendingFragmentValidations) {
         final fullPath = item.definitionPath.isEmpty
             ? item.binding.fragment.key
             : '${item.definitionPath}.${item.binding.fragment.key}';
-        final Diagnostic? diag;
+        final owner = item.binding.moduleId;
+        final inputs = ModuleInputs(
+          selectedModules.firstWhere((module) => module.id == owner),
+          user: 'field "${item.binding.fragment.key}"',
+          depends: item.binding.fragment.depends,
+        );
+        Diagnostic? diag;
         try {
           diag = item.binding.fragment.validate!(
-            workflowView,
+            workflowViewForModule(workflow, inputs),
             item.definitionPath,
             item.value,
           );
+        } on ModuleAccessException catch (error) {
+          diag = error.diagnostic;
         } catch (error) {
           final msg = error is FormatException ? error.message : '$error';
           throw FormatException(
-            '${item.location}: module "${item.binding.moduleId}" field "$fullPath": $msg',
+            '[modules.invalid_value] ${item.location}: module "${item.binding.moduleId}" field "$fullPath": $msg Repair: Fix the field, the setting it refers to, or the validator.',
           );
         }
         if (diag != null) {
