@@ -1395,6 +1395,7 @@ class _WorkflowCompiler {
           '[${decoded.rule}] $diagLoc: module "${binding.moduleId}" $diagField: ${decoded.reason} Repair: ${decoded.repair}',
         );
       }
+      Object? frozen;
       if (decoded != null) {
         if (decoded is Future) {
           unawaited(decoded.then<void>((_) {}, onError: (_) {}));
@@ -1404,19 +1405,20 @@ class _WorkflowCompiler {
             '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}. Repair: Fix the decoder.',
           );
         }
-        final frozen = freezeModuleValue(decoded);
+        frozen = freezeModuleValue(decoded);
         _scopedExtensions
                 .putIfAbsent(binding.moduleId, () => {})
                 .putIfAbsent(key, () => {})[definitionPath] =
             frozen;
-        if (binding.fragment.validate != null) {
-          _pendingFragmentValidations.add((
-            binding: binding,
-            definitionPath: definitionPath,
-            location: location,
-            value: frozen,
-          ));
-        }
+      }
+      // A supplied field is validated even when its value is null.
+      if (node != null && binding.fragment.validate != null) {
+        _pendingFragmentValidations.add((
+          binding: binding,
+          definitionPath: definitionPath,
+          location: location,
+          value: frozen,
+        ));
       }
     }
   }

@@ -500,6 +500,7 @@ transitions:
               contains('modules.invalid_value'),
               contains('badval'),
               contains('badField'),
+              contains('Repair: Fix the decoder.'),
             ),
           ),
         ),
@@ -2875,7 +2876,10 @@ transitions:
         isA<FormatException>().having(
           (e) => e.message,
           'reviewCycleSubmit target step missing cycle',
-          contains('cycles.missing_step_cycle'),
+          allOf(
+            contains('cycles.missing_step_cycle'),
+            contains('Module "cycles" owns this field.'),
+          ),
         ),
       ),
     );
@@ -2909,6 +2913,7 @@ transitions:
             contains('fiction.yaml:'),
             contains('cycles.missing_step_cycle'),
             contains('checking'),
+            contains('Module "cycles" owns this field.'),
           ),
         ),
       ),

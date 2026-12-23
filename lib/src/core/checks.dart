@@ -1103,6 +1103,25 @@ class ModuleAccessException implements Exception {
 String moduleCallbackRepair(Object error, String fallback) =>
     error is ModuleAccessException ? error.diagnostic.repair : fallback;
 
+/// Marks [diagnostic] when the callback threw [error] for an undeclared read.
+Diagnostic markUndeclaredRead(Object error, Diagnostic diagnostic) =>
+    error is ModuleAccessException ? _UndeclaredRead(diagnostic) : diagnostic;
+
+/// Whether [diagnostic] reports an undeclared read. That fails for every actor
+/// and state, so guidance must not explain it by something else.
+bool isUndeclaredRead(Diagnostic? diagnostic) => diagnostic is _UndeclaredRead;
+
+final class _UndeclaredRead extends Diagnostic {
+  _UndeclaredRead(Diagnostic of)
+    : super(
+        location: of.location,
+        field: of.field,
+        rule: of.rule,
+        reason: of.reason,
+        repair: of.repair,
+      );
+}
+
 class _ImmutableWorkflowView implements ModuleWorkflowView {
   const _ImmutableWorkflowView(this._workflow, this._inputs);
 
@@ -1261,15 +1280,18 @@ RegisteredCheck _adaptModuleCheck(
             );
           } catch (error) {
             throw ModuleCheckFailure(
-              Diagnostic(
-                location: ctx.id,
-                field: checkName,
-                rule: 'modules.check_failed',
-                reason:
-                    'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
-                repair: moduleCallbackRepair(
-                  error,
-                  'Fix the module check implementation.',
+              markUndeclaredRead(
+                error,
+                Diagnostic(
+                  location: ctx.id,
+                  field: checkName,
+                  rule: 'modules.check_failed',
+                  reason:
+                      'Module "$moduleId" check "$checkName" threw on "${ctx.id}": $error',
+                  repair: moduleCallbackRepair(
+                    error,
+                    'Fix the module check implementation.',
+                  ),
                 ),
               ),
             );

@@ -1,3 +1,5 @@
+import 'package:crypto/crypto.dart';
+
 import 'support/seam_press.dart';
 
 const _plain = '${chapter}modules: [consumer, source]\n';
@@ -167,6 +169,141 @@ void main() {
     });
   }
 
+  // Guidance does not know the actor. That excuses a check that needs one, but
+  // never an undeclared read.
+  Object? undeclared(ModuleWorkflowView w) => w.extension('catalog', 'shelf');
+  Future<Project> open(
+    String from,
+    String to,
+    String gate, {
+    bool crash = false,
+  }) async {
+    expect(newsroom, contains(from));
+    return Project(
+      await loadPress(
+        yaml: (newsroom + gate)
+            .replaceFirst('[press]', '[press, catalog]')
+            .replaceFirst(RegExp(r' +readSteps:\n.*\n'), '')
+            .replaceFirst('name: reviewVerdict', 'name: free')
+            .replaceFirst(from, to),
+        handlers: [
+          (
+            name: 'local.stock',
+            kind: 'check',
+            params: {},
+            outputs: {},
+            invoke: (_, _) => {'value': true},
+          ),
+        ],
+        catalog: [
+          WorkflowModule(
+            id: 'press',
+            workflowFields: press().workflowFields,
+            sectionValidators: press().sectionValidators,
+            readSteps: press().readSteps,
+            checks: {
+              'free': ModuleCheck(snapshot: (_) => null),
+              'needsActor': ModuleCheck(
+                snapshot: (c) =>
+                    c.actor == null ? throw StateError('who') : null,
+              ),
+              'broken': ModuleCheck(
+                snapshot: (c) =>
+                    (c.actor, undeclared(c.graph.workflow)).$2 as Diagnostic?,
+              ),
+            },
+            descriptions: [
+              ModuleDescription(
+                target: ModuleTarget.waiting,
+                describe: (c) => (
+                  topLevel: {
+                    'shelf': crash
+                        ? throw StateError('x')
+                        : undeclared(c.workflow),
+                  },
+                  namespaced: {},
+                ),
+              ),
+            ],
+          ),
+          const WorkflowModule(id: 'catalog'),
+        ],
+      ),
+    );
+  }
+
+  Future<Fields> primed(Project s, String id) async {
+    final all = data(await s.run(['prime', '--person', owner]));
+    final row = [
+      for (final group in ['agent', 'personOnly', 'waiting'])
+        ...rows(all, group),
+    ].singleWhere((row) => row['id'] == id);
+    return row['next'] as Fields;
+  }
+
+  for (final (first, second, fails) in [
+    ('{id: a, name: broken}', ', gates: [first]', true),
+    ('{id: a, name: "!broken"}', ', gates: [first]', true),
+    ('{id: a, name: needsActor}, {id: b, name: broken}', '', true),
+    ('{id: a, name: needsActor}', ', gates: [first]', false),
+  ]) {
+    test('guidance for a gate with $first', () async {
+      const edge = '{id: begin, from: queued, to: editing';
+      final s = await open(
+        '[$edge}]',
+        '[$edge, gates: [first]}, {id: skip, from: queued, to: filed$second}]',
+        'gates: [{id: first, checks: [$first]}]\n',
+      );
+      final a = await create(s, 'CITY', parent: await create(s, 'CITY'));
+      final shown = data(await s.run(['show', a]))['next'];
+      final told = (await s.run(['next'])).out;
+      final next = await primed(s, a);
+      final took = await s.write('take', a, agent: author, code: fails ? 1 : 0);
+      final names = fails ? contains('"shelf"') : isNot(contains('threw'));
+      expect(shown, names);
+      expect(next['mode'], fails ? 'waiting' : 'conditional_delegated');
+      if (!fails) return;
+      if (second.isNotEmpty) expect(told, contains('without declaring'));
+      expect(next['diagnosticCodes'], ['modules.check_failed']);
+      refused(took, 'modules.check_failed');
+    });
+  }
+
+  test('a parent reports an undeclared read in its guard', () async {
+    const publish = 'command: publish\n    actor: owner\n';
+    final guard = '$publish    guards: [{id: a, name: broken}]\n';
+    final s = await open(publish, guard, '');
+    final next = await primed(s, await create(s, 'CITY'));
+    expect(next['mode'], 'waiting');
+    expect(next['diagnosticCodes'], ['modules.check_failed']);
+  });
+
+  // A handler sends the write down the other of its two paths.
+  for (final (check, crash) in [
+    ('free', false),
+    ('local.stock', false),
+    ('free', true),
+  ]) {
+    test('a hint after a write, gate $check, other failure $crash', () async {
+      final s = await open(
+        'to: filed}',
+        'to: filed, gates: [first]}',
+        'gates: [{id: first, checks: [{id: a, name: $check}]}]\n',
+        crash: crash,
+      );
+      final a = await create(s, 'CITY', parent: await create(s, 'CITY'));
+      await s.write('take', a, agent: author);
+      final filed = await s.write('file', a, agent: author);
+      final warned = (jsonDecode(filed.out) as Fields)['warnings'];
+      expect(
+        '$warned',
+        crash
+            ? 'null'
+            : allOf(contains('"shelf"'), contains('projection_failed')),
+      );
+    });
+  }
+
   test('a check cannot read through the inputs of its sibling', () async {
     var reads = 0;
     Diagnostic? read(ModuleSnapshotContext c) {
@@ -207,16 +344,28 @@ void main() {
         '${alone}gates: [{id: g, checks: [{id: a, name: $name}]}]\n';
     String step(String policy) =>
         alone.replaceFirst('status: checking}', 'status: checking, $policy}');
+    const policy = 'review policy on step "checking"';
+    final skill = utf8.encode('---\nname: rev\ndescription: R.\n---\nR.\n');
+    final attached =
+        '''${alone}skills: [{id: rev, version: "1.0.0", directory: rev, sha256: ${sha256.convert(skill)}}]
+reviewers: [{id: rev, skill: rev, attachments: [{id: a, step: checking, when: always}]}]
+''';
     for (final (yaml, line, user) in [
       (guard('codeReviewVerdict'), 34, 'check "codeReviewVerdict"'),
       (gate('codeReviewRelease'), 44, 'check "codeReviewRelease"'),
-      (step('release: writing'), 23, 'review policy on step "checking"'),
-      (step('selection: default'), 23, 'review policy on step "checking"'),
+      (gate('"!codeReviewRelease"'), 44, 'check "codeReviewRelease"'),
+      (step('release: writing'), 23, policy),
+      (step('selection: default'), 23, policy),
+      (step('choices: [{id: rev}]'), 23, policy),
+      (attached, 23, policy),
       (guard('codeReviewRevise'), 0, ''),
       (gate('needsCodeAcceptance'), 0, ''),
       (step('choices: []'), 0, ''),
     ]) {
-      final load = loadWorkflow(project: source(yaml));
+      final load = loadWorkflow(
+        project: source(yaml),
+        resources: [if (yaml == attached) (name: 'rev/SKILL.md', bytes: skill)],
+      );
       if (line == 0) {
         await load;
         continue;
@@ -227,7 +376,18 @@ void main() {
           'fiction.yaml:$line: [modules.missing_dependency] Module "default" $user',
           'unselected module "cycles"',
         ]),
-        reason: user,
+        reason: '$user $yaml',
+      );
+    }
+    for (final (yaml, owner) in [
+      (guard('codeReviewVerdict'), 'cycles'),
+      (step('release: writing'), 'default'),
+    ]) {
+      await expectLater(
+        loadWorkflow(
+          project: source(yaml.replaceFirst('[default]', '[default, cycles]')),
+        ),
+        _fails(['"checking"', 'Module "$owner" owns this field.']),
       );
     }
   });
@@ -327,11 +487,48 @@ void main() {
       final module = _module(field: inputs, scope: scope);
       await expectLater(
         _load(used, module),
-        missing('fiction.yaml:$line', 'field "'),
+        allOf(
+          missing('fiction.yaml:$line', 'field "'),
+          _fails(['${path}copyRef"']),
+        ),
         reason: scope.name,
       );
-      await expectLater(_load(used, module), _fails(['${path}copyRef"']));
       await _load(yaml, module);
+
+      // A supplied field reaches its validator once, even without a value.
+      for (final (text, decode) in <(String, Object? Function(Object?))>[
+        ('null', (value) => value),
+        ('x', (_) => null),
+      ]) {
+        final seen = <Object?>[];
+        final strict = WorkflowModule(
+          id: 'consumer',
+          fragments: [
+            ModuleFragment(
+              scope: scope,
+              key: 'copyRef',
+              decode: (n) => decode(n.value),
+              validate: (_, _, value) {
+                seen.add(value);
+                return Diagnostic(
+                  location: '',
+                  rule: 'copy.missing',
+                  reason: '',
+                  repair: '',
+                );
+              },
+            ),
+          ],
+        );
+        await _load(yaml, strict);
+        expect(seen, isEmpty, reason: scope.name);
+        await expectLater(
+          _load(used.replaceFirst('copyRef: x', 'copyRef: $text'), strict),
+          _fails(['[copy.missing] fiction.yaml:$line', '${path}copyRef"']),
+          reason: '${scope.name} $text',
+        );
+        expect(seen, [null]);
+      }
     }
   });
 

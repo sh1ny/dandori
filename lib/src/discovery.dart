@@ -562,15 +562,18 @@ void applyModuleDescriptions({
       output = entry.describe(graph, item, id, target);
     } catch (error) {
       throw ModuleProjectionException(
-        Diagnostic(
-          location: target.name,
-          field: entry.moduleId,
-          rule: 'modules.projection_failed',
-          reason:
-              'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
-          repair: moduleCallbackRepair(
-            error,
-            'Fix the module description hook.',
+        markUndeclaredRead(
+          error,
+          Diagnostic(
+            location: target.name,
+            field: entry.moduleId,
+            rule: 'modules.projection_failed',
+            reason:
+                'Module "${entry.moduleId}" description failed for target "${target.name}": $error',
+            repair: moduleCallbackRepair(
+              error,
+              'Fix the module description hook.',
+            ),
           ),
         ),
       );
@@ -946,12 +949,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
             ),
           );
         } on ModuleCheckFailure catch (failure) {
-          if (readMissingActor && hasMultipleEdges) {
+          final undeclared = isUndeclaredRead(failure.diagnostic);
+          if (!undeclared && readMissingActor && hasMultipleEdges) {
             edgeUnknown = true;
             conditional = true;
             continue;
           }
-          if (!edgeUnknown) {
+          if (undeclared || !edgeUnknown) {
             return (
               unmet: failure.diagnostic,
               needsTerminal: needsTerminal,
@@ -1144,6 +1148,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
 
     final blockedForMissingChildren =
         unmet != null &&
+        !isUndeclaredRead(unmet) &&
         _isBlockedForMissingChildren(
           graph: graph,
           id: id,

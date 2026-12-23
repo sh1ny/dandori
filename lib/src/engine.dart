@@ -3242,7 +3242,7 @@ class DandoriEngine {
           generatedChildren: generatedChildren,
           needAfterGraph: needAfterGraph,
           onCommitted: (committed) {
-            final parentHint = committed.preview || committed.afterGraph == null
+            final hint = committed.preview || committed.afterGraph == null
                 ? null
                 : _computeClosedParentHint(
                     afterGraph: committed.afterGraph!,
@@ -3259,8 +3259,8 @@ class DandoriEngine {
               preview: committed.preview,
               note: transition.successNote,
               extraData: extraResultData,
-              parentHint: parentHint,
-              extraWarnings: committed.warnings,
+              parentHint: hint?.parent,
+              extraWarnings: [...committed.warnings, ...?hint?.warnings],
             );
           },
         );
@@ -3995,7 +3995,7 @@ class DandoriEngine {
               generatedChildren: generatedChildren,
               needAfterGraph: needAfterGraph,
               onCommitted: (committed) {
-                final parentHint = committed.afterGraph == null
+                final hint = committed.afterGraph == null
                     ? null
                     : _computeClosedParentHint(
                         afterGraph: committed.afterGraph!,
@@ -4012,8 +4012,8 @@ class DandoriEngine {
                   preview: false,
                   note: freshTransition.successNote,
                   extraData: finalExtraResultData,
-                  parentHint: parentHint,
-                  extraWarnings: committed.warnings,
+                  parentHint: hint?.parent,
+                  extraWarnings: [...committed.warnings, ...?hint?.warnings],
                 );
               },
             );
@@ -4771,25 +4771,30 @@ class DandoriEngine {
     return null;
   }
 
-  ParentGuidance? _computeClosedParentHint({
+  /// The hint for a parent whose last child just closed, or the warnings that
+  /// replace it.
+  ({ParentGuidance? parent, List<Fields> warnings}) _computeClosedParentHint({
     required GraphSnapshot afterGraph,
     required KindSpec kindSpec,
     required String previousStatus,
     required String newStatus,
     required Item savedItem,
   }) {
+    const none = (parent: null, warnings: <Fields>[]);
     if (kindSpec.isClosed(previousStatus) || !kindSpec.isClosed(newStatus)) {
-      return null;
+      return none;
     }
     final parentId = savedItem.fields['parent'] as String?;
-    if (parentId == null) return null;
-    if (!afterGraph.byId.containsKey(parentId)) return null;
+    if (parentId == null) return none;
+    if (!afterGraph.byId.containsKey(parentId)) return none;
     try {
-      return buildWaitingParentGuidanceDetails(afterGraph, parentId);
-    } on ModuleProjectionException {
+      final parent = buildWaitingParentGuidanceDetails(afterGraph, parentId);
+      return (parent: parent, warnings: const []);
+    } on ModuleProjectionException catch (error) {
       // The write has already committed; do not fail a committed write due to
       // an optional post-commit parent hint projection error.
-      return null;
+      if (!isUndeclaredRead(error.diagnostic)) return none;
+      return (parent: null, warnings: [error.diagnostic.toJson()]);
     }
   }
 
