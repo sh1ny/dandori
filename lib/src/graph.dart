@@ -373,12 +373,18 @@ GraphSnapshot analyzeGraph(
         );
       }
 
-      final rootOwner = byId[foundRoot]!.item.fields['owner'];
-      if (rootOwner is String && (replays[id]?.diagnostics.isEmpty ?? false)) {
+      final root = byId[foundRoot]!.item.fields;
+      final rootOwner = root['owner'];
+      // A root that lacks a required owner already has its own diagnostic.
+      final settled =
+          rootOwner is String ||
+          !(workflow.resolveKindForItem(root)?.hasOwner ?? true);
+      if (settled && (replays[id]?.diagnostics.isEmpty ?? false)) {
         final withOwner = inspectRecordIntegrity(
           stored.item,
           codec,
-          planOwner: rootOwner,
+          planOwner: rootOwner is String ? rootOwner : null,
+          rootLoaded: true,
           registry: effectiveRegistry,
         );
         replays[id] = withOwner;

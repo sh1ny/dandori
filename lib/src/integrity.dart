@@ -122,6 +122,7 @@ ReplayResult inspectRecordIntegrity(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  bool rootLoaded = false,
   CheckRegistry? registry,
 }) {
   final effectiveRegistry = resolveRegistryForCodec(codec, registry);
@@ -183,16 +184,19 @@ ReplayResult inspectRecordIntegrity(
     item,
     codec,
     planOwner: planOwner,
+    rootLoaded: rootLoaded,
     registry: effectiveRegistry,
   );
 }
 
 /// Replays the history of a structurally valid [item] using the rules in
-/// [codec.workflow] and [registry].
+/// [codec.workflow] and [registry]. Pass [rootLoaded] once the root of a child
+/// is known, so a missing root owner refuses instead of waiting.
 ReplayResult replayRecordHistory(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  bool rootLoaded = false,
   CheckRegistry? registry,
 }) {
   final effectiveRegistry = resolveRegistryForCodec(codec, registry);
@@ -207,6 +211,7 @@ ReplayResult replayRecordHistory(
       ? item.fields['owner'] as String?
       : planOwner;
   final effectiveAssignee = resolveEffectiveAssignee(item.fields, rootOwner);
+  final awaitingRoot = !kindSpec.isRoot && !rootLoaded;
 
   final diagnostics = <Diagnostic>[];
   final rawHistory = (item.fields['history'] as List).cast<Fields>();
@@ -452,6 +457,7 @@ ReplayResult replayRecordHistory(
         createAuthor: createAuthor,
         planOwner: rootOwner,
         effectiveAssignee: effectiveAssignee,
+        awaitingRoot: awaitingRoot,
       );
       if (actorError != null) {
         fail(
@@ -494,6 +500,7 @@ ReplayResult replayRecordHistory(
         createAuthor: createAuthor,
         planOwner: rootOwner,
         effectiveAssignee: effectiveAssignee,
+        awaitingRoot: awaitingRoot,
       );
       if (actorError != null) {
         fail(
@@ -664,6 +671,7 @@ ReplayResult replayRecordHistory(
       createAuthor: createAuthor,
       planOwner: rootOwner,
       effectiveAssignee: effectiveAssignee,
+      awaitingRoot: awaitingRoot,
     );
     if (actorError != null) {
       fail(
@@ -739,6 +747,7 @@ ReplayResult replayRecordHistory(
         latestPassLocks: latestPassLocks,
         position: pos,
         expectedOwner: rootOwner,
+        awaitingRoot: awaitingRoot,
       );
       if (approvalDiag != null) {
         diagnostics.add(approvalDiag);
@@ -1095,7 +1104,7 @@ bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
 /// owner, then [rootOwner]. Guidance, live writes and replay share this rule.
 ///
 /// The codec refuses either field on a kind that does not allow it. The result
-/// is null only when the root record that decides it is not loaded yet.
+/// is null when the root record is not loaded yet, or has no owner.
 String? resolveEffectiveAssignee(Fields fields, String? rootOwner) =>
     (fields['assignee'] ?? fields['owner'] ?? rootOwner) as String?;
 
@@ -1105,13 +1114,15 @@ String? resolveEffectiveAssignee(Fields fields, String? rootOwner) =>
 /// When a child record is decoded alone, [planOwner] is null because the root
 /// record is not loaded, even if the child stores an owner of its own.
 /// [effectiveAssignee] is null then too, unless the child names an assignee or
-/// owner. Graph validation makes the deferred checks with the root owner.
+/// owner. [awaitingRoot] defers those checks until graph validation. Once the
+/// root is loaded, an owner or assignee that does not exist refuses everyone.
 String? checkActorRole({
   required ActingRole role,
   required ActorPair actor,
   required ActorPair? createAuthor,
   required String? planOwner,
   required String? effectiveAssignee,
+  bool awaitingRoot = false,
 }) {
   final pair = '(${actor.person}, ${actor.agent})';
   switch (role.identity) {
@@ -1131,12 +1142,20 @@ String? checkActorRole({
       if (actor.agent != null) {
         return '${role.label} actions require agent to be null.';
       }
-      if (planOwner != null && actor.person != planOwner) {
+      if (planOwner == null) {
+        return awaitingRoot ? null : 'the root record has no ${role.label}.';
+      }
+      if (actor.person != planOwner) {
         return 'person "${actor.person}" is not the ${role.label} "$planOwner".';
       }
       return null;
     case ActorIdentity.effectiveAssignee:
-      if (effectiveAssignee != null && actor.person != effectiveAssignee) {
+      if (effectiveAssignee == null) {
+        return awaitingRoot
+            ? null
+            : 'the record has no effective ${role.label}.';
+      }
+      if (actor.person != effectiveAssignee) {
         return 'person "${actor.person}" is not the effective ${role.label} "$effectiveAssignee".';
       }
       return null;
@@ -1144,7 +1163,7 @@ String? checkActorRole({
       final isCreator = createAuthor != null && actor == createAuthor;
       final isOwner =
           actor.agent == null &&
-          (planOwner == null || actor.person == planOwner);
+          (planOwner == null ? awaitingRoot : actor.person == planOwner);
       if (!isCreator && !isOwner) {
         return 'actor $pair ${role.neitherText} "$planOwner".';
       }

@@ -134,6 +134,7 @@ Diagnostic? validateApprovalReplay({
   required Map<String, String>? latestPassLocks,
   required int position,
   String? expectedOwner,
+  bool awaitingRoot = false,
 }) {
   final fieldLabel = 'history[$position]';
   final channel = event['channel'];
@@ -281,7 +282,7 @@ Diagnostic? validateApprovalReplay({
     final subjOwner = subject['owner'];
     if (subjOwner is! String ||
         subjOwner.trim().isEmpty ||
-        (expectedOwner != null && subjOwner != expectedOwner) ||
+        (expectedOwner == null ? !awaitingRoot : subjOwner != expectedOwner) ||
         subjOwner != event['person']) {
       return Diagnostic(
         location: id,
