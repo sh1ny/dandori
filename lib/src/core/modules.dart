@@ -58,6 +58,8 @@ class ModuleFragment {
   final ModuleField? scalar;
   final Map<String, ModuleField> fields;
   final Map<String, ModuleField> entryFields;
+
+  /// IDs of the modules this field needs when a workflow supplies it.
   final List<String> depends;
   final Object? Function(ModuleSchemaNode node) decode;
   final Diagnostic? Function(
@@ -207,6 +209,7 @@ class ModuleCheck {
     this.nonNegatable = false,
   });
 
+  /// IDs of the modules this check needs when a guard or gate names it.
   final List<String> depends;
   final Diagnostic? Function(ModuleSnapshotContext ctx)? snapshot;
   final Diagnostic? Function(ModuleReplayContext ctx)? replay;
@@ -222,8 +225,8 @@ class ModuleReadStep {
     this.depends = const [],
   });
 
+  /// IDs of the modules this step needs when a workflow names it.
   final List<String> depends;
-
   final ModuleReadOutput Function(ModuleReadContext ctx) run;
   final String? description;
 }
@@ -275,6 +278,8 @@ class WorkflowModule {
   });
 
   final String id;
+
+  /// IDs of the modules this module always needs.
   final List<String> depends;
   final Map<String, Object? Function(ModuleSchemaNode node)> workflowFields;
   final List<ModuleFragment> fragments;
@@ -422,7 +427,39 @@ List<WorkflowModule> resolveModuleSelection({
 
   void checkDependencies(List<WorkflowModule> selected) {
     final selectedIds = {for (final m in selected) m.id};
+    void checkList(String owner, String user, List<String> depends) {
+      final seen = <String>{};
+      for (final dep in depends) {
+        final problem = !validModuleIdPattern.hasMatch(dep)
+            ? '[modules.invalid_id] $user requires invalid module ID "$dep".'
+            : dep == owner
+            ? '[modules.invalid_id] $user cannot require its own module.'
+            : !seen.add(dep)
+            ? '[modules.duplicate] $user requires module "$dep" more than once.'
+            : null;
+        if (problem != null) {
+          throw FormatException(
+            '${baseDocument.sourceName}:${baseDocument.line}: $problem',
+          );
+        }
+      }
+    }
+
     for (final module in selected) {
+      final owner = 'Module "${module.id}"';
+      checkList(module.id, owner, module.depends);
+      for (final entry in module.checks.entries) {
+        final user = '$owner check "${entry.key}"';
+        checkList(module.id, user, entry.value.depends);
+      }
+      for (final entry in module.readSteps.entries) {
+        final user = '$owner read step "${entry.key}"';
+        checkList(module.id, user, entry.value.depends);
+      }
+      for (final fragment in module.fragments) {
+        final user = '$owner ${fragment.scope.name} field "${fragment.key}"';
+        checkList(module.id, user, fragment.depends);
+      }
       for (final dep in module.depends) {
         if (!selectedIds.contains(dep)) {
           throw FormatException(

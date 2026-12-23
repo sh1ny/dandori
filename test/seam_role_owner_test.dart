@@ -58,74 +58,79 @@ void main() {
       ),
       ('creator-or-owner', owner, [(owner, null), ('casey', author)]),
     ]) {
-      test(
-        '$identity agrees live and on replay '
-        '(own owner: $own, assignable: $assignable, to: $assignee)',
-        () async {
-          final open = await _bind('any', fields);
-          final bound = await _bind(identity, fields);
-          final ownerless = await _bind(identity, fields, owned: false);
-          final s = Project(open);
-          final parent = await create(s, 'CITY');
-          final made = await s.run([
-            ...['create', '--kind', 'article', '--summary', 'Copy'],
-            ...['--person', 'casey', '--agent', author, '--parent', parent],
-            if (assignee != null) ...['--assignee', assignee],
-            ...['--text-file', '-'],
-          ], text: '# Copy\n\n## Desk\n\nCITY\n');
-          final id = data(made)['id'] as String;
-          s.runner = bound;
-          expect(
-            data(await s.run(['show', id]))['command'],
-            contains('--person $hint '),
-          );
-          for (final action in ['take', 'replace', 'import']) {
-            for (final actor in _team) {
-              Future<Project> write(ConfiguredWorkflow runner, int code) async {
-                final copy = Project(runner);
-                copy.store.rows.addAll([
-                  for (final row in s.store.rows)
-                    if (action == 'import' && idOf(row.item) == id)
-                      saved(change(row.item, text: {'Desk': 'ARTS'}), ['Desk'])
-                    else
-                      row,
-                ]);
-                final result = await copy.write(
-                  action,
-                  id,
-                  person: actor.$1,
-                  agent: actor.$2,
-                  text: action == 'replace' ? 'ARTS' : null,
-                  args: [
-                    if (action == 'replace') ...['--section', 'Desk'],
-                  ],
-                  code: code,
-                );
-                if (code != 0) refused(result, 'states.actor');
-                return copy;
-              }
-
-              final code = allowed.contains(actor) ? 0 : 1;
-              await write(bound, code);
-              final history = await write(open, 0);
-              history.runner = bound;
-              final result = await history.run(['check'], code: code);
+      test('$identity agrees live and on replay '
+          '(own owner: $own, assignable: $assignable, to: $assignee)', () async {
+        final open = await _bind('any', fields);
+        final bound = await _bind(identity, fields);
+        final ownerless = await _bind(identity, fields, owned: false);
+        final s = Project(open);
+        final parent = await create(s, 'CITY');
+        final made = await s.run([
+          ...['create', '--kind', 'article', '--summary', 'Copy'],
+          ...['--person', 'casey', '--agent', author, '--parent', parent],
+          if (assignee != null) ...['--assignee', assignee],
+          ...['--text-file', '-'],
+        ], text: '# Copy\n\n## Desk\n\nCITY\n');
+        final id = data(made)['id'] as String;
+        s.runner = bound;
+        expect(
+          data(await s.run(['show', id]))['command'],
+          contains('--person $hint '),
+        );
+        for (final action in ['take', 'replace', 'import']) {
+          for (final actor in _team) {
+            Future<Project> write(ConfiguredWorkflow runner, int code) async {
+              final copy = Project(runner);
+              copy.store.rows.addAll([
+                for (final row in s.store.rows)
+                  if (action == 'import' && idOf(row.item) == id)
+                    saved(change(row.item, text: {'Desk': 'ARTS'}), ['Desk'])
+                  else
+                    row,
+              ]);
+              final result = await copy.write(
+                action,
+                id,
+                person: actor.$1,
+                agent: actor.$2,
+                text: action == 'replace' ? 'ARTS' : null,
+                args: [
+                  if (action == 'replace') ...['--section', 'Desk'],
+                ],
+                code: code,
+              );
               if (code != 0) refused(result, 'states.actor');
+              return copy;
+            }
 
-              // Without a root owner, only the other permitted actors remain.
-              final needsOwner =
-                  identity.endsWith('owner') && actor.$1 == owner ||
-                  identity == 'effective-assignee' && effective == owner;
-              final left = needsOwner ? 1 : code;
-              final orphan = await Project(
-                ownerless,
-                _reroot(history, parent, null),
-              ).run(['check'], code: left);
-              if (left != 0) refused(orphan, 'states.actor');
+            final code = allowed.contains(actor) ? 0 : 1;
+            await write(bound, code);
+            final history = await write(open, 0);
+            history.runner = bound;
+            final result = await history.run(['check'], code: code);
+            if (code != 0) refused(result, 'states.actor');
+
+            // Without a root owner, only the other permitted actors remain.
+            final needsOwner =
+                identity.endsWith('owner') && actor.$1 == owner ||
+                identity == 'effective-assignee' && effective == owner;
+            final left = needsOwner ? 1 : code;
+            final orphan = await Project(
+              ownerless,
+              _reroot(history, parent, null),
+            ).run(['check'], code: left);
+            if (left != 0) refused(orphan, 'states.actor');
+            // An agent is refused before the root loads, so no owner is named.
+            if (left != 0 && identity == 'creator-or-owner') {
+              const refusal = 'is neither the creator nor the root owner';
+              String text(String end) =>
+                  '$refusal${actor.$2 == null ? end : ''}.';
+              if (code != 0) problem(result, text(' "$owner"'));
+              problem(orphan, text(': the root record has no owner'));
             }
           }
-        },
-      );
+        }
+      });
     }
   }
 

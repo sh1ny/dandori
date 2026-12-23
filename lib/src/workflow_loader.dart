@@ -1249,6 +1249,33 @@ class _WorkflowCompiler {
     }
   }
 
+  /// Refuses the registration that [use] activates when a module it [depends]
+  /// on is not selected.
+  void _requireModules(YamlNode use, String user, List<String> depends) {
+    for (final dep in depends) {
+      if (!selectedModules.any((module) => module.id == dep)) {
+        _fail(
+          use,
+          '[modules.missing_dependency] $user requires unselected module "$dep" in "modules" (${(root['modules'] ?? root).location}).',
+        );
+      }
+    }
+  }
+
+  void _requireCheckModules(YamlNode use, String name) {
+    for (final module in selectedModules) {
+      final depends = module.checks[name]?.depends ?? const [];
+      _requireModules(use, 'Module "${module.id}" check "$name"', depends);
+    }
+  }
+
+  void _requireReadStepModules(YamlNode use, String name) {
+    for (final module in selectedModules) {
+      final depends = module.readSteps[name]?.depends ?? const [];
+      _requireModules(use, 'Module "${module.id}" read step "$name"', depends);
+    }
+  }
+
   void _compileScopeFragments({
     required ModuleScope scope,
     required YamlMapNode map,
@@ -1281,6 +1308,12 @@ class _WorkflowCompiler {
           );
         }
         if (!binding.invokeWhenAbsent) continue;
+      } else {
+        _requireModules(
+          node,
+          'Module "${binding.moduleId}" field "$fullPath"',
+          binding.fragment.depends,
+        );
       }
       final location = node?.location ?? '${map.sourceName}:${map.line}';
       if (node != null && binding.fragment.scalar != null) {
@@ -1563,6 +1596,7 @@ class _WorkflowCompiler {
             '[modules.unknown_read_step] readCommands entry "$id" references unknown read step "$step".',
           );
         }
+        _requireReadStepModules(map['step'] ?? map, step);
         final actorRole = _optString(map, 'actorRole');
         if (actorRole != null) {
           if (!_readRoles.contains(actorRole)) {
@@ -2374,6 +2408,7 @@ class _WorkflowCompiler {
               _fail(rmap, 'Duplicate readStep ID "$rsid" in format "$fid".');
             }
             final stepName = _reqString(rmap, 'step');
+            _requireReadStepModules(rmap['step'] ?? rmap, stepName);
             final stepIds = _stringList(
               _reqList(rmap, 'steps'),
               'readStep "$rsid" steps',
@@ -3034,6 +3069,7 @@ class _WorkflowCompiler {
               );
             }
           }
+          _requireCheckModules(cmap, name);
           final params = _optParams(cmap, 'gate "$id" check "$cid"');
           checks.add(
             CheckRefSpec(id: cid, name: name, negated: negated, params: params),
@@ -3265,6 +3301,7 @@ class _WorkflowCompiler {
               '[modules.unknown_check] Transition "$tid" guards entry "$gid" references unknown check "$gname".',
             );
           }
+          _requireCheckModules(gmap, gname);
         }
       }
 

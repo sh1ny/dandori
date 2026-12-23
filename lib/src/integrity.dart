@@ -1165,7 +1165,12 @@ String? checkActorRole({
           actor.agent == null &&
           (planOwner == null ? awaitingRoot : actor.person == planOwner);
       if (!isCreator && !isOwner) {
-        return 'actor $pair ${role.neitherText} "$planOwner".';
+        final ending = planOwner != null
+            ? ' "$planOwner".'
+            : awaitingRoot
+            ? '.'
+            : ': the root record has no owner.';
+        return 'actor $pair ${role.neitherText}$ending';
       }
       return null;
   }

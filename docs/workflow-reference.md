@@ -102,7 +102,7 @@ roles:
 | `effective-assignee` | The record's assignee. If it has none, its own owner, then the root owner. An agent may act for them. |
 | `creator-or-owner` | The person and agent that created the record, or the root owner without an agent. |
 
-If the root record has no owner, `check` refuses `root-owner` actions, accepts only the creator for `creator-or-owner`, and refuses `effective-assignee` actions unless the record has an assignee or an owner of its own.
+If the root record has no owner, `check` refuses `root-owner` actions, accepts only the creator for `creator-or-owner`, and refuses `effective-assignee` actions unless the record has an assignee or an owner of its own. Most other commands do not support a root without an owner yet.
 
 A plain ID such as `auditor` can only label a read command through `actorRole`. Using it as an `actor` fails at load. You can list one of the built-in IDs as a plain ID for the same purpose, but you cannot give it another identity. Each ID may appear once.
 
@@ -135,7 +135,12 @@ Workflow modules are trusted Dart code compiled into the host application. They 
 
 Pass `WorkflowModule` instances to `loadWorkflow(..., modules: [...])` in the Dart host to install modules. The shipped catalog installs `cycles` and `default`.
 
-- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and breaks ties for anchored fields and prime rules in selection order. Every module in a selected module's `depends` must also appear in `modules`; Dandori refuses unlisted dependencies at load with `modules.missing_dependency`.
+- **Explicit selection.** New workflows declare a top-level `modules` list of installed IDs, such as `modules: [desk]`. Dandori loads only the listed modules and breaks ties for anchored fields and prime rules in selection order.
+- **Dependencies.** A module that always needs another module lists its ID in `WorkflowModule.depends`. If only one check, read step or field needs it, list the ID in the `depends` of that `ModuleCheck`, `ModuleReadStep` or `ModuleFragment` instead.
+  - Dandori checks `WorkflowModule.depends` for every selected module, before it applies patches.
+  - It checks the other lists on the patched workflow, before it starts any provider, and only for what the workflow uses. A check is used when a guard or a gate names it. A read step is used when `readCommands` or a format's `readSteps` names it. A field is used when the workflow sets it. A patch can therefore add or remove a requirement.
+  - A required module that is not in `modules` fails with `modules.missing_dependency`. Dandori never adds or reorders modules itself, and two modules may require each other.
+  - An invalid ID or the module's own ID in a list fails with `modules.invalid_id`. A repeated ID fails with `modules.duplicate`. Dandori checks this in every list of a selected module, used or not.
 - **Omitted `modules` versus `modules: []`.** Omitting `modules` in a `schema: 1` workflow keeps the legacy selection `[cycles, default]` so existing v1 workflows load unchanged. Writing `modules: []` selects no modules; the engine runs with core checks only and loads no shipped review rules, read steps or display fields.
 - **Diagnostics.**
   - *Load-time YAML and selection rules* report the source file, line number and offending field, ID or command (plus the module ID when a module owns the field or dependency): `modules.unknown`, `modules.invalid_id`, `modules.duplicate`, `modules.missing_dependency`, `modules.type`, `modules.unknown_field`, `modules.missing_field`, `modules.invalid_value`, `modules.immutable`, `modules.unknown_shape`, `modules.unknown_read_step`, `modules.unknown_check`, `modules.invalid_gate_check`, `modules.unknown_role` and `modules.missing_actor_role`.
