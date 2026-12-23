@@ -2,9 +2,9 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dandori/dandori.dart';
-import 'package:dandori/src/configuration.dart'
-    show WorkflowComposer, composeEffectiveWorkflow;
-import 'package:dandori/src/setup.dart' show loadDiskWorkflow;
+import 'package:dandori/src/configuration.dart' show WorkflowComposer;
+import 'package:dandori/src/setup.dart'
+    show composeDiskWorkflow, loadDiskWorkflow;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 import 'package:dandori/src/test_lock.dart' show validateTestLockPath;
 
@@ -302,7 +302,7 @@ void _appendStepSummary(String? summaryPath, String content) {
 Future<ConfiguredWorkflow> loadCiWorkflow(
   String root,
   ComparisonSource source, {
-  WorkflowComposer compose = composeEffectiveWorkflow,
+  WorkflowComposer compose = composeDiskWorkflow,
 }) async {
   final projectSource = await _readProjectWorkflow(root);
   return loadDiskWorkflow(

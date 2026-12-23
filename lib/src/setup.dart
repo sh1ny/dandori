@@ -236,6 +236,21 @@ Future<WorkflowSource> rereadDiskSkillResource(
   return (name: resourcePath, bytes: bytes);
 }
 
+/// Composes an effective workflow for disk hosts (CLI, setup, CI) using the
+/// shipped module catalog with no extra modules, matching [loadWorkflow].
+EffectiveWorkflow composeDiskWorkflow({
+  WorkflowSource? project,
+  String? projectDiskPath,
+  List<WorkflowSource> patches = const [],
+  List<String> patchDiskPaths = const [],
+}) => composeEffectiveWorkflow(
+  project: project,
+  projectDiskPath: projectDiskPath,
+  patches: patches,
+  patchDiskPaths: patchDiskPaths,
+  modules: const [],
+);
+
 /// Composes the effective workflow once, discovers its disk skill resources,
 /// and compiles the configured workflow runner.
 Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
@@ -245,7 +260,7 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
   ComparisonSource? comparison,
   Map<String, String> plugins = const {},
   String? projectRoot,
-  WorkflowComposer compose = composeEffectiveWorkflow,
+  WorkflowComposer compose = composeDiskWorkflow,
   Future<List<WorkflowSource>> Function(
     List<BoundDiskSkillResource> boundResources,
   )?
@@ -291,7 +306,7 @@ Future<Result> runSetupCommand({
   WorkflowSource? projectSource,
   String? projectDiskPath,
   List<({WorkflowSource source, String fullPath})> patches = const [],
-  WorkflowComposer compose = composeEffectiveWorkflow,
+  WorkflowComposer compose = composeDiskWorkflow,
 }) async {
   final jsonRequested = arguments.contains('--json');
   final dryRun = arguments.contains('--dry-run');
