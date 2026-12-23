@@ -102,6 +102,8 @@ roles:
 | `effective-assignee` | The record's assignee. If it has none, its own owner, then the root owner. An agent may act for them. |
 | `creator-or-owner` | The person and agent that created the record, or the root owner without an agent. |
 
+If the root record has no owner, `check` refuses `root-owner` actions, accepts only the creator for `creator-or-owner`, and refuses `effective-assignee` actions unless the record has an assignee or an owner of its own.
+
 A plain ID such as `auditor` can only label a read command through `actorRole`. Using it as an `actor` fails at load. You can list one of the built-in IDs as a plain ID for the same purpose, but you cannot give it another identity. Each ID may appear once.
 
 Changing a role's identity in a workflow that has records also changes how `check` reads their history. An old action then fails if its actor does not satisfy the new identity.
