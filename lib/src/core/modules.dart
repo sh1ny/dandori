@@ -119,13 +119,15 @@ class ModuleSnapshotContext {
     required this.graph,
     required this.id,
     required this.action,
-    this.actor,
-  });
+    ActorPair? actor,
+  }) : _actor = actor;
 
   final ModuleGraphView graph;
   final String id;
   final String action;
-  final ActorPair? actor;
+  final ActorPair? _actor;
+
+  ActorPair? get actor => _actor;
 }
 
 /// Read-only history-replay input passed to [ModuleCheck.replay].
