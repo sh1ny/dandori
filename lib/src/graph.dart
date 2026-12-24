@@ -128,9 +128,10 @@ class GraphSnapshot {
   /// Why nobody can run [transition] on [id], or null when somebody can.
   Diagnostic? refusalForEveryone(String id, TransitionSpec transition) {
     final identity = transition.actor.identity;
-    final missing =
+    final unassigned =
         identity == ActorIdentity.effectiveAssignee &&
-            effectiveAssigneeOf(id) == null
+        effectiveAssigneeOf(id) == null;
+    final missing = unassigned
         ? 'the record has no effective ${transition.actor.label}'
         : effectiveOwnerOf(id) == null &&
               (identity == ActorIdentity.rootOwner ||
@@ -143,7 +144,9 @@ class GraphSnapshot {
         field: 'person',
         rule: 'states.actor',
         reason: 'Nobody can run "${transition.action}" on "$id": $missing.',
-        repair: 'Change the workflow so that the root has an owner or the step needs none.',
+        repair: unassigned
+            ? 'Use a record created with an assignee, if its kind allows one, or give the step another role.'
+            : 'Change the workflow so that the root has an owner or the step needs none.',
       );
     }
     if (_terminalIsClosed(id, transition) &&

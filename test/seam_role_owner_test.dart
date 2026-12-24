@@ -35,9 +35,10 @@ Future<ConfiguredWorkflow> _bind(
   String identity,
   String fields, {
   bool owned = true,
+  String guard = 'reviewVerdict',
 }) => loadPress(
   yaml:
-      '${newsroom.replaceFirst('initial: assembling', 'initial: assembling\n        hasOwner: $owned').replaceFirst('[editor, publisher]', '[editor, {id: copyist, identity: $identity}]').replaceFirst('actor: author', 'actor: copyist').replaceFirst('actor: assignee', 'actor: copyist').replaceFirst('        allowsAssignee: true\n', '$fields        import: {steps: [queued], actor: copyist, requiredFields: [sections]}\n')}evidenceFields:\n  - {id: sections, kind: orderedSectionList}\n',
+      '${newsroom.replaceFirst('name: reviewVerdict', 'name: $guard').replaceFirst('initial: assembling', 'initial: assembling\n        hasOwner: $owned').replaceFirst('[editor, publisher]', '[editor, {id: copyist, identity: $identity}]').replaceFirst('actor: author', 'actor: copyist').replaceFirst('actor: assignee', 'actor: copyist').replaceFirst('        allowsAssignee: true\n', '$fields        import: {steps: [queued], actor: copyist, requiredFields: [sections]}\n')}evidenceFields:\n  - {id: sections, kind: orderedSectionList}\n',
 );
 
 /// An article casey made with [agent], certified and ready to take, under
@@ -298,18 +299,20 @@ void main() {
     }
   }
 
-  for (final (identity, agent, person, who, by) in [
-    ('creator-or-owner', author, 'casey', 'casey', ' --agent "$author"'),
-    ('creator-or-owner', null, 'casey', 'casey', ''),
-    ('creator-or-owner', null, 'Casey Jones', '"Casey Jones"', ''),
-    ('any', null, 'casey', '<copyist>', ''),
+  for (final (identity, agent, person, who, by, typed) in [
+    ('creator-or-owner', author, 'casey', 'casey', ' --agent "$author"', false),
+    ('creator-or-owner', null, 'casey', 'casey', '', false),
+    ('creator-or-owner', null, 'casey', 'casey', '', true),
+    ('creator-or-owner', null, 'Casey Jones', '"Casey Jones"', '', false),
+    ('any', null, 'casey', '<copyist>', '', false),
   ]) {
     test('plain hints work without a root owner '
-        '($identity, $person, $agent)', () async {
+        '($identity, $person, $agent, typed: $typed)', () async {
       final yaml = await _bind(
         identity,
         '        allowsAssignee: true\n',
         owned: false,
+        guard: typed ? 'terminalConfirm' : 'reviewVerdict',
       );
       final s = Project(yaml);
       final id = await makeItem(
@@ -319,9 +322,10 @@ void main() {
         person: person,
         agent: agent,
       );
+      final note = typed ? '; must confirm at a terminal' : '';
       final exact = switch ((identity, agent)) {
         ('any', _) => '',
-        (_, null) => 'copyist only ($person; --agent is forbidden): ',
+        (_, null) => 'copyist only ($person; --agent is forbidden$note): ',
         _ => 'copyist only ($person through agent "$author"): ',
       };
       final next =
@@ -336,6 +340,10 @@ void main() {
         expect(plain, contains(next));
         expect(plain, isNot(contains('null')));
       }
+      if (!typed) return;
+      final route = await primeRoute(s, id, 'sam');
+      expect((route['requiredPerson'], route['terminal']), (person, true));
+      expect(route['argv'], containsAllInOrder(['--person', person]));
     });
   }
 
