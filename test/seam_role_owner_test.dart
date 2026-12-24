@@ -1,3 +1,4 @@
+import 'support/approval_owner.dart' show filled, primeRoute;
 import 'support/seam_press.dart';
 
 const _team = [
@@ -212,5 +213,33 @@ void main() {
     );
     final result = await ownerless.run(['check'], code: 1);
     refused(result, 'history.approval_subject');
+  });
+
+  test('a root keeps its own terminal rule and hint', () async {
+    final yaml =
+        '${newsroom.replaceFirst('[editor, publisher]', '[editor, {id: anyone, identity: any}]').replaceFirst('canHaveChildrenIn: [assembling]', 'canHaveChildrenIn: [assembling]\n        lockedSections: [desk]').replaceFirst('  - {id: printed,', '  - {id: checked, formatRef: edition-v1, status: checked}\n  - {id: printed,').replaceFirst('  - id: publish\n', '''  - id: certify
+    command: certify
+    actor: anyone
+    requiredFields: [seal]
+    lockEffect: computeAndSet
+    edges: [{id: seal, from: assembling, to: checked}]
+  - id: publish
+''').replaceFirst('''actor: owner
+    edges: [{id: print, from: assembling''', '''actor: anyone
+    approvals: [{id: tty, provider: terminal}]
+    edges: [{id: print, from: checked''')}evidenceFields:\n  - {id: seal, kind: locksMap}\n';
+    final s = Project(await loadPress(yaml: yaml));
+    final id = await create(s, 'CITY');
+    await s.write('certify', id);
+    expect(
+      data(await s.run(['show', id]))['command'],
+      'dandori publish $id --person <anyone> --revision ${s.revision(id)}',
+    );
+    final next = await primeRoute(s, id, 'sam');
+    expect((next['requiredPerson'], next['terminal']), ('sam', true));
+    expect((next['inspect'] as Fields)['argv'], [id]);
+    s.answer = 'publish $id';
+    await s.run([next['command'] as String, ...filled(next['argv'])]);
+    await s.run(['check']);
   });
 }
