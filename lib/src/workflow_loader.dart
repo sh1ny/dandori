@@ -1369,7 +1369,8 @@ class _WorkflowCompiler {
             ? node[badKey]
             : binding.fragment.patchableIdList &&
                   named != null &&
-                  named.startsWith(fullPath)
+                  (named.startsWith('$fullPath[') ||
+                      named.startsWith('$fullPath.'))
             ? _walk(map, named.substring(fullPath.length - key.length)).node
             : null;
         final at = badNode?.location ?? location;

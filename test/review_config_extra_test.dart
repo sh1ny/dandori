@@ -1,14 +1,17 @@
 import 'support/planning.dart';
 
 /// Declares an editable `roster` at [scope].
-WorkflowModule _press(ModuleScope scope) => WorkflowModule(
+WorkflowModule _press(
+  ModuleScope scope, {
+  Object? Function(ModuleSchemaNode node)? decode,
+}) => WorkflowModule(
   id: 'press',
   fragments: [
     ModuleFragment(
       scope: scope,
       key: 'roster',
       patchableIdList: true,
-      decode: (node) => node.value,
+      decode: decode ?? (node) => node.value,
     ),
   ],
 );
@@ -44,4 +47,52 @@ void main() {
       ]);
     });
   }
+
+  // The step, its list and the patched value all start on different lines.
+  for (final (field, location) in [
+    ('steps[id=checking].roster[1].desk', 'team.yaml:8:'),
+    ('steps[id=checking].rosterTotal', 'fiction.yaml:25:'),
+  ])
+    test('a decoder that reports $field points at $location', () async {
+      const step =
+          '  - {id: checking, formatRef: chapter-v1, status: checking}';
+      expect(chapter, contains(step));
+      await expectLater(
+        loadWorkflow(
+          project: source(
+            '${chapter.replaceFirst(step, """  - id: checking
+    roster:
+      - {id: a, desk: city}
+    formatRef: chapter-v1
+    status: checking""")}modules: [press]\n',
+          ),
+          modules: [
+            _press(
+              ModuleScope.step,
+              decode: (node) => Diagnostic(
+                location: node.location,
+                field: field,
+                rule: 'press.bad',
+                reason: 'Bad.',
+                repair: 'Fix it.',
+              ),
+            ),
+          ],
+          patches: [
+            layer("""  - op: append
+    path: "steps[id=checking].roster"
+    value:
+      id: b
+      desk: 5"""),
+          ],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('[press.bad] $location'),
+          ),
+        ),
+      );
+    });
 }
