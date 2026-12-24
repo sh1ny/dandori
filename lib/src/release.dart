@@ -2,7 +2,6 @@
 /// deterministic recovery for workflows that release tasks from a locked root.
 library;
 
-import 'core/checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
@@ -11,60 +10,6 @@ import 'types.dart';
 import 'core/workflow.dart';
 
 const String releaseReceiptKey = 'release';
-
-/// Gate check `belowAcceptanceMinimum`: passes when the submitted proposal's
-/// effective risk rank is strictly below the pinned acceptanceMinimum rank.
-Diagnostic? checkBelowAcceptanceMinimum(SnapshotCheckContext ctx) {
-  final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
-  if (policyState == null || policyState.pinnedPolicy == null) {
-    return Diagnostic(
-      location: ctx.id,
-      rule: 'proposal.policy_missing',
-      reason: 'Item "${ctx.id}" has no pinned proposal policy.',
-      repair: 'Submit the proposal before passing.',
-    );
-  }
-  final minRank = policyState.pinnedPolicy!['acceptanceMinimumRank'] as int;
-  if (policyState.maxRank < minRank) {
-    return null;
-  }
-  return Diagnostic(
-    location: ctx.id,
-    rule: 'proposal.acceptance_required',
-    reason:
-        '"${kindSpec.name}" "${ctx.id}" risk "${policyState.maxLevel}" (rank ${policyState.maxRank}) reaches acceptanceMinimum "${policyState.pinnedPolicy!['acceptanceMinimum']}" (rank $minRank) and requires owner acceptance.',
-    repair: 'Pass into owner acceptance and confirm as owner.',
-  );
-}
-
-/// Prompt augmentation for owner acceptance of a rated proposal: displays the
-/// effective risk, pinned acceptance minimum, and ordered workflow sources.
-PromptAugmentResult augmentAcceptWithProposalPolicy(PromptAugmentContext ctx) {
-  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
-  if (policyState == null || policyState.pinnedPolicy == null) {
-    return (promptSection: null, extraResultData: const <String, Object?>{});
-  }
-  final ap = policyState.pinnedPolicy!;
-  final buf = StringBuffer()
-    ..writeln(
-      'Proposal risk: ${policyState.maxLevel} (rank ${policyState.maxRank})',
-    )
-    ..writeln(
-      'Pinned acceptance minimum: ${ap['acceptanceMinimum']} (rank ${ap['acceptanceMinimumRank']})',
-    );
-  final sources = (ap['sources'] as List?)?.whereType<Fields>().toList();
-  if (sources != null && sources.isNotEmpty) {
-    buf.writeln('Policy sources:');
-    for (final s in sources) {
-      buf.writeln('  - ${s['name']} (${s['sha256']})');
-    }
-  }
-  return (
-    promptSection: buf.toString(),
-    extraResultData: <String, Object?>{'acceptancePolicy': ap},
-  );
-}
 
 /// Finds the committed history event carrying a `release` receipt on [item].
 ({Fields event, Fields release})? findReleaseReceipt(Item item) {
@@ -428,21 +373,12 @@ Diagnostic? _buildSourceDriftDiagnostic(
   String rootId,
   Fields event,
 ) {
-  final policyState = proposalPolicyStateOf(graph, rootId);
-  final rawPinned = policyState?.pinnedPolicy?['sources'];
-  if (rawPinned is! List || rawPinned.isEmpty) return null;
-
-  final pinned = <({String name, String sha256})>[];
-  for (final raw in rawPinned) {
-    if (raw is Map<String, Object?> &&
-        raw['name'] is String &&
-        raw['sha256'] is String) {
-      pinned.add((
-        name: raw['name'] as String,
-        sha256: raw['sha256'] as String,
-      ));
-    }
-  }
+  final pinned =
+      graph.replays[rootId]?.state.values
+          .whereType<PinnedWorkflowSources>()
+          .firstOrNull
+          ?.pinnedWorkflowSources ??
+      const [];
   if (pinned.isEmpty) return null;
 
   final loaded = graph.workflow.policySources;

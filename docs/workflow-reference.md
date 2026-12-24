@@ -104,13 +104,62 @@ Dandori reports these errors before it reads skill files or starts a provider. I
 
 A Dart host that builds its own `Workflow` must supply the decoded map, with all six keys, in `scopedExtensions` under `default`, `testLock` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and put the `testLockManifest` guard on one transition of that format. If the IDs differ, the guard has no setting and validation fails with `test_lock.invalid_binding`.
 
+### Proposal acceptance
+
+The shipped `default` module owns the optional `acceptanceMinimum` value on a format. It names the level from `levels` at which a proposal needs the owner's acceptance. A proposal below that level can be released by its review alone.
+
+```yaml
+formats:
+  - id: change-v1
+    acceptanceMinimum: medium
+```
+
+Each format version has its own value. A record uses the value of the version it was created with, even after `createFormat` names a newer version. The first submission seals the level, its rank and the workflow sources in the record. Later submissions keep that seal. If the workflow then sets a level with a higher rank, submission stops with `proposal.policy_drift`. A lower one has no effect on the sealed record.
+
+The owner's `accept` counts as approval only if its transition has the `proposalAcceptancePolicy` guard. `grantsChildren: true` alone lets the record create child records and approves nothing.
+
+This matters for every action with an edge whose gate has the `needsCodeAcceptance` check, whatever the action's name. The check passes when the risk is at or above the sealed level and the owner has approved neither the proposal, through a guarded `accept`, nor the code. In earlier versions any step that granted children made it fail. In a workflow without the guard:
+
+- The gated edge is now taken. In the shipped layout, `submit-code` moves the record to `awaiting-code-acceptance` until the owner accepts the code. Earlier versions skipped that step and refused the submission with `code_review.acceptance_required`.
+- Any other action, such as `block`, now succeeds through its gated edge. Earlier versions used a later edge, or refused the action with `workflow.gate_unmet` if there was none.
+- An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken. The action uses the next edge from the same step that applies. If a `restoreBeforeBlock` edge comes before that edge, Dandori refuses the action with `states.transition`, so list the restore edge last.
+
+`submit-code` also works in two layouts where earlier versions refused it with `code_review.acceptance_required`. In one, an edge behind the negated check comes before the edge to the waiting step. In the other, the record's own step has edges with the check, but the first edge with it starts from a different step. In both, a submission at or above the sealed level now moves to the waiting step. This includes a proposal that review alone released and whose code later reaches the sealed level. Records that earlier versions accepted stay valid.
+
+If only other steps have edges with the check, `submit-code` at or above the sealed level is still refused with `code_review.acceptance_required`, unless it moves to the same step as the first of those edges. Put the check on the edges of the record's own step too. Give the edge to the waiting step a gate with `needsCodeAcceptance`, and list the edge to review after it.
+
+To make the first `accept` count as approval, bind the guard to it:
+
+```yaml
+guards:
+  - {id: proposal-acceptance-policy, name: proposalAcceptancePolicy}
+```
+
+Without the `default` module the key is unknown, unless another selected module declares it with its own rules. If a workflow without `default` sets it, remove the setting, select `default`, or declare the field in your own module.
+
+A patch can `set` the value on an existing format, also when the format omits it or holds a single value of the wrong type. It cannot create the format, replace a list or map, append to the value or remove it. Dandori checks the type in every operation, so remove a bad one even if a later operation repairs the value or removes the format.
+
+| Error | Cause |
+| --- | --- |
+| `modules.type` | The value is not a string. This includes `null`. |
+| `modules.immutable` | A patch tries to append to the value or remove it. |
+| `modules.unknown_field` | No selected module declares the key. |
+| `proposal.invalid_minimum` | The value is blank or is not a level ID in `levels`. In a Dart host it can also be `null` or another value that is not a string. |
+| `proposal.acceptance_minimum_missing` | A transition with the `proposalPolicy` guard ran on a format without the value. The workflow still loads. |
+
+Dandori checks every format version when it loads the workflow, even if no transition uses the value, and before it reads skill files or starts a provider. The errors name the format path. Set the value to a declared level ID, exactly as written there.
+
+A module callback that may read `default` settings gets the level ID at the format path, or `null` when the format has none. Do not use `null` to detect whether `default` is selected.
+
+A Dart host that builds its own `Workflow` must supply the level ID in `scopedExtensions` under `default`, `acceptanceMinimum` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs on every format version. If the IDs differ, Dandori still checks the value but no format uses it. To set no threshold, leave the path out. Do not supply `null`.
+
 ## Steps and transitions
 
 `steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
 
 `transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. `actor` names a [role](#roles). Use a guard such as `distinctReviewer` when a reviewer must be independent.
 
-- `edges[]`: give each edge an `id`, `from` step and `to` step, or use `restoreBeforeBlock: true` instead of `to`. The first eligible edge wins. `gates` lists gate IDs. `loop` names a counter in `loops[]` with `id` and positive integer `limit`. Every cycle needs a bound.
+- `edges[]`: give each edge an `id`, `from` step and `to` step, or use `restoreBeforeBlock: true` instead of `to`. The first eligible edge wins. List a `restoreBeforeBlock` edge after all `to` edges of the same step. Dandori refuses a move along a `to` edge listed after it with `states.transition`. An edge without gates must come last, so each `to` edge before the restore edge needs a gate. `gates` lists gate IDs. `loop` names a counter in `loops[]` with `id` and positive integer `limit`. Every cycle needs a bound.
 - `gates[].checks[]`: each gate has an `id` and ordered checks. Each check has `id`, handler `name` and optional scalar `params` mapping. All must pass. Quote a negated name such as `"!desk.closed"`. False can select a later edge; a handler error stops the operation. Transition `guards[]` use the same binding fields and can refuse the write.
 - `requiredFields` and `bootstrapExtraFields` list evidence IDs. `lockEffect` is `none`, `computeAndSet`, `clear` or `retain`. `verdictRole` is `pass` or `request`. `writesSections` lists writable section IDs; `adviceSection` selects the destination for advice.
 - `setsBlocked`, `recordsAuthorship` and `grantsChildren` mark special effects. `suggest: false` hides an action from suggestions. `successNote` supplies a message. `approvals[]` pairs a channel `id` with its `provider`.
@@ -287,7 +336,14 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `Workflow.reviewersForStep(stepId)` | Filter the `workflow.extension('default', 'reviewers')` list for entries whose `attachments` list contains a map with `att['step'] == stepId` |
 | `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
 | `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
+| `KindSpec.acceptanceMinimum` (and constructor param) | `workflow.extension('default', 'acceptanceMinimum', path: 'kinds[id=<kind>].formats[id=<format>]')` (level ID, see [Proposal acceptance](#proposal-acceptance)) |
+| `ReplayResult.hasProposalAcceptance` | For approval, `proposalPolicyStateOf(graph, id)?.ownerAccepted` from `modules/default/proposal_policy.dart`. For permission to create child records, `ReplayResult.hasGrantedChildren` |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
+
+These internal names moved to `lib/src/modules/default/proposal_policy.dart`, so change the import:
+
+- From `triage.dart`: `proposalPolicyStateKey`, `ProposalPolicyReplayState`, `proposalPolicyStateFor` and `proposalPolicyStateOf`.
+- From `release.dart`: `checkBelowAcceptanceMinimum` and `augmentAcceptWithProposalPolicy`.
 
 ## Skills
 

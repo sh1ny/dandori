@@ -30,6 +30,7 @@ class ReplayCheckContext {
     required this.transition,
     required this.statusEntryPosition,
     required this.state,
+    this.statusBeforeLatestBlock,
     this.registry,
   });
 
@@ -49,6 +50,7 @@ class ReplayCheckContext {
   final TransitionSpec transition;
   final int? statusEntryPosition;
   final Map<String, Object?> state;
+  final String? statusBeforeLatestBlock;
   final CheckRegistry? registry;
 }
 

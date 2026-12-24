@@ -1,5 +1,4 @@
 import 'codec.dart';
-import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
 import 'core/workflow.dart';
@@ -459,33 +458,6 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
   }
 
   return null;
-}
-
-/// Replay state key for pinned proposal acceptance policy and retained risk
-/// floor.
-const String proposalPolicyStateKey = 'proposalPolicy';
-
-/// Replay state for pinned proposal acceptance policy and retained risk floor.
-class ProposalPolicyReplayState {
-  int maxRank = 0;
-  String? maxLevel;
-  List<String> levelSources = const [];
-  Fields? pinnedPolicy;
-  bool ownerAccepted = false;
-}
-
-ProposalPolicyReplayState proposalPolicyStateFor(Map<String, Object?> state) =>
-    state.putIfAbsent(proposalPolicyStateKey, ProposalPolicyReplayState.new)
-        as ProposalPolicyReplayState;
-
-ProposalPolicyReplayState? proposalPolicyStateOf(
-  GraphSnapshot graph,
-  String id,
-) {
-  final replay = graph.replays[id];
-  if (replay == null) return null;
-  final raw = replay.state[proposalPolicyStateKey];
-  return raw is ProposalPolicyReplayState ? raw : null;
 }
 
 const Set<String> validReviewSeverities = {

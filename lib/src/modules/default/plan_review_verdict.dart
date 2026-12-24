@@ -14,6 +14,7 @@ import '../../triage.dart';
 import '../../types.dart';
 import '../../core/workflow.dart';
 import 'open_questions.dart';
+import 'proposal_policy.dart';
 
 const String reviewStateKey = 'review';
 const String reviewCycleStateKey = 'reviewCycle';
@@ -1649,7 +1650,7 @@ TransitionPrepareResult prepareProposalPolicy(TransitionPrepareContext ctx) {
     sources.add('floor:$effectiveLevel');
   }
 
-  final minLevelId = kindSpec.acceptanceMinimum;
+  final minLevelId = acceptanceMinimumOf(workflow, kindSpec);
   if (minLevelId == null) {
     return fail(
       'proposal.acceptance_minimum_missing',

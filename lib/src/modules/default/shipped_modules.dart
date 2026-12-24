@@ -11,7 +11,6 @@ import '../../discovery.dart'
         waitingTargetTransitionOf;
 import '../../graph.dart';
 import '../../integrity.dart';
-import '../../release.dart';
 import '../../test_lock.dart';
 import '../../triage.dart';
 import '../../types.dart';
@@ -21,6 +20,7 @@ import 'lock_config.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';
 import 'plan_review_verdict.dart';
+import 'proposal_policy.dart';
 import 'review_config.dart';
 
 const List<String> v1DefaultModuleIds = ['cycles', 'default'];
@@ -248,13 +248,18 @@ final List<RegisteredPrimeRule> _shippedDefaultPrimeRules = [
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
   workflowFields: const {'reviewers': parseReviewersWorkflowField},
-  fragments: [...shippedDefaultFragments, testLockFragment],
+  fragments: [
+    ...shippedDefaultFragments,
+    testLockFragment,
+    acceptanceMinimumFragment,
+  ],
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
   internalWorkflowValidators: [
     validateReviewersAndPolicy,
     (workflow, _) => validateVerdictRoleUniqueness(workflow),
     (workflow, _) => validateTestLockBindings(workflow),
+    (workflow, _) => validateAcceptanceMinimums(workflow),
   ],
   internalDescriptions: _shippedDefaultDescriptions,
   internalPrimeRules: _shippedDefaultPrimeRules,

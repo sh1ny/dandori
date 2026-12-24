@@ -17,6 +17,7 @@ import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
 import 'core/workflow.dart';
+import 'modules/default/proposal_policy.dart';
 
 const String codeReviewStateKey = 'codeReview';
 
@@ -95,6 +96,9 @@ class CodeReviewReplayState {
   bool hasSubmitted = false;
   bool codeAccepted = false;
 
+  /// Set once a submission entered a step that earlier versions refused.
+  bool leftOldTarget = false;
+
   CodeReviewReplayState copy() {
     final clone = CodeReviewReplayState()
       ..pinnedBase = pinnedBase
@@ -115,7 +119,8 @@ class CodeReviewReplayState {
       ..currentRound = currentRound
       ..batchRound = batchRound
       ..hasSubmitted = hasSubmitted
-      ..codeAccepted = codeAccepted;
+      ..codeAccepted = codeAccepted
+      ..leftOldTarget = leftOldTarget;
     for (final entry in openBlockersByRole.entries) {
       clone.openBlockersByRole[entry.key] = List<Fields>.from(entry.value);
     }
@@ -1249,9 +1254,11 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
     ..clear()
     ..addAll(reviewers.whereType<Fields>());
 
-  // Offline check: if this transition declares a needsCodeAcceptance gate edge
-  // and the submission reaches the pinned acceptance minimum without prior
-  // owner acceptance, the event must route to that gate edge's destination.
+  // Offline check: a submission that reaches the pinned acceptance minimum
+  // without prior owner acceptance must take an edge from the record's own
+  // status that needsCodeAcceptance leaves open. Earlier versions let the first
+  // gated edge decide, whatever its source or negation. Its target stays valid
+  // while they would accept the record so far.
   final rawProposalState = ctx.state[proposalPolicyStateKey];
   if (rawProposalState is ProposalPolicyReplayState &&
       rawProposalState.pinnedPolicy != null &&
@@ -1259,28 +1266,50 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
       !st.codeAccepted) {
     final minRank = rawProposalState.pinnedPolicy!['acceptanceMinimumRank'];
     if (minRank is int && rank >= minRank) {
-      String? expectedHoldStatus;
+      List<CheckRefSpec> checksOf(EdgeSpec edge) => [
+        for (final gate in edge.gates) ...?ctx.workflow.gates[gate]?.checks,
+      ];
+      bool isOwn(CheckRefSpec check) => check.name == 'needsCodeAcceptance';
+      final oldTarget = ctx.transition.edges
+          .where((e) => e.toStatus != null && checksOf(e).any(isOwn))
+          .firstOrNull
+          ?.toStatus;
+      final events = (ctx.item.fields['history'] as List).cast<Fields>();
+      final from = events[ctx.position - 2]['to'] as String;
+      final to = ctx.event['to'] as String;
+      final open = <String>[];
+      var skipped = false;
       for (final edge in ctx.transition.edges) {
-        final usesGate = edge.gates.any((gid) {
-          final gate = ctx.workflow.gates[gid];
-          return gate != null &&
-              gate.checks.any((c) => c.name == 'needsCodeAcceptance');
-        });
-        if (usesGate && edge.toStatus != null) {
-          expectedHoldStatus = edge.toStatus;
-          break;
+        if (edge.fromStatus != from) continue;
+        final target = edge.restoreBeforeBlock
+            ? ctx.statusBeforeLatestBlock
+            : edge.toStatus;
+        final checks = checksOf(edge);
+        if (checks.any((c) => isOwn(c) && c.negated)) {
+          skipped = true;
+          continue;
         }
+        // The check chose this edge, directly or by closing a negated one.
+        if (target != null &&
+            (skipped || checks.any(isOwn) || target == oldTarget)) {
+          open.add(target);
+        }
+        // The record does not store what other checks said, so a later edge
+        // stays open even if the live gate would never reach it.
+        if (checks.every(isOwn)) break;
       }
-      if (expectedHoldStatus != null && ctx.event['to'] != expectedHoldStatus) {
+      final old = to == oldTarget && !st.leftOldTarget;
+      if (oldTarget != null && !old && !open.contains(to)) {
         return Diagnostic(
           location: ctx.id,
           field: '${ctx.fieldLabel}.to',
           rule: 'code_review.acceptance_required',
           reason:
-              'submit-code at rank $rank reached acceptance minimum $minRank without prior owner acceptance and must route to "$expectedHoldStatus".',
+              'submit-code at rank $rank reached acceptance minimum $minRank without prior owner acceptance and must route to "${open.firstOrNull ?? oldTarget}".',
           repair: 'Hold the raised submission for owner acceptance.',
         );
       }
+      if (oldTarget != null && to != oldTarget) st.leftOldTarget = true;
     }
   }
 
@@ -3434,12 +3463,9 @@ Diagnostic? checkNeedsCodeAcceptance(SnapshotCheckContext ctx) {
       repair: 'Proceed directly to code review.',
     );
   }
-  final replay = ctx.graph.replays[ctx.id];
   final codeState = codeReviewStateOf(ctx.graph, ctx.id);
   final alreadyAccepted =
-      (replay?.hasProposalAcceptance ?? false) ||
-      policyState.ownerAccepted ||
-      (codeState?.codeAccepted ?? false);
+      policyState.ownerAccepted || (codeState?.codeAccepted ?? false);
   if (alreadyAccepted) {
     return Diagnostic(
       location: ctx.id,
