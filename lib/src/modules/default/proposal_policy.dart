@@ -41,7 +41,7 @@ Diagnostic? validateAcceptanceMinimums(Workflow workflow) {
         : value.trim().isEmpty
         ? 'must not be blank'
         : workflow.levelById(value) == null
-        ? '"$value" is not a declared level'
+        ? 'is "$value", which is not a declared level'
         : null;
     if (problem == null) continue;
     final path = _formatPath(kind);

@@ -4103,7 +4103,7 @@ class _WorkflowCompiler {
           if (diag.location.contains('.') &&
               field != null &&
               node.containsKey(field)) {
-            _failAt(node.sourceName, node.lineOf(field), message);
+            _failAt(node[field]!.sourceName, node.lineOf(field), message);
           }
           _fail(node, message);
         }
