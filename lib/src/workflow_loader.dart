@@ -150,7 +150,6 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
-  'acceptanceMinimum',
   'minWork',
   'maxWork',
   'generatedChildKind',
@@ -638,7 +637,6 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
-    required this.acceptanceMinimum,
     required this.minWork,
     required this.maxWork,
     required this.generatedChildKind,
@@ -667,7 +665,6 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
-  final String? acceptanceMinimum;
   final int? minWork;
   final int? maxWork;
   final String? generatedChildKind;
@@ -2481,14 +2478,6 @@ class _WorkflowCompiler {
           }
         }
 
-        final acceptanceMinimum = _optString(fmap, 'acceptanceMinimum');
-        if (acceptanceMinimum != null &&
-            !levelsById.containsKey(acceptanceMinimum)) {
-          _fail(
-            fmap['acceptanceMinimum']!,
-            'Format "$fid" acceptanceMinimum "$acceptanceMinimum" is not a declared level.',
-          );
-        }
         final minWork = _optInt(fmap, 'minWork');
         final maxWork = _optInt(fmap, 'maxWork');
         if (minWork != null && minWork < 1) {
@@ -2553,7 +2542,6 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
-          acceptanceMinimum: acceptanceMinimum,
           minWork: minWork,
           maxWork: maxWork,
           generatedChildKind: generatedChildKind,
@@ -3823,7 +3811,6 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
-          acceptanceMinimum: pf.acceptanceMinimum,
           minWork: pf.minWork,
           maxWork: pf.maxWork,
           generatedChildKind: pf.generatedChildKind,
@@ -3875,7 +3862,6 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
-        acceptanceMinimum: primary.acceptanceMinimum,
         minWork: primary.minWork,
         maxWork: primary.maxWork,
         generatedChildKind: primary.generatedChildKind,

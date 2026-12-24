@@ -104,6 +104,36 @@ Dandori reports these errors before it reads skill files or starts a provider. I
 
 A Dart host that builds its own `Workflow` must supply the decoded map, with all six keys, in `scopedExtensions` under `default`, `testLock` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and put the `testLockManifest` guard on one transition of that format. If the IDs differ, the guard has no setting and validation fails with `test_lock.invalid_binding`.
 
+### Proposal acceptance
+
+The shipped `default` module owns the optional `acceptanceMinimum` value on a format. It names the level from `levels` at which a proposal needs the owner's acceptance. A proposal below that level can be released by its review alone.
+
+```yaml
+formats:
+  - id: change-v1
+    acceptanceMinimum: medium
+```
+
+Each format version has its own value. A record uses the value of the version it was created with, even after `createFormat` names a newer version. The first submission seals the level, its rank and the workflow sources in the record. Later submissions keep that seal. If the workflow then sets a level with a higher rank, submission stops with `proposal.policy_drift`. A lower one has no effect on the sealed record.
+
+Without the `default` module the key is unknown, unless another selected module declares it with its own rules. If a workflow without `default` sets it, remove the setting, select `default`, or declare the field in your own module.
+
+A patch can `set` the value on an existing format, also when the format omits it or holds a single value of the wrong type. It cannot create the format, replace a list or map, append to the value or remove it. Dandori checks the type in every operation, so remove a bad one even if a later operation repairs the value or removes the format.
+
+| Error | Cause |
+| --- | --- |
+| `modules.type` | The value is not a string. This includes `null`. |
+| `modules.immutable` | A patch tries to append to the value or remove it. |
+| `modules.unknown_field` | No selected module declares the key. |
+| `proposal.invalid_minimum` | The value is blank or is not a level ID in `levels`. In a Dart host it can also be a value that is not a string. |
+| `proposal.acceptance_minimum_missing` | A transition with the `proposalPolicy` guard ran on a format without the value. The workflow still loads. |
+
+Dandori checks every format version when it loads the workflow, even if no transition uses the value, and before it reads skill files or starts a provider. The errors name the format path. Set the value to a declared level ID, exactly as written there.
+
+A module callback that may read `default` settings gets the level ID at the format path, or `null` when the format has none. Do not use `null` to detect whether `default` is selected.
+
+A Dart host that builds its own `Workflow` must supply the level ID in `scopedExtensions` under `default`, `acceptanceMinimum` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs on every format version. If the IDs differ, Dandori treats the value as missing.
+
 ## Steps and transitions
 
 `steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
@@ -287,6 +317,7 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `Workflow.reviewersForStep(stepId)` | Filter the `workflow.extension('default', 'reviewers')` list for entries whose `attachments` list contains a map with `att['step'] == stepId` |
 | `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
 | `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
+| `KindSpec.acceptanceMinimum` (and constructor param) | `workflow.extension('default', 'acceptanceMinimum', path: 'kinds[id=<kind>].formats[id=<format>]')` (level ID, see [Proposal acceptance](#proposal-acceptance)) |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 
 ## Skills
