@@ -24,6 +24,7 @@ final RegExp validEvidenceFieldIdPattern = RegExp(
   r'^[a-z][A-Za-z0-9]*(?:-[a-z0-9]+)*$',
 );
 final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
+final RegExp _definitionSegmentPattern = RegExp(r'^(\w+)\[id=([^\]]+)\]$');
 final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
 const Set<String> _reservedMetadataFields = {
@@ -1365,10 +1366,10 @@ class _WorkflowCompiler {
         final badNode = node is YamlMapNode && badKey != null
             ? node[badKey]
             : binding.fragment.patchableIdList &&
+                  node != null &&
                   named != null &&
-                  (named.startsWith('$fullPath[') ||
-                      named.startsWith('$fullPath.'))
-            ? _walk(map, named.substring(fullPath.length - key.length)).node
+                  named.startsWith(fullPath)
+            ? _deepestNode(node, named.substring(fullPath.length))
             : null;
         final at = badNode?.location ?? location;
         final diagLoc = decoded.location == location
@@ -4104,10 +4105,11 @@ class _WorkflowCompiler {
               '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}';
           final field = diag.field;
           // A full path names a bad value, which leads its definition.
-          final definitionPath = '${diag.location}.';
-          if (field != null && field.startsWith(definitionPath)) {
+          if (field != null && field.startsWith('${diag.location}.')) {
+            final end = field.lastIndexOf('.');
+            final holder = _definitionNode(field.substring(0, end));
             _fail(
-              _walk(node, field.substring(definitionPath.length)).node,
+              holder?[field.substring(end + 1)] ?? holder ?? node,
               '[${diag.rule}] ${node.location}: field "$field": ${diag.reason} Repair: ${diag.repair}',
             );
           }
@@ -4131,28 +4133,39 @@ class _WorkflowCompiler {
   /// Returns the mapping a definition path names, such as `steps[id=draft]` or
   /// `kinds[id=plan].formats[id=plan-v1]`, or null when there is none.
   YamlMapNode? _definitionNode(String path) {
-    final (:node, :found) = _walk(root, path);
-    return found && node is YamlMapNode ? node : null;
+    var node = root;
+    for (final segment in path.split('.')) {
+      final match = _definitionSegmentPattern.firstMatch(segment);
+      final list = match == null ? null : node[match[1]!];
+      if (list is! YamlListNode) return null;
+      final found = list.items.whereType<YamlMapNode>().where((item) {
+        final id = item['id'];
+        return id is YamlScalarNode && id.value == match![2];
+      }).firstOrNull;
+      if (found == null) return null;
+      node = found;
+    }
+    return node;
   }
 
-  /// Follows [path] down from [start] and returns the deepest node it reaches.
-  /// Keys and IDs may contain dots or brackets, so each step takes the longest
-  /// name in the tree that the rest of the path starts with.
-  ({YamlNode node, bool found}) _walk(YamlMapNode start, String path) {
-    YamlNode node = start;
+  /// Returns the deepest node that [path], such as `[1].desk`, reaches inside
+  /// [value]. Keys and IDs may contain dots or brackets, so each step takes the
+  /// longest name in the document that the rest of the path starts with.
+  YamlNode _deepestNode(YamlNode value, String path) {
+    var node = value;
     var rest = path;
     while (true) {
       final children = switch (node) {
         YamlMapNode(:final entries) => [
-          for (final entry in entries.entries) (entry.key, entry.value),
+          for (final entry in entries.entries) ('.${entry.key}', entry.value),
         ],
         YamlListNode(:final items) => [
           for (final (index, item) in items.indexed) ...[
             ('[$index]', item),
             if (item case YamlMapNode(
-              entries: {'id': YamlScalarNode(:final value)},
+              entries: {'id': YamlScalarNode(value: final String id)},
             ))
-              ('[id=$value]', item),
+              ('[id=$id]', item),
           ],
         ],
         _ => const <(String, YamlNode)>[],
@@ -4166,11 +4179,9 @@ class _WorkflowCompiler {
           next = child;
         }
       }
-      if (next == null) return (node: node, found: false);
+      if (next == null) return node;
       node = next.$2;
       rest = rest.substring(next.$1.length);
-      if (rest.isEmpty) return (node: node, found: true);
-      if (rest.startsWith('.')) rest = rest.substring(1);
     }
   }
 

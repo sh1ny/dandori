@@ -68,6 +68,7 @@ void main() {
     (list, 'roster[id=d[0]].desk', 'fiction.yaml:29:'),
     (list, 'rosterTotal', 'fiction.yaml:25:'),
     (map, 'roster.desk', 'fiction.yaml:26:'),
+    (map, 'roster.desktop', 'fiction.yaml:25:'),
   ])
     test('a decoder that reports $field points at $location', () async {
       const step =
@@ -141,4 +142,83 @@ ${' ' * indent}"$key": 5"""),
           );
         },
       );
+
+  test('an unknown key above the valid key it starts with is found', () async {
+    await expectLater(
+      loadWorkflow(
+        patches: [
+          layer("""  - op: append
+    path: reviewers
+    value:
+      id: spare
+      "skill.typo": 5
+      skill: dandori-security
+      attachments: []"""),
+        ],
+      ),
+      diagnosed('[modules.unknown_field] team.yaml:8:'),
+    );
+  });
+
+  // Another module's field may have a name that looks like a path.
+  for (final (scope, key, valid, bad) in [
+    (
+      ModuleScope.workflow,
+      'kinds[id=change]',
+      'acceptanceMinimum: medium',
+      'acceptanceMinimum: missing',
+    ),
+    (
+      ModuleScope.kind,
+      'formats[id=change-v1]',
+      'acceptanceMinimum: medium',
+      'acceptanceMinimum: missing',
+    ),
+    (
+      ModuleScope.workflow,
+      'reviewers[0]',
+      'skill: dandori-correctness',
+      'skill: 5',
+    ),
+    (
+      ModuleScope.workflow,
+      'reviewers[id=correctness]',
+      'skill: dandori-correctness',
+      'skill: missing',
+    ),
+  ])
+    test('a field named $key does not hide the line of $bad', () async {
+      final text = utf8
+          .decode(bundledWorkflowBytes)
+          .replaceAll('\r\n', '\n')
+          .replaceFirst(valid, bad)
+          .replaceFirst(
+            scope == ModuleScope.kind ? '  - id: change\n' : '\nkinds:\n',
+            scope == ModuleScope.kind
+                ? '  - id: change\n    "$key": 5\n'
+                : '\n"$key": 5\nkinds:\n',
+          );
+      final lines = text.split('\n');
+      expect(lines.where((line) => line.contains('"$key": 5')), hasLength(1));
+      final line = lines.indexWhere((line) => line.trim() == bad) + 1;
+      expect(line, isPositive);
+      await expectLater(
+        loadWorkflow(
+          project: source('${text}modules: [cycles, default, press]\n'),
+          modules: [
+            WorkflowModule(
+              id: 'press',
+              fragments: [
+                ModuleFragment(
+                  scope: scope,
+                  key: key,
+                  decode: (node) => node.value,
+                ),
+              ],
+            ),
+          ],
+        ),
+        diagnosed('fiction.yaml:$line:'),
+      );
+    });
 }
