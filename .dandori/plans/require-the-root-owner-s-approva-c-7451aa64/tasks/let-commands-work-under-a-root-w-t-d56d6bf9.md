@@ -2,7 +2,7 @@
 format: 3
 id: "t-d56d6bf9eacdf976d6c75aac2d65f976"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Let commands work under a root without an owner and refuse steps nobody can run. Meet the Acceptance bullets marked Ownerless, plus Both."
 assignee: "sh1ny"
 parent: "c-7451aa64ad439e4b6d79d982ce531ee5"
@@ -11,8 +11,9 @@ design: ["c-7451aa64ad439e4b6d79d982ce531ee5#context","c-7451aa64ad439e4b6d79d98
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-24T00:45:56Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T01:07:28Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T01:20:31Z","reason":"Built in 7a721f8 with review fixes in 669dbc0. ownerless_root_test 12/12 and seam_role_owner_test 66/66 pass locally. CI on 669dbc0 is green on Ubuntu and Windows, macOS waits for a runner: https://github.com/sh1ny/dandori/actions/runs/51480722907. That run skips the locked suite because this task was still open."}
 complexity: "involved"
-seal: {"metadata":"a13d56af2e2a52737685e6468a11e6423c0e7506d7f9ece5778db871cef69131","structure":"49456194b6540d11ee10f8703bcb90579e1bee99475329479c76b701dc1a3175","Triage":"be1fd3f57f47fd8e1c9c4137e6a06f27862836526ff6b044e8b4d3da71998421","Design detail":"2525647598b7bf6b856082a13e7db185020212c94038697dadaeda427281f0f7","Work":"99c7cbafa95ba14f505329e1f75495216bac78367444ffa323a177c886de9d4a","Acceptance":"de9658d9a8bb7421e28bb6d0e44aedaa297204e9c8af18e230e8ff301afe077d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"19c8d9b732ee5f649f5045fb03471d586b3a74d3c1b41589afa6cf1d4ccefe50","structure":"49456194b6540d11ee10f8703bcb90579e1bee99475329479c76b701dc1a3175","Triage":"be1fd3f57f47fd8e1c9c4137e6a06f27862836526ff6b044e8b4d3da71998421","Design detail":"2525647598b7bf6b856082a13e7db185020212c94038697dadaeda427281f0f7","Work":"99c7cbafa95ba14f505329e1f75495216bac78367444ffa323a177c886de9d4a","Acceptance":"de9658d9a8bb7421e28bb6d0e44aedaa297204e9c8af18e230e8ff301afe077d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Let commands work under a root without an owner and refuse steps nobody can run. Meet the Acceptance bullets marked Ownerless, plus Both.
 
