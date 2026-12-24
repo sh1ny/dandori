@@ -217,27 +217,45 @@ void main() {
   }
 
   // Only a terminal can approve hold, declared before the named step. The edits
-  // let both complete the article unsuggested, or make take wait for a check.
+  // let both complete the article unsuggested, make take wait for a check, move
+  // hold to another status, or add a step that starts in the given status.
   const done = (
     'to: editing}]',
     'to: editing}, {id: end, from: queued, to: filed}]\n    suggest: false',
   );
   const waits = ('desk: CITY', 'desk: ARTS');
-  for (final (actor, wire, before, edit, step, code) in [
-    ('assignee', true, 'take', ('', ''), 'take', null),
-    ('assignee', true, 'file', ('', ''), 'take', null),
-    ('assignee', true, 'take', done, 'take', null),
-    ('assignee', true, 'take', waits, 'take', null),
-    ('anyone', true, 'take', ('', ''), 'hold', 'approval.unavailable'),
-    ('assignee', false, 'take', ('', ''), null, 'states.actor'),
-    ('assignee', false, 'take', done, null, 'states.actor'),
+  const away = ('held, from: checked', 'held, from: queued');
+  String extra(String id, String from, [String to = 'editing']) =>
+      '  - id: $id\n    command: $id\n    actor: anyone\n'
+      '    edges: [{id: $id, from: $from, to: $to}]\n';
+  final early = (
+    '{id: held, from: checked, to: editing}]\n',
+    '{id: held, from: checked, to: editing}, '
+        '{id: kin, from: queued, to: editing}]\n${extra('early', 'queued')}',
+  );
+  final end = (
+    '  - id: take\n',
+    '${extra('early', 'queued', 'filed')}  - id: take\n',
+  );
+  final late = ('  - id: file\n', '${extra('late', 'checked')}  - id: file\n');
+  for (final (actor, wire, before, edits, step, code) in [
+    ('assignee', true, 'take', [], 'take', null),
+    ('assignee', true, 'file', [], 'take', null),
+    ('assignee', true, 'take', [done], 'take', null),
+    ('assignee', true, 'take', [waits], 'take', null),
+    ('assignee', true, 'take', [early], 'take', null),
+    ('assignee', true, 'take', [done, end], 'take', null),
+    ('assignee', true, 'take', [away], 'take', null),
+    ('assignee', true, 'take', [late, waits], 'late', null),
+    ('anyone', true, 'take', [away], 'take', null),
+    ('anyone', true, 'take', [], 'hold', 'approval.unavailable'),
+    ('assignee', false, 'take', [], null, 'states.actor'),
+    ('assignee', false, 'take', [done], null, 'states.actor'),
   ]) {
     test('a step nobody can run is no choice '
-        '($step before $before, $code, ${edit.$2})', () async {
-      final yaml = notedYaml(approvedYaml('assignee', wire: wire));
-      final (s, id, _) = await _sealed(
-        yaml
-            .replaceFirst('  - id: $before\n', '''
+        '($step before $before, $code, $edits)', () async {
+      var yaml = notedYaml(approvedYaml('assignee', wire: wire))
+          .replaceFirst('  - id: $before\n', '''
   - id: hold
     command: hold
     actor: $actor
@@ -245,16 +263,18 @@ void main() {
     edges: [{id: held, from: checked, to: editing}]
   - id: $before
     guards: [{id: matching, name: reviewVerdict}]
-''')
-            .replaceAll(edit.$1, edit.$2),
-      );
+''');
+      for (final (from, to) in edits) {
+        yaml = yaml.replaceAll(from, to);
+      }
+      final (s, id, _) = await _sealed(yaml);
       String? action(Object? hint) => (hint as String?)?.split(' ')[1];
       final shown = data(await s.run(['show', id]))['command'];
-      expect(action(shown), edit == done ? null : step);
+      expect(action(shown), edits.contains(done) ? null : step);
       final route = await primeRoute(s, id, 'sam');
       expect(
         (route['diagnosticCodes'] as List).contains('states.actor'),
-        step == null && edit != done,
+        step == null && !edits.contains(done),
       );
       final inspect = route['inspect'] as Fields?;
       final request = await s.run([
@@ -262,15 +282,21 @@ void main() {
         ...(inspect?['argv'] as List? ?? [id]).cast<String>(),
       ], code: code == null ? 0 : 1);
       if (code != null) refused(request, code);
-      final ready = step != null && edit != waits;
+      // A first step that somebody can run elsewhere still decides for next.
+      final elsewhere = actor == 'anyone' && edits.contains(away);
+      final waiting = edits.singleOrNull == waits;
+      final ready = step != null && !waiting && !elsewhere;
       expect(data(await s.run(['next']))['id'], ready ? id : null);
       final other = data(await s.run(['next', '--person', 'sam']))['reason'];
       expect('$other'.contains('"hold"'), step == null);
       final plan = await create(s, 'CITY');
       await makeItem(s, 'article', parent: plan, assignee: 'casey');
-      final early = data(await s.run(['next', '--plan', plan]));
+      final open = data(await s.run(['next', '--plan', plan]));
       final forSam = await s.run(['next', '--plan', plan, '--person', 'sam']);
-      expect(early['reason'], data(forSam)['reason']);
+      if (open['id'] == null) {
+        expect(open['reason'], data(forSam)['reason']);
+        if (waiting) expect(open['reason'], other);
+      }
       final note = await makeItem(s, 'note', parent: id);
       final parent = data(await s.write('keep', note))['parent'] as Fields?;
       expect(action(parent?['command']), step);

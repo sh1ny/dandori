@@ -165,16 +165,33 @@ class GraphSnapshot {
     return null;
   }
 
-  /// The [steps] on [id] that somebody can run and that start where the first
-  /// one starts, or only the first when there are none.
+  /// The [steps] on [id] that somebody can run, or only the first when there
+  /// are none. If nobody can run the first, those from the current status win,
+  /// and one that waits for a check comes after the others.
   List<TransitionSpec> runnable(String id, List<TransitionSpec> steps) {
     final usable = [
       for (final t in steps)
-        if (t.from.any(steps.first.from.contains) &&
-            refusalForEveryone(id, t) == null)
-          t,
+        if (refusalForEveryone(id, t) == null) t,
     ];
-    return usable.isEmpty ? steps.take(1).toList() : usable;
+    if (usable.firstOrNull == steps.firstOrNull) return usable;
+    final here = usable.where((t) => t.from.contains(statusOf(id)));
+    if (here.isNotEmpty) {
+      bool waits(TransitionSpec t) => t.checks.any(
+        (name) =>
+            runSnapshotForRead(
+              registry.lookup(name),
+              SnapshotCheckContext(graph: this, id: id, action: t.action),
+            ) !=
+            null,
+      );
+      return [
+        for (final last in [false, true])
+          ...here.where((t) => waits(t) == last),
+      ];
+    }
+    return usable.isEmpty || steps.first.from.contains(statusOf(id))
+        ? [steps.first]
+        : usable;
   }
 
   /// The step that makes [id] active, if its kind has one.
