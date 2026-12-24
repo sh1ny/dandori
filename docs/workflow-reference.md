@@ -80,13 +80,18 @@ The changed-line count also feeds the `changedLines` raise rules. In the default
 
 A format with `testLock` needs exactly one transition with the `testLockManifest` guard. A transition with `testLockManifest`, `testLockGrant` or `testLockUpgrade` needs `testLock` on its own format version, and `testLockGrant` also needs `approvalPurpose`. The guards `ancestorTestLocked` and `testLocked` need no setting on their own format.
 
-A patch can `set` each of the six keys, including one the map omits. It cannot add or remove the map.
+Without the `default` module these three guard names carry no pairing rules, and a custom module can use them for its own checks. To use real test locks, select `default` and its guards.
+
+A patch can `set` each of the six keys, including one that the map omits or that holds a value of the wrong type. It cannot create, replace or remove the map. Dandori checks each operation, so remove a bad one even if a later operation removes the format.
 
 | Error | Cause |
 | --- | --- |
 | `modules.missing_field`, `modules.unknown_field`, `modules.type` | A required key is missing, a key is unknown, or a value has the wrong type. |
+| `modules.immutable` | A patch tries to replace the map, append to it or remove one of its keys. |
 | `test_lock.invalid_policy` | A value has the right type but is not allowed, such as a blank marker or a limit below 1. |
 | `test_lock.invalid_binding` | The setting and its guards do not match. The error names the format or the transition. |
+
+A module callback that may read `default` settings gets the decoded map at the format path, or `null` when the format has none.
 
 Dandori reports these errors before it reads skill files or starts a provider. In a workflow with several faults, fix the reported one and load again.
 

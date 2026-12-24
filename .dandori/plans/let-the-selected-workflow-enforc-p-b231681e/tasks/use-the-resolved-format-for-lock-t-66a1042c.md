@@ -2,7 +2,7 @@
 format: 2
 id: "t-66a1042c345d993fa690782b12ca11c2"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Use the resolved format for lock and comparison proofs"
 parent: "s-59d31c8129db8301d7444070b1f85c41"
 depends: ["t-43f2b421d4c78fe4e8d000782096db31"]
@@ -11,8 +11,9 @@ history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-23T23:19:08Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-24T00:08:45Z","section":"Work"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T00:42:24Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T00:49:36Z","reason":"Built in 6a7fa39. seam_lock_proof passes 17 of 17 and seam_lock_format 55 of 55. Replay against d797516 has zero differences over 1123 prefixes. CI run 51475748066 passed on Ubuntu and Windows; macOS was waiting for a runner. https://github.com/sh1ny/dandori/actions/runs/51475748066"}
 complexity: "complex"
-seal: {"metadata":"c1fc13754a72cf92b314dcce04daf17cfd8320d7ba76133ba6016f4786d3e133","structure":"0d2cdaaa9376921a3b52bfdc378fd804d1d13e6e188033788b99bb5c91157fc7","Triage":"b802f8497e0014a3d2923152a668cb351fe81fb7842e009b9ccac3d7ddcc7005","Design detail":"5e2b4d3bae2943d021b849ae531fea61f331407c812465063e658477bbb1b50c","Work":"640798a12a5878638b6a867c107d2bd91d251d00e93f93d7c7983a6c46f51fe9","Acceptance":"58fcbc79a2a0f541c156f90f73031f777f3da407a3fa35d056dd36f4bbe1d178","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"c8cdda52157dcc66cd6681730758e002a30bf71b9174fc9fd1f3ae4339f106a9","structure":"0d2cdaaa9376921a3b52bfdc378fd804d1d13e6e188033788b99bb5c91157fc7","Triage":"b802f8497e0014a3d2923152a668cb351fe81fb7842e009b9ccac3d7ddcc7005","Design detail":"5e2b4d3bae2943d021b849ae531fea61f331407c812465063e658477bbb1b50c","Work":"640798a12a5878638b6a867c107d2bd91d251d00e93f93d7c7983a6c46f51fe9","Acceptance":"58fcbc79a2a0f541c156f90f73031f777f3da407a3fa35d056dd36f4bbe1d178","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Use the resolved format for lock and comparison proofs
 
