@@ -2,15 +2,16 @@
 format: 2
 id: "t-32f79b51a50be83df97dec1a83892316"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Fold proposal approval and expose pinned sources for repair"
 parent: "s-661aab8b734996b3dc62544ac3c6f889"
 depends: ["t-9f50a5111d30c9ac4cd6108253611a25"]
 design: ["p-f7ca24966485a4e2ff8e4191f41e290e#context","p-f7ca24966485a4e2ff8e4191f41e290e#decisions","p-f7ca24966485a4e2ff8e4191f41e290e#modules","p-f7ca24966485a4e2ff8e4191f41e290e#interactions","p-f7ca24966485a4e2ff8e4191f41e290e#state","p-f7ca24966485a4e2ff8e4191f41e290e#recovery","p-f7ca24966485a4e2ff8e4191f41e290e#changes","p-f7ca24966485a4e2ff8e4191f41e290e#split","p-f7ca24966485a4e2ff8e4191f41e290e#limits","p-f7ca24966485a4e2ff8e4191f41e290e#recheck","p-f7ca24966485a4e2ff8e4191f41e290e#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-24T04:00:42Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T05:43:02Z"}
 complexity: "complex"
-seal: {"metadata":"e09f5368d5193dc7829e32b8aa197bb8ed49ed11a09b3006d7dc9e45905614db","structure":"e507897c452654bc5e4706e4c51401fefcc6a2d25b109187f5d1fafa638ccf86","Triage":"3ce4b92f7f29851fb87e44ef61744f2b301c45608cc72f084d39483d12993c54","Design detail":"b47208fff0a938b13ed0ce0316b6641c3bcc9341e4b65c9bb554103ffee0526c","Work":"d68a1f93905820882bfcf659280314448b8d5df9462c465a64eed139e68d9420","Acceptance":"abb2e39c3a3221cf52e8031faf019c9ceae57f1629abf34f0889e23133c95d9c","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"5b1ec635fe50553c2f42e3fcedfc8c186c70e31c3bb5a61e0189ec8e16cdc974","structure":"e507897c452654bc5e4706e4c51401fefcc6a2d25b109187f5d1fafa638ccf86","Triage":"3ce4b92f7f29851fb87e44ef61744f2b301c45608cc72f084d39483d12993c54","Design detail":"b47208fff0a938b13ed0ce0316b6641c3bcc9341e4b65c9bb554103ffee0526c","Work":"d68a1f93905820882bfcf659280314448b8d5df9462c465a64eed139e68d9420","Acceptance":"abb2e39c3a3221cf52e8031faf019c9ceae57f1629abf34f0889e23133c95d9c","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Fold proposal approval and expose pinned sources for repair
 

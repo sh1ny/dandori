@@ -85,6 +85,13 @@ void main() {
     );
   });
 
+  test('a valid threshold does not hide a later bad one', () async {
+    await expectLater(
+      _validateHost({_v1: 'low', _v2: 'absent'}),
+      _refuses(_v2),
+    );
+  });
+
   test('a Dart threshold for an unknown format is still validated', () async {
     const gone = 'kinds[id=chapter].formats[id=gone]';
     await _validateHost({gone: 'low'});
