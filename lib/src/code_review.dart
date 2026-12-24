@@ -647,7 +647,8 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   // can be excluded from size raise rules when declared by the format.
   Fields? testLockProof;
   final sizeExcludedPaths = <String>{};
-  if (kindSpec.testLock != null) {
+  final lockPolicy = testLockPolicyOf(workflow, kindSpec);
+  if (lockPolicy != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
         lockState?.manifestPosition == null ||
@@ -675,7 +676,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       );
     }
     testLockProof = verified.proof;
-    if (kindSpec.testLock!.excludeLockedFromSize) {
+    if (lockPolicy.excludeLockedFromSize) {
       final lockedFiles = (lockState.manifest!['files'] as List).cast<Fields>();
       for (final f in lockedFiles) {
         final p = f['path'];
@@ -1948,7 +1949,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
 
   final isPass = verdictRole == VerdictRole.pass;
   Fields? passTestLockProof;
-  if (isPass && kindSpec.testLock != null) {
+  if (isPass && testLockPolicyOf(ctx.graph.workflow, kindSpec) != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
         lockState?.manifestPosition == null ||
@@ -3172,7 +3173,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
   Fields? passTestLockProof;
   Fields? testedTestLockProof;
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock != null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
         lockState?.manifestPosition == null ||

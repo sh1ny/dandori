@@ -2,7 +2,7 @@
 format: 2
 id: "t-66a1042c345d993fa690782b12ca11c2"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Use the resolved format for lock and comparison proofs"
 parent: "s-59d31c8129db8301d7444070b1f85c41"
 depends: ["t-43f2b421d4c78fe4e8d000782096db31"]
@@ -10,8 +10,9 @@ design: ["p-b231681eeca32feb60a5f7092b291df2#context","p-b231681eeca32feb60a5f70
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-23T23:19:08Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-24T00:08:45Z","section":"Work"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T00:42:24Z"}
 complexity: "complex"
-seal: {"metadata":"6b2d95f6f80c8eab20f950dbdd0863079870574538169eb19287a5a92e300e32","structure":"0d2cdaaa9376921a3b52bfdc378fd804d1d13e6e188033788b99bb5c91157fc7","Triage":"b802f8497e0014a3d2923152a668cb351fe81fb7842e009b9ccac3d7ddcc7005","Design detail":"5e2b4d3bae2943d021b849ae531fea61f331407c812465063e658477bbb1b50c","Work":"640798a12a5878638b6a867c107d2bd91d251d00e93f93d7c7983a6c46f51fe9","Acceptance":"58fcbc79a2a0f541c156f90f73031f777f3da407a3fa35d056dd36f4bbe1d178","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"c1fc13754a72cf92b314dcce04daf17cfd8320d7ba76133ba6016f4786d3e133","structure":"0d2cdaaa9376921a3b52bfdc378fd804d1d13e6e188033788b99bb5c91157fc7","Triage":"b802f8497e0014a3d2923152a668cb351fe81fb7842e009b9ccac3d7ddcc7005","Design detail":"5e2b4d3bae2943d021b849ae531fea61f331407c812465063e658477bbb1b50c","Work":"640798a12a5878638b6a867c107d2bd91d251d00e93f93d7c7983a6c46f51fe9","Acceptance":"58fcbc79a2a0f541c156f90f73031f777f3da407a3fa35d056dd36f4bbe1d178","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Use the resolved format for lock and comparison proofs
 

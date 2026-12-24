@@ -13,7 +13,6 @@ import 'core/modules.dart';
 import 'engine.dart';
 import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
-import 'test_lock.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 import 'yaml_subset.dart';
@@ -1362,9 +1361,16 @@ class _WorkflowCompiler {
         );
       }
       if (decoded is Diagnostic) {
+        // Point at the declared key the diagnostic names, when it is present.
+        final named = decoded.field;
+        final badKey = binding.fragment.fields.keys
+            .where((name) => named == '$fullPath.$name')
+            .firstOrNull;
+        final badNode = node is YamlMapNode ? node[badKey ?? ''] : null;
+        final at = badNode?.location ?? location;
         final diagLoc = decoded.location == location
-            ? location
-            : '$location (${decoded.location})';
+            ? at
+            : '$at (${decoded.location})';
         final diagField = (decoded.field == null || decoded.field == key)
             ? 'field "$fullPath"'
             : 'field "$fullPath" (${decoded.field})';
@@ -3815,7 +3821,6 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
-          testLock: _testLockSpec(pk.id, pf.id),
           acceptanceMinimum: pf.acceptanceMinimum,
           minWork: pf.minWork,
           maxWork: pf.maxWork,
@@ -3868,7 +3873,6 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
-        testLock: primary.testLock,
         acceptanceMinimum: primary.acceptanceMinimum,
         minWork: primary.minWork,
         maxWork: primary.maxWork,
@@ -3994,24 +3998,6 @@ class _WorkflowCompiler {
       stepsById: stepsById,
       gateNodesById: gateNodes,
       transitions: parsedTransitions,
-    );
-  }
-
-  TestLockSpec? _testLockSpec(String kindId, String formatId) {
-    final raw =
-        _scopedExtensions[testLockModuleId]?[testLockPolicyKey]?[testLockFormatPath(
-          kindId,
-          formatId,
-        )];
-    if (raw is! Map<String, Object?>) return null;
-    final policy = TestLockPolicy(raw);
-    return TestLockSpec(
-      directory: policy.directory,
-      marker: policy.marker,
-      maxFiles: policy.maxFiles,
-      maxFileBytes: policy.maxFileBytes,
-      maxTotalBytes: policy.maxTotalBytes,
-      excludeLockedFromSize: policy.excludeLockedFromSize,
     );
   }
 

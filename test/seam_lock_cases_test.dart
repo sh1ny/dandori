@@ -27,4 +27,46 @@ void main() {
       ),
     );
   });
+
+  for (final (label, limit, patches) in [
+    ('the workflow', '\n          maxFiles: 0', <WorkflowSource>[]),
+    (
+      'a patch',
+      '',
+      [
+        layer(
+          '  - {op: set, path: "kinds[id=chapter].formats[id=chapter-v1]'
+          '.testLock.maxFiles", value: 0}',
+        ),
+      ],
+    ),
+  ]) {
+    test('a bad limit is reported on its own line in $label', () async {
+      final text = '${chapter}modules: [default]\n'
+          .replaceFirst('initial: writing', '''initial: writing
+        testLock:
+          directory: test
+          marker: PENDING$limit''')
+          .replaceFirst('command: submit', '''command: submit
+    guards: [{id: seal, name: testLockManifest}]''');
+      final file = patches.isEmpty ? 'fiction.yaml' : 'team.yaml';
+      final expected = patches.isEmpty
+          ? text.split('\n').indexWhere((l) => l.contains('maxFiles')) + 1
+          : 4;
+      await expectLater(
+        loadWorkflow(project: source(text), patches: patches),
+        throwsA(
+          isA<FormatException>().having(
+            (e) =>
+                RegExp(r'\w+\.yaml:\d+')
+                    .allMatches(e.message)
+                    .map((m) => m[0])
+                    .toSet(),
+            'locations',
+            {'$file:$expected'},
+          ),
+        ),
+      );
+    });
+  }
 }

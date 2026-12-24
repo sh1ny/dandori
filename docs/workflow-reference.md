@@ -274,6 +274,7 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `Workflow.reviewerById(id)` | Filter the `workflow.extension('default', 'reviewers')` list for the entry with `entry['id'] == id` |
 | `Workflow.reviewersForStep(stepId)` | Filter the `workflow.extension('default', 'reviewers')` list for entries whose `attachments` list contains a map with `att['step'] == stepId` |
 | `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
+| `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 
 ## Skills

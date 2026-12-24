@@ -1803,7 +1803,9 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
   final hasLiveChild = children.any(
     (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
   );
-  final lockTransition = (kindSpec.testLock != null && !isTestLocked(graph, id))
+  final lockTransition =
+      (testLockPolicyOf(graph.workflow, kindSpec) != null &&
+          !isTestLocked(graph, id))
       ? findTestLockTransition(kindSpec)
       : null;
   final awaitingLock =

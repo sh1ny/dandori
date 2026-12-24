@@ -484,7 +484,7 @@ String computeManifestDigest(Fields manifestWithoutDigest) =>
 /// Snapshot check on the `lock-tests` transition itself: refuses a second lock.
 Diagnostic? checkTestLockManifestSnapshot(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) {
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.unsupported',
@@ -535,7 +535,7 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policy = kindSpec.testLock;
+  final policy = testLockPolicyOf(ctx.graph.workflow, kindSpec);
   if (policy == null) {
     return fail(
       'test_lock.unsupported',
@@ -1028,7 +1028,7 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
     repair: 'Restore an unmodified sealed test-lock manifest.',
   );
 
-  if (ctx.kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) {
     return bad(
       'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
     );
@@ -1246,7 +1246,7 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
 Diagnostic? checkAncestorTestLocked(SnapshotCheckContext ctx) {
   for (final ancId in ctx.graph.ancestorsOf(ctx.id)) {
     final ancKind = ctx.graph.kindOf(ancId);
-    if (ancKind.testLock == null) continue;
+    if (testLockPolicyOf(ctx.graph.workflow, ancKind) == null) continue;
     if (isTestLocked(ctx.graph, ancId)) continue;
     final lockTransition = findTestLockTransition(ancKind);
     final lockAction = lockTransition?.action;
@@ -1269,7 +1269,7 @@ Diagnostic? checkAncestorTestLocked(SnapshotCheckContext ctx) {
 /// format declares `testLock`: refuses if tests are not locked yet.
 Diagnostic? checkTestLocked(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) return null;
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) return null;
   if (isTestLocked(ctx.graph, ctx.id)) return null;
   final lockTransition = findTestLockTransition(kindSpec);
   final lockAction = lockTransition?.action;
@@ -1563,7 +1563,7 @@ Diagnostic? replayTestLockProof({
     repair: 'Restore the unmodified test-lock comparison proof.',
   );
 
-  if (ctx.kindSpec.testLock == null) return null;
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) return null;
   final state = _stateFor(ctx.state);
   final manifest = state.manifest;
   if (manifest == null ||
@@ -1805,7 +1805,7 @@ const Set<String> _grantReportKeys = {
 /// Snapshot check for `approve-test`: requires a sealed test-lock manifest.
 Diagnostic? checkTestLockGrantSnapshot(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) {
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.unsupported',
@@ -1867,7 +1867,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policy = kindSpec.testLock;
+  final policy = testLockPolicyOf(ctx.graph.workflow, kindSpec);
   final lockState = testLockStateOf(ctx.graph, ctx.id);
   if (policy == null ||
       lockState?.manifest == null ||
@@ -2278,7 +2278,7 @@ Diagnostic? replayTestLockGrant(ReplayCheckContext ctx) {
     repair: 'Restore the unmodified test-replacement grant event.',
   );
 
-  if (ctx.kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) {
     return bad(
       'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
     );
@@ -2537,7 +2537,7 @@ bool _manifestHasTaskAssignments(Fields manifest) {
 /// sealed test-lock manifest that has not already been upgraded.
 Diagnostic? checkTestLockUpgradeSnapshot(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) {
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.unsupported',
@@ -2608,7 +2608,7 @@ Future<TransitionPrepareResult> prepareTestLockUpgradeAsync(
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policy = kindSpec.testLock;
+  final policy = testLockPolicyOf(ctx.graph.workflow, kindSpec);
   final lockState = testLockStateOf(ctx.graph, ctx.id);
   final manifest = lockState?.manifest;
   if (policy == null ||
@@ -2984,7 +2984,7 @@ Diagnostic? replayTestLockUpgrade(ReplayCheckContext ctx) {
     repair: 'Restore the unmodified sealed lock-upgrade event.',
   );
 
-  if (ctx.kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) {
     return bad(
       'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
     );
