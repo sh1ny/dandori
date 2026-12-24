@@ -2,7 +2,7 @@
 format: 2
 id: "t-19a1b1699778fae30fd7a598b5a64953"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Apply generic patches to declared lists and report nested reviewer errors."
 assignee: "sh1ny"
 parent: "s-353681d04a9a77658a2c288579602d01"
@@ -11,8 +11,9 @@ design: ["p-2664e1516242c8c1aabd54672b412906#decisions","p-2664e1516242c8c1aabd5
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-24T17:09:03Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T19:15:19Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T19:42:41Z","reason":"seam_review_lists_test 40/40 and review_config_extra_test 6/6 at 248aebb; generated comparison of 31884 workflows found only planned differences; replay of 1228 prefixes identical; CI 51654142113 green on Ubuntu and Windows, macOS queued."}
 complexity: "complex"
-seal: {"metadata":"355cd7036a992ad2353b8fa8184024fbad1b79fcab86d98e2fdf57204a69866e","structure":"30bdf14766ee4843245e2ffc17b83ec5dbeae1dfacf63e6ac43bf328886c2d39","Triage":"a5a7d6b80b431b74384ab07d55c67cb5b915b832f574be41f773ffca63385e98","Design detail":"a5b60a8cb8375a1ced20bd853983d88dad568aa64289259b2cc9e92996eeeaf0","Work":"8d8bfd4c8447e86b06da8567d4b42a69d09e73556d7548d67b541751dfd6f4d1","Acceptance":"6ef0342d3514a79b6a605f78eeb6b3a384a7fc3b87fbc0dbd420e5e532304ebe","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"d614ebb07028235fa06c072cc61ed0fe46f67706807139ee88e118b158f82cd4","structure":"30bdf14766ee4843245e2ffc17b83ec5dbeae1dfacf63e6ac43bf328886c2d39","Triage":"a5a7d6b80b431b74384ab07d55c67cb5b915b832f574be41f773ffca63385e98","Design detail":"a5b60a8cb8375a1ced20bd853983d88dad568aa64289259b2cc9e92996eeeaf0","Work":"8d8bfd4c8447e86b06da8567d4b42a69d09e73556d7548d67b541751dfd6f4d1","Acceptance":"6ef0342d3514a79b6a605f78eeb6b3a384a7fc3b87fbc0dbd420e5e532304ebe","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Opt fragments into generic ID list patches
 
