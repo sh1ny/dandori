@@ -1255,10 +1255,10 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
     ..addAll(reviewers.whereType<Fields>());
 
   // Offline check: a submission that reaches the pinned acceptance minimum
-  // without prior owner acceptance must enter a step the live gate can choose
-  // from the record's own status. Earlier versions let the first gated edge
-  // decide, whatever its source or negation. Its target stays valid while they
-  // would accept the record so far.
+  // without prior owner acceptance must take an edge from the record's own
+  // status that needsCodeAcceptance leaves open. Earlier versions let the first
+  // gated edge decide, whatever its source or negation. Its target stays valid
+  // while they would accept the record so far.
   final rawProposalState = ctx.state[proposalPolicyStateKey];
   if (rawProposalState is ProposalPolicyReplayState &&
       rawProposalState.pinnedPolicy != null &&
@@ -1290,7 +1290,8 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
         if (skipped || checks.any(isOwn) || target == oldTarget) {
           open.add(target);
         }
-        // Other checks cannot run offline, so a later edge may also apply.
+        // The record does not store what other checks said, so a later edge
+        // stays open even if the live gate would never reach it.
         if (checks.every(isOwn)) break;
       }
       final to = ctx.event['to'];
