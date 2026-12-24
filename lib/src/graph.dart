@@ -109,14 +109,17 @@ class GraphSnapshot {
     return null;
   }
 
+  /// Whether a hint for [transition] on [id] quotes a name that is not one
+  /// simple word. Every other hint prints names as they are.
+  bool quotesNamesFor(String id, TransitionSpec transition) =>
+      effectiveOwnerOf(id) == null || _rootOwnerApproves(id, transition);
+
   /// The creator of [id] when a hint for [transition] has to name exactly that
   /// person and agent, otherwise null.
   ActorPair? exactCreatorFor(String id, TransitionSpec transition) {
-    final ownerless = effectiveOwnerOf(id) == null;
     final exact = switch (transition.actor.identity) {
-      ActorIdentity.creatorPair =>
-        ownerless || _rootOwnerApproves(id, transition),
-      ActorIdentity.creatorOrOwner => ownerless,
+      ActorIdentity.creatorPair => quotesNamesFor(id, transition),
+      ActorIdentity.creatorOrOwner => effectiveOwnerOf(id) == null,
       _ => false,
     };
     return exact ? replays[id]?.createAuthor : null;

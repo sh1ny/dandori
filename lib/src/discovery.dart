@@ -1342,24 +1342,27 @@ String _describeCreator(ActorPair creator) => creator.agent == null
     ? '${creator.person}; --agent is forbidden'
     : '${creator.person} through agent ${jsonEncode(creator.agent)}';
 
+/// The person a hint for [transition] on [id] can name, or null when it has to
+/// print a placeholder.
+String? _namedPersonFor(
+  GraphSnapshot graph,
+  String id,
+  TransitionSpec transition,
+) => switch (transition.actor.identity) {
+  ActorIdentity.any ||
+  ActorIdentity.directPerson => graph.terminalApproverFor(id, transition),
+  ActorIdentity.creatorPair => graph.replays[id]?.createAuthor?.person,
+  ActorIdentity.rootOwner => graph.effectiveOwnerOf(id),
+  ActorIdentity.creatorOrOwner =>
+    graph.effectiveOwnerOf(id) ?? graph.exactCreatorFor(id, transition)?.person,
+  ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
+};
+
 String _suggestedPersonFor(
   GraphSnapshot graph,
   String id,
   TransitionSpec transition,
-) {
-  final role = transition.actor;
-  final person = switch (role.identity) {
-    ActorIdentity.any ||
-    ActorIdentity.directPerson => graph.terminalApproverFor(id, transition),
-    ActorIdentity.creatorPair => graph.replays[id]?.createAuthor?.person,
-    ActorIdentity.rootOwner => graph.effectiveOwnerOf(id),
-    ActorIdentity.creatorOrOwner =>
-      graph.effectiveOwnerOf(id) ??
-          graph.exactCreatorFor(id, transition)?.person,
-    ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
-  };
-  return person ?? role.placeholder;
-}
+) => _namedPersonFor(graph, id, transition) ?? transition.actor.placeholder;
 
 /// The command that runs [transition] on [id], or null when nobody can run it.
 String? formatTransitionCommand({
@@ -1369,7 +1372,11 @@ String? formatTransitionCommand({
   required String revision,
 }) {
   if (graph.refusalForEveryone(id, transition) != null) return null;
-  final person = _suggestedPersonFor(graph, id, transition);
+  final person = _namedPersonFor(graph, id, transition);
+  final quoted =
+      person != null &&
+      graph.quotesNamesFor(id, transition) &&
+      !safeShellTokenPattern.hasMatch(person);
   final creator = graph.exactCreatorFor(id, transition);
   final channel = graph.hintedChannelFor(id, transition);
   final parts = <String>[
@@ -1377,9 +1384,7 @@ String? formatTransitionCommand({
     transition.action,
     id,
     '--person',
-    creator == null || safeShellTokenPattern.hasMatch(person)
-        ? person
-        : jsonEncode(person),
+    quoted ? jsonEncode(person) : person ?? transition.actor.placeholder,
     if (creator?.agent case final agent?) ...['--agent', jsonEncode(agent)],
     '--revision',
     revision,

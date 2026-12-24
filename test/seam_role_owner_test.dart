@@ -1,3 +1,8 @@
+import 'package:dandori/src/codec.dart' show CoreMarkdownCodec;
+import 'package:dandori/src/core/checks.dart'
+    show CheckRegistry, RegisteredCheck;
+import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
+
 import 'support/approval_owner.dart'
     show approvedYaml, certified, filled, makeItem, primeRoute, withReceipt;
 import 'support/editorial.dart' show EditorialHost, grants;
@@ -40,6 +45,7 @@ Future<ConfiguredWorkflow> _bind(
 Future<(Project, String, EditorialHost)> _sealed(
   String yaml, {
   String? agent = 'Desk Writer',
+  String assignee = 'casey',
 }) async {
   final host = EditorialHost()
     ..response = (_) => {
@@ -63,10 +69,36 @@ Future<(Project, String, EditorialHost)> _sealed(
     'article',
     parent: await create(s, 'CITY'),
     agent: agent,
-    assignee: 'casey',
+    assignee: assignee,
   );
   await s.write('certify', id);
   return (s, id, host);
+}
+
+/// [loaded] with a gate check that asks for a terminal. The loader accepts no
+/// such check in a gate, so only a registry built in Dart can hold one.
+ConfiguredWorkflow _typed(ConfiguredWorkflowRunner loaded) {
+  final old = loaded.registry;
+  final workflow = loaded.codec.workflow;
+  final registry = CheckRegistry(
+    {
+      for (final kind in workflow.allKindSpecs)
+        for (final transition in kind.effectiveTransitions)
+          for (final name in transition.checks) name: old.lookup(name),
+      'reviewVerdict': const RegisteredCheck(requiresInteractiveTerminal: true),
+    },
+    readSteps: {'deskRead': old.lookupReadStep('deskRead')},
+    sectionShapes: old.sectionShapes,
+    sectionValidators: old.sectionValidators,
+  );
+  return ConfiguredWorkflowRunner(
+    codec: CoreMarkdownCodec(
+      workflow: workflow,
+      sectionValidators: registry.sectionValidators,
+      boundRegistry: registry,
+    ),
+    registry: registry,
+  );
 }
 
 void main() {
@@ -102,6 +134,7 @@ void main() {
     ('external only', [wire], '', null, ''),
     ('two external', [tty, wire, post], '', 'wire', ''),
     ('guarded', [tty, wire], guard, 'wire', ''),
+    ('gated', [tty, wire], '', 'wire', ''),
     (
       'blocked',
       [tty, wire],
@@ -120,7 +153,17 @@ void main() {
           );
       if (reason.isNotEmpty)
         yaml = yaml.replaceFirst('desk: CITY', 'desk: ARTS');
+      final gated = label == 'gated';
+      if (gated) {
+        yaml = yaml.replaceFirst(
+          'to: editing}',
+          'to: editing, gates: [typed]}',
+        );
+        yaml =
+            '${yaml}gates: [{id: typed, checks: [{id: typed, name: reviewVerdict}]}]\n';
+      }
       final (s, id, _) = await _sealed(yaml);
+      if (gated) s.runner = _typed(s.runner as ConfiguredWorkflowRunner);
       final shown = data(await s.run(['show', id]));
       final end = channel == null
           ? ''
@@ -139,6 +182,69 @@ void main() {
       ]);
     });
   }
+
+  // A hint of an approval without a purpose quotes a name with a space.
+  for (final (role, purpose, person, end) in [
+    (
+      'assignee',
+      '',
+      '"Casey Jones"',
+      ' --approval-channel wire --approval-ref <reference>',
+    ),
+    ('assignee', '    approvalPurpose: proof\n', 'Casey Jones', ''),
+    ('anyone', '', '"Alex Kim"', ''),
+    ('owner', '', '"Alex Kim"', ''),
+  ]) {
+    test('a hint names $person ($role)', () async {
+      final yaml = approvedYaml(role).replaceFirst(
+        '    edges: [{id: begin,',
+        '$purpose    edges: [{id: begin,',
+      );
+      final (made, id, _) = await _sealed(yaml, assignee: 'Casey Jones');
+      final parent = made.item(id).fields['parent'] as String;
+      final s = Project(
+        made.runner,
+        _reroot(made, parent, {'owner': 'Alex Kim'}),
+      );
+      expect(
+        data(await s.run(['show', id]))['command'],
+        'dandori take $id --person $person --revision ${s.revision(id)}$end',
+      );
+    });
+  }
+
+  test(
+    'a parent nobody can advance is left out when its last child closes',
+    () async {
+      final (s, id, _, _) = await certified(
+        'assignee',
+        wire: false,
+        notes: true,
+      );
+      final note = await makeItem(s, 'note', parent: id);
+      expect(data(await s.write('keep', note))['parent'], isNull);
+    },
+  );
+
+  test('a refused terminal names a route that works', () async {
+    Object? repair(Result result) =>
+        rows(jsonDecode(result.out) as Fields, 'errors').single['repair'];
+    for (final (role, wire, route) in [
+      ('anyone', true, '"$owner"'),
+      ('assignee', true, '"wire"'),
+      ('assignee', false, null),
+    ]) {
+      final (s, id, _, _) = await certified(role, wire: wire);
+      final result = await s.write('take', id, person: 'casey', code: 1);
+      refused(result, 'approval.rejected');
+      if (route != null) {
+        expect(repair(result), contains(route));
+        continue;
+      }
+      final request = await s.run(['approval-request', id], code: 1);
+      expect(repair(result), repair(request));
+    }
+  });
 
   for (final own in [true, false]) {
     test('an approval purpose keeps its own rules (own owner: $own)', () async {
@@ -192,12 +298,14 @@ void main() {
     }
   }
 
-  for (final (identity, agent, who, by) in [
-    ('creator-or-owner', 'Desk Writer', 'casey', ' --agent "Desk Writer"'),
-    ('creator-or-owner', null, 'casey', ''),
-    ('any', null, '<copyist>', ''),
+  for (final (identity, agent, person, who, by) in [
+    ('creator-or-owner', author, 'casey', 'casey', ' --agent "$author"'),
+    ('creator-or-owner', null, 'casey', 'casey', ''),
+    ('creator-or-owner', null, 'Casey Jones', '"Casey Jones"', ''),
+    ('any', null, 'casey', '<copyist>', ''),
   ]) {
-    test('plain hints work without a root owner ($identity, $agent)', () async {
+    test('plain hints work without a root owner '
+        '($identity, $person, $agent)', () async {
       final yaml = await _bind(
         identity,
         '        allowsAssignee: true\n',
@@ -208,12 +316,13 @@ void main() {
         s,
         'article',
         parent: await create(s, 'CITY'),
+        person: person,
         agent: agent,
       );
       final exact = switch ((identity, agent)) {
         ('any', _) => '',
-        (_, null) => 'copyist only (casey; --agent is forbidden): ',
-        _ => 'copyist only (casey through agent "Desk Writer"): ',
+        (_, null) => 'copyist only ($person; --agent is forbidden): ',
+        _ => 'copyist only ($person through agent "$author"): ',
       };
       final next =
           'Next: ${exact}dandori take $id --person $who$by --revision ${s.revision(id)}';
@@ -230,16 +339,31 @@ void main() {
     });
   }
 
-  test('a receipt without an owner fails when the child has one', () async {
-    final (s, id, _, _) = await certified('owner', own: true);
-    s.answer = 'take $id';
-    await s.write('take', id);
-    final old = Project(s.runner, [
-      for (final row in s.store.rows)
-        idOf(row.item) == id ? withReceipt(row.item, null) : row.item,
-    ]);
-    refused(await old.run(['check'], code: 1), 'history.approval_subject');
-  });
+  // The root's owner is gone in the last two rows. Any person may approve, so
+  // only the owner in the receipt decides.
+  for (final (own, owned, named, code) in [
+    (true, true, null, 1),
+    (true, false, 'casey', 0),
+    (true, false, 'sam', 1),
+  ]) {
+    test('a receipt that names $named exits with $code '
+        '(owned root: $owned)', () async {
+      final (s, id, _, _) = await certified('anyone', own: own);
+      s.answer = 'take $id';
+      await s.write('take', id);
+      final parent = s.item(id).fields['parent'] as String;
+      final (bare, _, _, _) = await certified('anyone', own: own, owned: owned);
+      final old = Project(bare.runner, [
+        for (final item
+            in owned
+                ? [for (final row in s.store.rows) row.item]
+                : _reroot(s, parent, null))
+          idOf(item) == id ? withReceipt(item, named) : item,
+      ]);
+      final result = await old.run(['check'], code: code);
+      if (code != 0) refused(result, 'history.approval_subject');
+    });
+  }
 
   // An article casey created under alex's edition, and its effective assignee.
   for (final (own, assignable, assignee, effective) in [

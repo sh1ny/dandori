@@ -109,7 +109,7 @@ The author clears a pass and returns the plan to draft for editing. No extra arg
 
 `approval-request ID [--approval-channel CHANNEL]` reads the exact approval subject and advice without accepting. The subject identifies the workflow, transition, item, owner, revision, pass and lock digest.
 
-In a custom workflow, a child's step can have approvals and no `approvalPurpose`. Its subject names the owner of the root record, and only that person can approve it at a terminal. Anyone else with the step's role gets `approval.rejected`. If the role allows only somebody else, that person needs an external channel, and hints name it. Without an external channel nobody can run the step, and Dandori refuses it with `states.actor`. It gives the same refusal for every approval under a root that has no owner.
+In a custom workflow, a child's step can have approvals and no `approvalPurpose`. Its subject names the owner of the root record, and only that person can approve it at a terminal. Anyone else with the step's role gets `approval.rejected`. If the role allows only somebody else, that person needs an external channel, and hints name it. Without an external channel nobody can run the step. The person with the role still gets `approval.rejected`. Everyone else gets `states.actor`, and so does `approval-request`. Under a root that has no owner, every approval is refused with `states.actor`.
 
 ### accept
 

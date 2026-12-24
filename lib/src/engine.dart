@@ -4193,7 +4193,9 @@ class DandoriEngine {
     final approver = skipTerminalConfirm
         ? null
         : graph.terminalApproverFor(id, transition);
+    final nobody = graph.refusalForEveryone(id, transition);
     if (approver != null && actor.person != approver) {
+      final channel = graph.hintedChannelFor(id, transition);
       return fail(1, [
         Diagnostic(
           location: id,
@@ -4202,11 +4204,13 @@ class DandoriEngine {
           reason:
               'Only the root owner "$approver" may approve "${transition.action}" at a terminal, not "${actor.person}".',
           repair:
-              'Ask "$approver" to approve, or use an external approval channel.',
+              nobody?.repair ??
+              (channel == null
+                  ? 'Ask "$approver" to run "${transition.action}".'
+                  : 'Use the external approval channel "$channel".'),
         ),
       ]);
     }
-    final nobody = graph.refusalForEveryone(id, transition);
     if (nobody != null) return fail(1, [nobody]);
 
     String? structuredInputOption;
