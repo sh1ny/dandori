@@ -122,7 +122,7 @@ This matters for every action with an edge whose gate has the `needsCodeAcceptan
 
 - The gated edge is now taken. In the shipped layout, `submit-code` moves the record to `awaiting-code-acceptance` until the owner accepts the code. Earlier versions skipped that step and refused the submission with `code_review.acceptance_required`.
 - Any other action, such as `block`, now succeeds through its gated edge. Earlier versions used a later edge, or refused the action with `workflow.gate_unmet` if there was none.
-- An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken. The action uses the next edge from the same step that applies.
+- An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken. The action uses the next edge from the same step that applies. If a `restoreBeforeBlock` edge comes before that edge, Dandori refuses the action with `states.transition`, so list the restore edge last.
 
 `submit-code` also works in two layouts where earlier versions refused it with `code_review.acceptance_required`. In one, an edge behind the negated check comes before the edge to the waiting step. In the other, the record's own step has edges with the check, but the first edge with it starts from a different step. In both, a submission at or above the sealed level now moves to the waiting step. This includes a proposal that review alone released and whose code later reaches the sealed level. Records that earlier versions accepted stay valid.
 
@@ -159,7 +159,7 @@ A Dart host that builds its own `Workflow` must supply the level ID in `scopedEx
 
 `transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. `actor` names a [role](#roles). Use a guard such as `distinctReviewer` when a reviewer must be independent.
 
-- `edges[]`: give each edge an `id`, `from` step and `to` step, or use `restoreBeforeBlock: true` instead of `to`. The first eligible edge wins. `gates` lists gate IDs. `loop` names a counter in `loops[]` with `id` and positive integer `limit`. Every cycle needs a bound.
+- `edges[]`: give each edge an `id`, `from` step and `to` step, or use `restoreBeforeBlock: true` instead of `to`. The first eligible edge wins. List a `restoreBeforeBlock` edge after all `to` edges of the same step. Dandori refuses a move along a `to` edge listed after it with `states.transition`. An edge without gates must come last, so each `to` edge before the restore edge needs a gate. `gates` lists gate IDs. `loop` names a counter in `loops[]` with `id` and positive integer `limit`. Every cycle needs a bound.
 - `gates[].checks[]`: each gate has an `id` and ordered checks. Each check has `id`, handler `name` and optional scalar `params` mapping. All must pass. Quote a negated name such as `"!desk.closed"`. False can select a later edge; a handler error stops the operation. Transition `guards[]` use the same binding fields and can refuse the write.
 - `requiredFields` and `bootstrapExtraFields` list evidence IDs. `lockEffect` is `none`, `computeAndSet`, `clear` or `retain`. `verdictRole` is `pass` or `request`. `writesSections` lists writable section IDs; `adviceSection` selects the destination for advice.
 - `setsBlocked`, `recordsAuthorship` and `grantsChildren` mark special effects. `suggest: false` hides an action from suggestions. `successNote` supplies a message. `approvals[]` pairs a channel `id` with its `provider`.

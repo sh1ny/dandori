@@ -233,6 +233,18 @@ void main() {
     );
   });
 
+  test('a gated fixed edge works before a restore edge', () async {
+    final c = await _raised([
+      ('blocked', _hold, 'no-need'),
+      ('blocked', 'code-review', _needs),
+      ('blocked', _restored, 'no-need'),
+    ], accepted: true);
+    await c.s.write('block', c.id, agent: c.implementer, reason: 'Waiting');
+    await c.submit();
+    expect(c.status, 'code-review');
+    await c.s.run(['check']);
+  });
+
   test('check ignores the other checks on an edge', () async {
     // The live gate never reaches the last edge. The record does not say so.
     const other = 'below-acceptance-minimum';
