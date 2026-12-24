@@ -80,13 +80,16 @@ final probe = WorkflowModule(
   },
 );
 
+/// A terminal route keeps every role as it is while it has a [purpose].
 Future<Project> loadRole(
   String role,
   String identity, [
   String route = 'plain',
+  String? purpose = 'proof',
 ]) async {
   final approval = route == 'terminal'
       ? '\n    approvals: [{id: press, provider: terminal}]'
+            '${purpose == null ? '' : '\n    approvalPurpose: $purpose'}'
       : '';
   var yaml = newsroom
       .replaceFirst('[press]', '[press, probe]')
@@ -122,13 +125,14 @@ Future<String> make(
   String? parent,
   String person = owner,
   String? agent = author,
+  String assigned = assignee,
   String desk = 'CITY',
 }) async {
   final made = await s.run([
     ...['create', '--summary', 'Copy', '--text-file', '-', '--person', person],
     ...['--kind', parent == null ? 'edition' : 'article'],
     if (agent != null) ...['--agent', agent],
-    if (parent != null) ...['--parent', parent, '--assignee', assignee],
+    if (parent != null) ...['--parent', parent, '--assignee', assigned],
   ], text: '# Copy\n\n## Desk\n\n$desk\n');
   return data(made)['id'] as String;
 }

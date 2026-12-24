@@ -1,5 +1,6 @@
 import 'core/checks.dart';
 import 'codec.dart';
+import 'discovery.dart' show waitsOn;
 import 'integrity.dart';
 import 'release.dart';
 import 'types.dart';
@@ -44,17 +45,154 @@ class GraphSnapshot {
 
   String? parentOf(String id) => byId[id]!.item.fields['parent'] as String?;
 
-  String effectiveOwnerOf(String id) {
+  /// The owner of the root record above [id], or null when it has none.
+  String? effectiveOwnerOf(String id) {
     final rootId = rootPlanById[id] ?? id;
-    return byId[rootId]!.item.fields['owner'] as String;
+    return byId[rootId]!.item.fields['owner'] as String?;
   }
 
-  String effectiveAssigneeOf(String id) {
-    final root = byId[rootPlanById[id] ?? id]!.item;
-    return resolveEffectiveAssignee(
-      byId[id]!.item.fields,
-      root.fields['owner'] as String?,
-    )!;
+  String? effectiveAssigneeOf(String id) =>
+      resolveEffectiveAssignee(byId[id]!.item.fields, effectiveOwnerOf(id));
+
+  /// Whether [id] is assigned to somebody other than [person].
+  bool isAssignedToOther(String id, String? person) {
+    final assignee = effectiveAssigneeOf(id);
+    return person != null && assignee != null && assignee != person;
+  }
+
+  /// Whether [transition] on [id] asks the root owner to approve a child.
+  /// An approval purpose brings its own subject and owner rules.
+  bool _rootOwnerApproves(String id, TransitionSpec transition) =>
+      transition.approvals.isNotEmpty &&
+      transition.approvalPurpose == null &&
+      !kindOf(id).isRoot;
+
+  /// The one person [role] accepts on [id], or null when it accepts others too
+  /// or already means the root owner.
+  String? _fixedPersonFor(String id, ActingRole role) =>
+      switch (role.identity) {
+        ActorIdentity.creatorPair => replays[id]?.createAuthor?.person,
+        ActorIdentity.effectiveAssignee => effectiveAssigneeOf(id),
+        ActorIdentity.any ||
+        ActorIdentity.directPerson ||
+        ActorIdentity.rootOwner ||
+        ActorIdentity.creatorOrOwner => null,
+      };
+
+  /// The only person who may approve [transition] on [id] at a terminal, or
+  /// null when its role alone decides.
+  String? terminalApproverFor(String id, TransitionSpec transition) =>
+      _rootOwnerApproves(id, transition) &&
+          transition.approvals.any(_isTerminal)
+      ? effectiveOwnerOf(id)
+      : null;
+
+  bool _isTerminal(ApprovalChannelSpec channel) =>
+      channel.provider == workflow.terminalApprovalProvider;
+
+  /// Whether the terminal of [transition] is closed to everyone its role
+  /// accepts, because only somebody else may approve there.
+  bool _terminalIsClosed(String id, TransitionSpec transition) {
+    final approver = terminalApproverFor(id, transition);
+    if (approver == null) return false;
+    final person = _fixedPersonFor(id, transition.actor);
+    return person != null && person != approver;
+  }
+
+  /// The channel a hint for [transition] on [id] has to name because its
+  /// terminal is closed, or null when the default channel works.
+  String? hintedChannelFor(String id, TransitionSpec transition) {
+    if (!_terminalIsClosed(id, transition)) return null;
+    for (final channel in transition.approvals) {
+      if (!_isTerminal(channel)) return channel.id;
+    }
+    return null;
+  }
+
+  /// Whether a hint for [transition] on [id] quotes a name that is not one
+  /// simple word. Every other hint prints names as they are.
+  bool quotesNamesFor(String id, TransitionSpec transition) =>
+      effectiveOwnerOf(id) == null || _rootOwnerApproves(id, transition);
+
+  /// The creator of [id] when a hint for [transition] has to name exactly that
+  /// person and agent, otherwise null.
+  ActorPair? exactCreatorFor(String id, TransitionSpec transition) {
+    final exact = switch (transition.actor.identity) {
+      ActorIdentity.creatorPair => quotesNamesFor(id, transition),
+      ActorIdentity.creatorOrOwner => effectiveOwnerOf(id) == null,
+      _ => false,
+    };
+    return exact ? replays[id]?.createAuthor : null;
+  }
+
+  /// Why nobody can run [transition] on [id], or null when somebody can.
+  Diagnostic? refusalForEveryone(String id, TransitionSpec transition) {
+    // A record has no assignee only under a root without an owner, where an
+    // assignee does not help a step with approvals.
+    final unassigned =
+        transition.actor.identity == ActorIdentity.effectiveAssignee &&
+        transition.approvals.isEmpty &&
+        effectiveAssigneeOf(id) == null;
+    final missing = unassigned
+        ? 'the record has no effective ${transition.actor.label}'
+        : effectiveOwnerOf(id) == null &&
+              (transition.actor.identity == ActorIdentity.rootOwner ||
+                  transition.approvals.isNotEmpty)
+        ? 'the root record has no owner'
+        : null;
+    if (missing != null) {
+      return Diagnostic(
+        location: id,
+        field: 'person',
+        rule: 'states.actor',
+        reason: 'Nobody can run "${transition.action}" on "$id": $missing.',
+        repair: unassigned
+            ? 'Use a record created with an assignee, if its kind allows one, or give the step a role that works without an owner.'
+            : 'Change the workflow so that the root has an owner or the step needs none.',
+      );
+    }
+    if (_terminalIsClosed(id, transition) &&
+        hintedChannelFor(id, transition) == null) {
+      return Diagnostic(
+        location: id,
+        field: 'person',
+        rule: 'states.actor',
+        reason:
+            'Nobody can run "${transition.action}" on "$id": only the root owner "${effectiveOwnerOf(id)}" may approve it at a terminal, but its ${transition.actor.label} is "${_fixedPersonFor(id, transition.actor)}".',
+        repair: 'Give the step an external approval channel or another role.',
+      );
+    }
+    return null;
+  }
+
+  /// The [steps] on [id] that somebody can run, or only the first when there
+  /// are none. If nobody can run the first, those from the current status win,
+  /// and one that waits for a check or gate comes after the others.
+  List<TransitionSpec> runnable(String id, List<TransitionSpec> steps) {
+    final usable = [
+      for (final t in steps)
+        if (refusalForEveryone(id, t) == null) t,
+    ];
+    if (usable.firstOrNull == steps.firstOrNull) return usable;
+    final here = usable.where((t) => t.from.contains(statusOf(id)));
+    if (here.isNotEmpty) {
+      return [
+        for (final last in [false, true])
+          ...here.where((t) => waitsOn(this, id, t) == last),
+      ];
+    }
+    return usable.isEmpty || steps.first.from.contains(statusOf(id))
+        ? [steps.first]
+        : usable;
+  }
+
+  /// The step that makes [id] active, if its kind has one.
+  TransitionSpec? activationOf(String id) {
+    final kind = kindOf(id);
+    return runnable(id, [
+      for (final t in kind.transitions.values)
+        if (t.targetStatuses.contains(kind.activeStatus)) t,
+    ]).firstOrNull;
   }
 
   /// Ancestors from root down to immediate parent (excluding [id]).

@@ -846,7 +846,7 @@ Future<TaskReadinessResult> evaluateTaskReadiness(
     refusalSource: null,
   );
   final kindSpec = graph.kindOf(id);
-  final transition = kindSpec.activationTransition;
+  final transition = graph.activationOf(id);
   if (transition == null) return notReady;
   final status = graph.statusOf(id);
   if (!transition.from.contains(status)) return notReady;
@@ -863,6 +863,16 @@ Future<TaskReadinessResult> evaluateTaskReadiness(
     if (!ancKind.isLive(graph.statusOf(ancestorId))) {
       return notReady;
     }
+  }
+
+  final nobody = graph.refusalForEveryone(id, transition);
+  if (nobody != null) {
+    return (
+      ready: false,
+      error: null,
+      refusal: nobody,
+      refusalSource: TaskReadinessRefusalSource.guard,
+    );
   }
 
   for (final checkName in transition.checks) {
