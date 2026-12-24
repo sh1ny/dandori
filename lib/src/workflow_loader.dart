@@ -13,7 +13,6 @@ import 'core/modules.dart';
 import 'engine.dart';
 import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
-import 'test_lock.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 import 'yaml_subset.dart';
@@ -25,6 +24,7 @@ final RegExp validEvidenceFieldIdPattern = RegExp(
   r'^[a-z][A-Za-z0-9]*(?:-[a-z0-9]+)*$',
 );
 final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
+final RegExp _definitionSegmentPattern = RegExp(r'^(\w+)\[id=([^\]]+)\]$');
 final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
 const Set<String> _reservedMetadataFields = {
@@ -150,7 +150,6 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
-  'testLock',
   'acceptanceMinimum',
   'minWork',
   'maxWork',
@@ -161,15 +160,6 @@ const Set<String> _formatKeys = {
   'import',
   'editRules',
   'readSteps',
-};
-
-const Set<String> _testLockKeys = {
-  'directory',
-  'marker',
-  'maxFiles',
-  'maxFileBytes',
-  'maxTotalBytes',
-  'excludeLockedFromSize',
 };
 
 const Set<String> _stepKeys = {
@@ -336,15 +326,11 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
   );
   final parsed = compiler.compile();
+  compiler.validateLocalBindings(parsed, effectiveBaseRegistry);
   final resolvedSkills = resolveWorkflowSkills(
     parsed.workflow,
     resources,
     bundledSkills: bundledSkills,
-  );
-  compiler.validateLocalBindings(
-    resolvedSkills.workflow,
-    parsed,
-    effectiveBaseRegistry,
   );
 
   final allHandlers = <HandlerSpec>[
@@ -404,15 +390,11 @@ compileWorkflowNodeAsync(
     schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
   );
   final parsed = compiler.compile();
+  compiler.validateLocalBindings(parsed, effectiveBaseRegistry);
   final resolvedSkills = resolveWorkflowSkills(
     parsed.workflow,
     resources,
     bundledSkills: bundledSkills,
-  );
-  compiler.validateLocalBindings(
-    resolvedSkills.workflow,
-    parsed,
-    effectiveBaseRegistry,
   );
 
   final localHandlers = <HandlerSpec>[
@@ -468,15 +450,11 @@ compileWorkflowNodeForSetup(
     schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
   );
   final parsed = compiler.compile();
+  compiler.validateLocalBindings(parsed, effectiveBaseRegistry);
   final resolvedSkills = resolveWorkflowSkills(
     parsed.workflow,
     resources,
     bundledSkills: bundledSkills,
-  );
-  compiler.validateLocalBindings(
-    resolvedSkills.workflow,
-    parsed,
-    effectiveBaseRegistry,
   );
   return resolvedSkills;
 }
@@ -660,7 +638,6 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
-    required this.testLock,
     required this.acceptanceMinimum,
     required this.minWork,
     required this.maxWork,
@@ -690,7 +667,6 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
-  final TestLockSpec? testLock;
   final String? acceptanceMinimum;
   final int? minWork;
   final int? maxWork;
@@ -1385,9 +1361,18 @@ class _WorkflowCompiler {
         );
       }
       if (decoded is Diagnostic) {
+        // Point at the declared key the diagnostic names, when it is present.
+        final named = decoded.field;
+        final badKey = binding.fragment.fields.keys
+            .where((name) => named == '$fullPath.$name')
+            .firstOrNull;
+        final badNode = node is YamlMapNode && badKey != null
+            ? node[badKey]
+            : null;
+        final at = badNode?.location ?? location;
         final diagLoc = decoded.location == location
-            ? location
-            : '$location (${decoded.location})';
+            ? at
+            : '$at (${decoded.location})';
         final diagField = (decoded.field == null || decoded.field == key)
             ? 'field "$fullPath"'
             : 'field "$fullPath" (${decoded.field})';
@@ -2496,57 +2481,6 @@ class _WorkflowCompiler {
           }
         }
 
-        TestLockSpec? testLock;
-        final testLockNode = fmap['testLock'];
-        if (testLockNode != null) {
-          final tmap = _asMap(testLockNode, 'format "$fid" testLock');
-          _checkClosedKeys(tmap, _testLockKeys, 'format "$fid" testLock');
-          final directory = _reqString(tmap, 'directory');
-          final dirErr = validateTestLockDirectory(directory);
-          if (dirErr != null) {
-            _fail(tmap['directory'] ?? tmap, 'Format "$fid" testLock $dirErr');
-          }
-          final marker = _reqString(tmap, 'marker');
-          final markerErr = validateTestLockMarker(marker);
-          if (markerErr != null) {
-            _fail(tmap['marker'] ?? tmap, 'Format "$fid" testLock $markerErr');
-          }
-          final maxFiles = _optInt(tmap, 'maxFiles') ?? 128;
-          if (maxFiles < 1) {
-            _fail(
-              tmap['maxFiles'] ?? tmap,
-              'Format "$fid" testLock maxFiles must be >= 1.',
-            );
-          }
-          final maxFileBytes = _optInt(tmap, 'maxFileBytes') ?? 2097152;
-          if (maxFileBytes < 1) {
-            _fail(
-              tmap['maxFileBytes'] ?? tmap,
-              'Format "$fid" testLock maxFileBytes must be >= 1.',
-            );
-          }
-          final maxTotalBytes = _optInt(tmap, 'maxTotalBytes') ?? 16777216;
-          if (maxTotalBytes < maxFileBytes) {
-            _fail(
-              tmap['maxTotalBytes'] ?? tmap,
-              'Format "$fid" testLock maxTotalBytes must be >= maxFileBytes.',
-            );
-          }
-          final excludeLockedFromSize = _optBool(
-            tmap,
-            'excludeLockedFromSize',
-            false,
-          );
-          testLock = TestLockSpec(
-            directory: directory,
-            marker: marker,
-            maxFiles: maxFiles,
-            maxFileBytes: maxFileBytes,
-            maxTotalBytes: maxTotalBytes,
-            excludeLockedFromSize: excludeLockedFromSize,
-          );
-        }
-
         final acceptanceMinimum = _optString(fmap, 'acceptanceMinimum');
         if (acceptanceMinimum != null &&
             !levelsById.containsKey(acceptanceMinimum)) {
@@ -2619,7 +2553,6 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
-          testLock: testLock,
           acceptanceMinimum: acceptanceMinimum,
           minWork: minWork,
           maxWork: maxWork,
@@ -3704,55 +3637,6 @@ class _WorkflowCompiler {
         }
       }
 
-      // Validate testLock <-> testLockManifest transition pairing on this format.
-      final lockTransitions = [
-        for (final pt in formatTransitions)
-          if (pt.spec.checks.contains(testLockManifestCheckName)) pt,
-      ];
-      if (pf.testLock != null) {
-        if (lockTransitions.isEmpty) {
-          _fail(
-            pf.node['testLock'] ?? pf.node,
-            'Format "${pf.id}" declares testLock without a transition carrying "$testLockManifestCheckName".',
-          );
-        }
-        if (lockTransitions.length > 1) {
-          _fail(
-            lockTransitions[1].node,
-            'Format "${pf.id}" declares more than one transition carrying "$testLockManifestCheckName".',
-          );
-        }
-      } else if (lockTransitions.isNotEmpty) {
-        _fail(
-          lockTransitions.first.node,
-          'Transition "${lockTransitions.first.id}" carries "$testLockManifestCheckName" on format "${pf.id}" which does not declare testLock.',
-        );
-      }
-      for (final pt in formatTransitions) {
-        if (pt.spec.checks.contains(testLockGrantCheckName)) {
-          if (pf.testLock == null) {
-            _fail(
-              pt.node,
-              'Transition "${pt.id}" carries "$testLockGrantCheckName" on format "${pf.id}" which does not declare testLock.',
-            );
-          }
-          if (pt.spec.approvalPurpose == null) {
-            _fail(
-              pt.node,
-              'Transition "${pt.id}" carries "$testLockGrantCheckName" without declaring approvalPurpose.',
-            );
-          }
-        }
-        if (pt.spec.checks.contains(testLockUpgradeCheckName)) {
-          if (pf.testLock == null) {
-            _fail(
-              pt.node,
-              'Transition "${pt.id}" carries "$testLockUpgradeCheckName" on format "${pf.id}" which does not declare testLock.',
-            );
-          }
-        }
-      }
-
       // 2. Acyclicity after removing all loop-marked edges (including self-edges).
       final unmarkedAdj = <String, List<({String to, YamlMapNode node})>>{};
       for (final edge in allDirected) {
@@ -3939,7 +3823,6 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
-          testLock: pf.testLock,
           acceptanceMinimum: pf.acceptanceMinimum,
           minWork: pf.minWork,
           maxWork: pf.maxWork,
@@ -3992,7 +3875,6 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
-        testLock: primary.testLock,
         acceptanceMinimum: primary.acceptanceMinimum,
         minWork: primary.minWork,
         maxWork: primary.maxWork,
@@ -4145,14 +4027,15 @@ class _WorkflowCompiler {
     color[start] = 2;
   }
 
-  /// Validates all local bindings that depend only on [workflow] and
-  /// [baseRegistry] (core + selected modules), without requiring external
-  /// providers. Runs in setup and before provider resolution in live load.
+  /// Validates all local bindings that depend only on the [parsed] workflow
+  /// and [baseRegistry] (core + selected modules), without requiring skill
+  /// files or external providers. Runs in setup and before skill and provider
+  /// resolution in live load, so a missing skill file cannot hide a bad binding.
   void validateLocalBindings(
-    Workflow workflow,
     _CompiledIntermediate parsed,
     CheckRegistry baseRegistry,
   ) {
+    final workflow = parsed.workflow;
     for (final entry in workflow.gates.entries) {
       final gate = entry.value;
       final gnode = parsed.gateNodesById[entry.key]!;
@@ -4225,43 +4108,18 @@ class _WorkflowCompiler {
     for (final validator in baseRegistry.workflowValidators) {
       final diag = validator(workflow);
       if (diag != null) {
-        YamlNode? locNode;
-        final bracket = diag.location.indexOf('[id=');
-        if (bracket > 0 && diag.location.endsWith(']')) {
-          final key = diag.location.substring(0, bracket);
-          final id = diag.location.substring(
-            bracket + 4,
-            diag.location.length - 1,
-          );
-          if (key == 'steps') {
-            locNode = parsed.stepsById[id]?.node;
-          } else if (key == 'transitions') {
-            for (final pt in parsed.transitions) {
-              if (pt.spec.id == id) {
-                locNode = pt.node;
-                break;
-              }
-            }
-          } else {
-            final listNode = root[key];
-            if (listNode is YamlListNode) {
-              for (final item in listNode.items) {
-                if (item is YamlMapNode) {
-                  final idNode = item['id'];
-                  if (idNode is YamlScalarNode && idNode.value == id) {
-                    locNode = item;
-                    break;
-                  }
-                }
-              }
-            }
+        final node = _definitionNode(diag.location);
+        if (node != null) {
+          final message =
+              '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}';
+          final field = diag.field;
+          // A format spans many lines, so point at the setting inside it.
+          if (diag.location.contains('.') &&
+              field != null &&
+              node.containsKey(field)) {
+            _failAt(node.sourceName, node.lineOf(field), message);
           }
-        }
-        if (locNode != null) {
-          _fail(
-            locNode,
-            '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}',
-          );
+          _fail(node, message);
         }
         throw FormatException(
           '[${diag.rule}] ${diag.location}: ${diag.reason} Repair: ${diag.repair}',
@@ -4270,6 +4128,24 @@ class _WorkflowCompiler {
     }
 
     baseRegistry.validateWorkflow(workflow);
+  }
+
+  /// Returns the mapping a definition path names, such as `steps[id=draft]` or
+  /// `kinds[id=plan].formats[id=plan-v1]`, or null when there is none.
+  YamlMapNode? _definitionNode(String path) {
+    var node = root;
+    for (final segment in path.split('.')) {
+      final match = _definitionSegmentPattern.firstMatch(segment);
+      final list = match == null ? null : node[match[1]!];
+      if (list is! YamlListNode) return null;
+      final found = list.items.whereType<YamlMapNode>().where((item) {
+        final id = item['id'];
+        return id is YamlScalarNode && id.value == match![2];
+      }).firstOrNull;
+      if (found == null) return null;
+      node = found;
+    }
+    return node;
   }
 
   void validateHandlersAndContracts(
