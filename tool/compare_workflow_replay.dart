@@ -461,10 +461,17 @@ Future<String> _resolveGitSha(String repoDir, String ref) async {
   return (result.stdout as String).trim();
 }
 
-String _probeScriptSource({required bool hasShippedPlanVerdict}) {
+String _probeScriptSource({
+  required bool hasShippedPlanVerdict,
+  required bool hasShippedProposalPolicy,
+}) {
   final reviewImport = hasShippedPlanVerdict
       ? "import 'package:dandori/src/modules/default/plan_review_verdict.dart';"
       : "import 'package:dandori/src/review.dart';";
+  // Older snapshots declare the proposal state in triage.dart.
+  final proposalImport = hasShippedProposalPolicy
+      ? "import 'package:dandori/src/modules/default/proposal_policy.dart';"
+      : '';
   return '''
 import 'dart:convert';
 import 'dart:io';
@@ -478,6 +485,7 @@ import 'package:dandori/src/test_lock.dart';
 import 'package:dandori/src/triage.dart';
 import 'package:path/path.dart' as p;
 $reviewImport
+$proposalImport
 
 Object? _adaptActor(ActorPair? actor) => actor == null
     ? null
@@ -745,7 +753,6 @@ Future<void> main(List<String> args) async {
         'latestPassLocks': replay.latestPassLocks,
         'latestPassReview': replay.latestPassReview,
         'hasGrantedChildren': replay.hasGrantedChildren,
-        'hasProposalAcceptance': replay.hasProposalAcceptance,
         'statusBeforeLatestBlock': replay.statusBeforeLatestBlock,
         'diagnostics': [
           for (final d in replay.diagnostics)
@@ -808,20 +815,16 @@ Future<Map<String, Object?>> _runSnapshotProbe({
       }
     }
 
-    final hasShippedPlanVerdict = File(
-      p.join(
-        scratch.path,
-        'lib',
-        'src',
-        'modules',
-        'default',
-        'plan_review_verdict.dart',
-      ),
-    ).existsSync();
+    bool ships(String name) =>
+        File(p.join(scratch.path, 'lib', 'src', 'modules', 'default', name))
+            .existsSync();
 
     final probeFile = File(p.join(scratch.path, '.dandori_replay_probe.dart'));
     await probeFile.writeAsString(
-      _probeScriptSource(hasShippedPlanVerdict: hasShippedPlanVerdict),
+      _probeScriptSource(
+        hasShippedPlanVerdict: ships('plan_review_verdict.dart'),
+        hasShippedProposalPolicy: ships('proposal_policy.dart'),
+      ),
     );
 
     final proc = await Process.start('dart', [

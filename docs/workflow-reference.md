@@ -116,6 +116,15 @@ formats:
 
 Each format version has its own value. A record uses the value of the version it was created with, even after `createFormat` names a newer version. The first submission seals the level, its rank and the workflow sources in the record. Later submissions keep that seal. If the workflow then sets a level with a higher rank, submission stops with `proposal.policy_drift`. A lower one has no effect on the sealed record.
 
+The owner's `accept` counts as approval only if its transition has the `proposalAcceptancePolicy` guard. `grantsChildren: true` alone lets the record create child records and approves nothing.
+
+This matters for every step whose `submit-code` edge uses a gate with the `needsCodeAcceptance` check. If no guarded `accept` ran, a submission at or above the sealed level waits in the step that edge names, such as `awaiting-code-acceptance`, until the owner accepts the code. Earlier versions skipped that step and then refused the submission with `code_review.acceptance_required`. To make the first `accept` count, bind the guard to it:
+
+```yaml
+guards:
+  - {id: proposal-acceptance-policy, name: proposalAcceptancePolicy}
+```
+
 Without the `default` module the key is unknown, unless another selected module declares it with its own rules. If a workflow without `default` sets it, remove the setting, select `default`, or declare the field in your own module.
 
 A patch can `set` the value on an existing format, also when the format omits it or holds a single value of the wrong type. It cannot create the format, replace a list or map, append to the value or remove it. Dandori checks the type in every operation, so remove a bad one even if a later operation repairs the value or removes the format.
@@ -318,7 +327,13 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
 | `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
 | `KindSpec.acceptanceMinimum` (and constructor param) | `workflow.extension('default', 'acceptanceMinimum', path: 'kinds[id=<kind>].formats[id=<format>]')` (level ID, see [Proposal acceptance](#proposal-acceptance)) |
+| `ReplayResult.hasProposalAcceptance` | For approval, `proposalPolicyStateOf(graph, id)?.ownerAccepted` from `modules/default/proposal_policy.dart`. For permission to create child records, `ReplayResult.hasGrantedChildren` |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
+
+These internal names moved to `lib/src/modules/default/proposal_policy.dart`, so change the import:
+
+- From `triage.dart`: `proposalPolicyStateKey`, `ProposalPolicyReplayState`, `proposalPolicyStateFor` and `proposalPolicyStateOf`.
+- From `release.dart`: `checkBelowAcceptanceMinimum` and `augmentAcceptWithProposalPolicy`.
 
 ## Skills
 

@@ -124,30 +124,31 @@ void main() {
     });
   }
 
-  test('the CLI, setup, skills and store never read proposal state', () {
-    // The locked seam_proposal_boundary scan covers the other engine files.
+  test('only the shipped policy reads proposal state', () {
+    // Code review and the default module are the shipped policy. Every other
+    // file under lib/src is engine code.
+    const policy = ['lib/src/code_review.dart', 'lib/src/modules/default/'];
     final private = RegExp(
       r'proposalPolicy|proposalAcceptance|proposalAccepted|ownerAccepted|codeAccepted|pinnedPolicy|acceptanceMinimum|needsCodeAcceptance|acceptancePolicy|proposal\.',
       caseSensitive: false,
     );
+    final scanned = <String>[];
     final reads = <String>[];
-    for (final name in [
-      'cli',
-      'setup',
-      'skills',
-      'store',
-      'store_index',
-      'store_layout',
-    ]) {
-      final path = 'lib/src/$name.dart';
+    for (final file in Directory(
+      'lib/src',
+    ).listSync(recursive: true).whereType<File>()) {
+      final path = file.path.replaceAll(r'\', '/');
+      if (!path.endsWith('.dart') || policy.any(path.startsWith)) continue;
+      scanned.add(path);
       final unit = parseString(
-        content: File(path).readAsStringSync(),
+        content: file.readAsStringSync(),
         path: path,
       ).unit;
       for (var t = unit.beginToken; !t.isEof; t = t.next!) {
         if (private.hasMatch(t.lexeme)) reads.add('$path: ${t.lexeme}');
       }
     }
+    expect(scanned, contains('lib/src/engine.dart'));
     expect(reads, isEmpty);
   });
 }

@@ -1,11 +1,15 @@
 /// Shipped `default` module proposal acceptance policy: the per-format
-/// `acceptanceMinimum` setting.
+/// `acceptanceMinimum` setting, the state folded from a record's history, the
+/// release gate and the owner's prompt.
 library;
 
+import '../../core/checks.dart';
 import '../../core/modules.dart';
 import '../../core/workflow.dart';
+import '../../graph.dart';
 import '../../integrity.dart';
 import '../../triage.dart' show defaultModuleId;
+import '../../types.dart';
 
 const String acceptanceMinimumKey = 'acceptanceMinimum';
 
@@ -56,4 +60,99 @@ Diagnostic? validateAcceptanceMinimums(Workflow workflow) {
     );
   }
   return null;
+}
+
+/// Replay state key for pinned proposal acceptance policy and retained risk
+/// floor.
+const String proposalPolicyStateKey = 'proposalPolicy';
+
+/// Replay state for pinned proposal acceptance policy and retained risk floor.
+class ProposalPolicyReplayState implements PinnedWorkflowSources {
+  int maxRank = 0;
+  String? maxLevel;
+  List<String> levelSources = const [];
+  Fields? pinnedPolicy;
+  bool ownerAccepted = false;
+
+  @override
+  List<({String name, String sha256})> get pinnedWorkflowSources {
+    final sources = pinnedPolicy?['sources'];
+    return List.unmodifiable([
+      if (sources is List)
+        for (final source in sources)
+          if (source case {
+            'name': final String name,
+            'sha256': final String sha256,
+          })
+            (name: name, sha256: sha256),
+    ]);
+  }
+}
+
+ProposalPolicyReplayState proposalPolicyStateFor(Map<String, Object?> state) =>
+    state.putIfAbsent(proposalPolicyStateKey, ProposalPolicyReplayState.new)
+        as ProposalPolicyReplayState;
+
+ProposalPolicyReplayState? proposalPolicyStateOf(
+  GraphSnapshot graph,
+  String id,
+) {
+  final replay = graph.replays[id];
+  if (replay == null) return null;
+  final raw = replay.state[proposalPolicyStateKey];
+  return raw is ProposalPolicyReplayState ? raw : null;
+}
+
+/// Gate check `belowAcceptanceMinimum`: passes when the submitted proposal's
+/// effective risk rank is strictly below the pinned acceptanceMinimum rank.
+Diagnostic? checkBelowAcceptanceMinimum(SnapshotCheckContext ctx) {
+  final kindSpec = ctx.graph.kindOf(ctx.id);
+  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
+  if (policyState == null || policyState.pinnedPolicy == null) {
+    return Diagnostic(
+      location: ctx.id,
+      rule: 'proposal.policy_missing',
+      reason: 'Item "${ctx.id}" has no pinned proposal policy.',
+      repair: 'Submit the proposal before passing.',
+    );
+  }
+  final minRank = policyState.pinnedPolicy!['acceptanceMinimumRank'] as int;
+  if (policyState.maxRank < minRank) {
+    return null;
+  }
+  return Diagnostic(
+    location: ctx.id,
+    rule: 'proposal.acceptance_required',
+    reason:
+        '"${kindSpec.name}" "${ctx.id}" risk "${policyState.maxLevel}" (rank ${policyState.maxRank}) reaches acceptanceMinimum "${policyState.pinnedPolicy!['acceptanceMinimum']}" (rank $minRank) and requires owner acceptance.',
+    repair: 'Pass into owner acceptance and confirm as owner.',
+  );
+}
+
+/// Prompt augmentation for owner acceptance of a rated proposal: displays the
+/// effective risk, pinned acceptance minimum, and ordered workflow sources.
+PromptAugmentResult augmentAcceptWithProposalPolicy(PromptAugmentContext ctx) {
+  final policyState = proposalPolicyStateOf(ctx.graph, ctx.id);
+  if (policyState == null || policyState.pinnedPolicy == null) {
+    return (promptSection: null, extraResultData: const <String, Object?>{});
+  }
+  final ap = policyState.pinnedPolicy!;
+  final buf = StringBuffer()
+    ..writeln(
+      'Proposal risk: ${policyState.maxLevel} (rank ${policyState.maxRank})',
+    )
+    ..writeln(
+      'Pinned acceptance minimum: ${ap['acceptanceMinimum']} (rank ${ap['acceptanceMinimumRank']})',
+    );
+  final sources = (ap['sources'] as List?)?.whereType<Fields>().toList();
+  if (sources != null && sources.isNotEmpty) {
+    buf.writeln('Policy sources:');
+    for (final s in sources) {
+      buf.writeln('  - ${s['name']} (${s['sha256']})');
+    }
+  }
+  return (
+    promptSection: buf.toString(),
+    extraResultData: <String, Object?>{'acceptancePolicy': ap},
+  );
 }

@@ -55,6 +55,13 @@ class ActorPair {
   int get hashCode => Object.hash(person, agent);
 }
 
+/// A replay state value that knows which workflow sources its record was
+/// pinned to, so that a failed reconstruction can name what changed.
+abstract interface class PinnedWorkflowSources {
+  /// The pinned sources in their recorded order, duplicates included.
+  List<({String name, String sha256})> get pinnedWorkflowSources;
+}
+
 class ReplayResult {
   const ReplayResult({
     required this.status,
@@ -66,7 +73,6 @@ class ReplayResult {
     required this.latestPassLocks,
     required this.latestPassReview,
     required this.hasGrantedChildren,
-    this.hasProposalAcceptance = false,
     required this.statusBeforeLatestBlock,
     required this.diagnostics,
     this.currentStatusPosition,
@@ -82,7 +88,6 @@ class ReplayResult {
   final Map<String, String>? latestPassLocks;
   final String? latestPassReview;
   final bool hasGrantedChildren;
-  final bool hasProposalAcceptance;
   final String? statusBeforeLatestBlock;
   final List<Diagnostic> diagnostics;
   final int? currentStatusPosition;
@@ -226,7 +231,6 @@ ReplayResult replayRecordHistory(
   Map<String, String>? latestPassLocks;
   String? latestPassReview;
   var hasGrantedChildren = false;
-  var hasProposalAcceptance = false;
   String? statusBeforeLatestBlock;
   var seenNonBootstrapChannel = false;
   final replayState = <String, Object?>{};
@@ -799,9 +803,6 @@ ReplayResult replayRecordHistory(
     if (transition.recordsAuthorship) {
       lastAuthor = actor;
     }
-    if (transition.grantsChildren) {
-      hasProposalAcceptance = true;
-    }
     if (transition.grantsChildren ||
         (kindSpec.isRoot && kindSpec.canHaveChildrenIn.contains(to))) {
       hasGrantedChildren = true;
@@ -918,7 +919,6 @@ ReplayResult replayRecordHistory(
     latestPassLocks: latestPassLocks,
     latestPassReview: latestPassReview,
     hasGrantedChildren: hasGrantedChildren,
-    hasProposalAcceptance: hasProposalAcceptance,
     statusBeforeLatestBlock: statusBeforeLatestBlock,
     diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
     currentStatusPosition: currentStatusPosition,

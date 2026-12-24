@@ -11,7 +11,6 @@ import '../../discovery.dart'
         waitingTargetTransitionOf;
 import '../../graph.dart';
 import '../../integrity.dart';
-import '../../release.dart';
 import '../../test_lock.dart';
 import '../../triage.dart';
 import '../../types.dart';

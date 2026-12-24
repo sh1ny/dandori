@@ -17,6 +17,7 @@ import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
 import 'core/workflow.dart';
+import 'modules/default/proposal_policy.dart';
 
 const String codeReviewStateKey = 'codeReview';
 
@@ -3434,12 +3435,9 @@ Diagnostic? checkNeedsCodeAcceptance(SnapshotCheckContext ctx) {
       repair: 'Proceed directly to code review.',
     );
   }
-  final replay = ctx.graph.replays[ctx.id];
   final codeState = codeReviewStateOf(ctx.graph, ctx.id);
   final alreadyAccepted =
-      (replay?.hasProposalAcceptance ?? false) ||
-      policyState.ownerAccepted ||
-      (codeState?.codeAccepted ?? false);
+      policyState.ownerAccepted || (codeState?.codeAccepted ?? false);
   if (alreadyAccepted) {
     return Diagnostic(
       location: ctx.id,
