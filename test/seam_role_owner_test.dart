@@ -266,6 +266,11 @@ void main() {
       expect(data(await s.run(['next']))['id'], ready ? id : null);
       final other = data(await s.run(['next', '--person', 'sam']))['reason'];
       expect('$other'.contains('"hold"'), step == null);
+      final plan = await create(s, 'CITY');
+      await makeItem(s, 'article', parent: plan, assignee: 'casey');
+      final early = data(await s.run(['next', '--plan', plan]));
+      final forSam = await s.run(['next', '--plan', plan, '--person', 'sam']);
+      expect(early['reason'], data(forSam)['reason']);
       final note = await makeItem(s, 'note', parent: id);
       final parent = data(await s.write('keep', note))['parent'] as Fields?;
       expect(action(parent?['command']), step);

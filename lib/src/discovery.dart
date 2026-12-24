@@ -1650,7 +1650,7 @@ class _NoReadyAccumulator {
     TaskReadinessResult res,
   ) {
     final kindSpec = graph.kindOf(id);
-    final act = kindSpec.activationTransition;
+    final act = graph.activationOf(id);
     if (act == null) return;
     hasAnyExecutable = true;
     final status = graph.statusOf(id);
