@@ -68,7 +68,7 @@ String validateApprovalProviderReply({
   required Fields expectedSubject,
   required String expectedChannel,
   required String expectedRef,
-  required String expectedOwner,
+  required String? expectedOwner,
 }) {
   for (final key in reply.keys) {
     if (!_providerReplyKeys.contains(key)) {
@@ -99,7 +99,7 @@ String validateApprovalProviderReply({
       'Approval provider reference "${reply['reference']}" does not match "$expectedRef".',
     );
   }
-  if (reply['owner'] != expectedOwner) {
+  if (expectedOwner == null || reply['owner'] != expectedOwner) {
     throw FormatException(
       'Approval provider owner "${reply['owner']}" does not match "$expectedOwner".',
     );

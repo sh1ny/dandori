@@ -441,7 +441,8 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
       return (group: waiting.group, next: {...waiting.next, ...inspect});
     }
     final String? requiredPerson = switch (role.identity) {
-      ActorIdentity.rootOwner || ActorIdentity.creatorOrOwner => planOwner,
+      ActorIdentity.rootOwner => planOwner,
+      ActorIdentity.creatorOrOwner => planOwner ?? exactCreator?.person,
       ActorIdentity.effectiveAssignee => effectiveAssignee,
       ActorIdentity.creatorPair => createAuthor?.person,
       ActorIdentity.any || ActorIdentity.directPerson =>
@@ -486,7 +487,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
   }
 
   // Exact creator pair: never suggest changing agent identity to impersonate.
-  if (role.identity == ActorIdentity.creatorPair) {
+  if (role.identity == ActorIdentity.creatorPair || exactCreator != null) {
     if (createAuthor != null) {
       if (createAuthor.agent == null && person == createAuthor.person) {
         return (

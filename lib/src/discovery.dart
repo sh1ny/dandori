@@ -1352,8 +1352,10 @@ String _suggestedPersonFor(
     ActorIdentity.any ||
     ActorIdentity.directPerson => graph.terminalApproverFor(id, transition),
     ActorIdentity.creatorPair => graph.replays[id]?.createAuthor?.person,
-    ActorIdentity.rootOwner ||
-    ActorIdentity.creatorOrOwner => graph.effectiveOwnerOf(id),
+    ActorIdentity.rootOwner => graph.effectiveOwnerOf(id),
+    ActorIdentity.creatorOrOwner =>
+      graph.effectiveOwnerOf(id) ??
+          graph.exactCreatorFor(id, transition)?.person,
     ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
   };
   return person ?? role.placeholder;
@@ -1464,7 +1466,7 @@ String renderItemPlain(
   buffer.writeln('ID: $id');
   buffer.writeln('Kind: ${item.fields['kind']}');
   buffer.writeln('Status: ${item.fields['status']}');
-  buffer.writeln('Assignee: ${context['assignee']}');
+  buffer.writeln('Assignee: ${context['assignee'] ?? 'none'}');
   buffer.writeln('Revision: ${payload['revision']}');
   appendPlainModuleDescriptions(
     buffer: buffer,
@@ -1730,7 +1732,7 @@ class _NoReadyAccumulator {
         if (eval.definiteTargetStatus != null &&
             eval.definiteTargetStatus != kindSpec.activeStatus) {
           _recordRefusal(index, 'Open item "$id" is not ready.');
-        } else if (person != null && graph.effectiveAssigneeOf(id) != person) {
+        } else if (graph.isAssignedToOther(id, person)) {
           readyForOther = true;
         }
         return;
@@ -1814,7 +1816,7 @@ selectNextReadyTaskAsync(
   for (var index = 0; index < graph.orderedIds.length; index++) {
     final id = graph.orderedIds[index];
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
+    if (graph.isAssignedToOther(id, person)) continue;
     final res = await evaluateTaskReadiness(graph, id);
     if (res.error != null) {
       return (id: null, error: res.error, noReadySummary: null);
@@ -2145,9 +2147,7 @@ String _explainNoReadyTask(
     for (var index = 0; index < graph.orderedIds.length; index++) {
       final id = graph.orderedIds[index];
       if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-      if (previewSummary != null &&
-          person != null &&
-          graph.effectiveAssigneeOf(id) == person) {
+      if (previewSummary != null && !graph.isAssignedToOther(id, person)) {
         continue;
       }
       acc.recordSnapshot(graph, index, id, person: person);

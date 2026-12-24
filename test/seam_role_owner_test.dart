@@ -37,7 +37,7 @@ Future<ConfiguredWorkflow> _bind(
 
 /// An article casey made with [agent], certified and ready to take, under
 /// [yaml]. Its approvals never reach the provider.
-Future<(Project, String)> _sealed(
+Future<(Project, String, EditorialHost)> _sealed(
   String yaml, {
   String? agent = 'Desk Writer',
 }) async {
@@ -66,7 +66,7 @@ Future<(Project, String)> _sealed(
     assignee: 'casey',
   );
   await s.write('certify', id);
-  return (s, id);
+  return (s, id, host);
 }
 
 void main() {
@@ -120,7 +120,7 @@ void main() {
           );
       if (reason.isNotEmpty)
         yaml = yaml.replaceFirst('desk: CITY', 'desk: ARTS');
-      final (s, id) = await _sealed(yaml);
+      final (s, id, _) = await _sealed(yaml);
       final shown = data(await s.run(['show', id]));
       final end = channel == null
           ? ''
@@ -146,12 +146,87 @@ void main() {
         '    edges: [{id: begin,',
         '    approvalPurpose: proof\n    edges: [{id: begin,',
       );
-      final (s, id) = await _sealed(yaml);
+      final (s, id, _) = await _sealed(yaml);
       final request = data(await s.run(['approval-request', id]));
       expect((request['subject'] as Fields)['owner'], own ? 'casey' : null);
       final next = await primeRoute(s, id, 'casey');
       expect((next['requiredPerson'], next['terminal']), ('casey', true));
       expect(next['argv'], isNot(contains('--approval-channel')));
+    });
+  }
+
+  for (final purpose in ['', '    approvalPurpose: proof\n']) {
+    for (final own in [true, false]) {
+      test('nobody approves under a root without an owner '
+          '(own owner: $own, "${purpose.trim()}")', () async {
+        final yaml = approvedYaml('anyone', own: own, owned: false)
+            .replaceFirst(
+              '    edges: [{id: begin,',
+              '$purpose    edges: [{id: begin,',
+            );
+        final (s, id, host) = await _sealed(yaml);
+        final asked = host.calls.length;
+        s.answer = 'take $id';
+        final before = s.revision(id);
+        for (final args in [
+          <String>[],
+          ['--approval-channel', 'wire', '--approval-ref', 'item/9'],
+        ]) {
+          final channel = args.take(2);
+          refused(
+            await s.run(['approval-request', id, ...channel], code: 1),
+            'states.actor',
+          );
+          refused(
+            await s.write('take', id, args: args, code: 1),
+            'states.actor',
+          );
+        }
+        expect((s.prompts.length, host.calls.length), (0, asked));
+        expect(s.revision(id), before);
+        final shown = data(await s.run(['show', id]));
+        expect(shown.containsKey('command'), isFalse);
+        final next = await primeRoute(s, id, owner);
+        expect(next['diagnosticCodes'], ['states.actor']);
+      });
+    }
+  }
+
+  for (final (identity, agent, who, by) in [
+    ('creator-or-owner', 'Desk Writer', 'casey', ' --agent "Desk Writer"'),
+    ('creator-or-owner', null, 'casey', ''),
+    ('any', null, '<copyist>', ''),
+  ]) {
+    test('plain hints work without a root owner ($identity, $agent)', () async {
+      final yaml = await _bind(
+        identity,
+        '        allowsAssignee: true\n',
+        owned: false,
+      );
+      final s = Project(yaml);
+      final id = await makeItem(
+        s,
+        'article',
+        parent: await create(s, 'CITY'),
+        agent: agent,
+      );
+      final exact = switch ((identity, agent)) {
+        ('any', _) => '',
+        (_, null) => 'copyist only (casey; --agent is forbidden): ',
+        _ => 'copyist only (casey through agent "Desk Writer"): ',
+      };
+      final next =
+          'Next: ${exact}dandori take $id --person $who$by --revision ${s.revision(id)}';
+      for (final args in [
+        ['show', id],
+        ['next'],
+        ['next', '--person', 'sam'],
+      ]) {
+        final plain = (await s.run(args, json: false)).out;
+        expect(plain, contains('Assignee: none\n'));
+        expect(plain, contains(next));
+        expect(plain, isNot(contains('null')));
+      }
     });
   }
 

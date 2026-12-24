@@ -45,17 +45,19 @@ class GraphSnapshot {
 
   String? parentOf(String id) => byId[id]!.item.fields['parent'] as String?;
 
-  String effectiveOwnerOf(String id) {
+  /// The owner of the root record above [id], or null when it has none.
+  String? effectiveOwnerOf(String id) {
     final rootId = rootPlanById[id] ?? id;
-    return byId[rootId]!.item.fields['owner'] as String;
+    return byId[rootId]!.item.fields['owner'] as String?;
   }
 
-  String effectiveAssigneeOf(String id) {
-    final root = byId[rootPlanById[id] ?? id]!.item;
-    return resolveEffectiveAssignee(
-      byId[id]!.item.fields,
-      root.fields['owner'] as String?,
-    )!;
+  String? effectiveAssigneeOf(String id) =>
+      resolveEffectiveAssignee(byId[id]!.item.fields, effectiveOwnerOf(id));
+
+  /// Whether [id] is assigned to somebody other than [person].
+  bool isAssignedToOther(String id, String? person) {
+    final assignee = effectiveAssigneeOf(id);
+    return person != null && assignee != null && assignee != person;
   }
 
   /// Whether [transition] on [id] asks the root owner to approve a child.
@@ -109,14 +111,38 @@ class GraphSnapshot {
 
   /// The creator of [id] when a hint for [transition] has to name exactly that
   /// person and agent, otherwise null.
-  ActorPair? exactCreatorFor(String id, TransitionSpec transition) =>
-      transition.actor.identity == ActorIdentity.creatorPair &&
-          _rootOwnerApproves(id, transition)
-      ? replays[id]?.createAuthor
-      : null;
+  ActorPair? exactCreatorFor(String id, TransitionSpec transition) {
+    final ownerless = effectiveOwnerOf(id) == null;
+    final exact = switch (transition.actor.identity) {
+      ActorIdentity.creatorPair =>
+        ownerless || _rootOwnerApproves(id, transition),
+      ActorIdentity.creatorOrOwner => ownerless,
+      _ => false,
+    };
+    return exact ? replays[id]?.createAuthor : null;
+  }
 
   /// Why nobody can run [transition] on [id], or null when somebody can.
   Diagnostic? refusalForEveryone(String id, TransitionSpec transition) {
+    final identity = transition.actor.identity;
+    final missing =
+        identity == ActorIdentity.effectiveAssignee &&
+            effectiveAssigneeOf(id) == null
+        ? 'the record has no effective ${transition.actor.label}'
+        : effectiveOwnerOf(id) == null &&
+              (identity == ActorIdentity.rootOwner ||
+                  transition.approvals.isNotEmpty)
+        ? 'the root record has no owner'
+        : null;
+    if (missing != null) {
+      return Diagnostic(
+        location: id,
+        field: 'person',
+        rule: 'states.actor',
+        reason: 'Nobody can run "${transition.action}" on "$id": $missing.',
+        repair: 'Change the workflow so that the root has an owner or the step needs none.',
+      );
+    }
     if (_terminalIsClosed(id, transition) &&
         hintedChannelFor(id, transition) == null) {
       return Diagnostic(

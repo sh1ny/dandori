@@ -102,7 +102,7 @@ roles:
 | `effective-assignee` | The record's assignee. If it has none, its own owner, then the root owner. An agent may act for them. |
 | `creator-or-owner` | The person and agent that created the record, or the root owner without an agent. |
 
-If the root record has no owner, `check` refuses `root-owner` actions, accepts only the creator for `creator-or-owner`, and refuses `effective-assignee` actions unless the record has an assignee or an owner of its own. Most other commands do not support a root without an owner yet.
+A root kind with `hasOwner: false` has no owner. Under such a root, `any`, `direct-person` and `creator-pair` work as usual, and `creator-or-owner` accepts only the creator. Dandori refuses `root-owner` actions, every step with approvals, and `effective-assignee` actions on a record that has no assignee and no owner of its own. The refusal code is `states.actor`. `show`, `next` and `prime` do not suggest a step that nobody can run.
 
 A plain ID such as `auditor` can only label a read command through `actorRole`. Using it as an `actor` fails at load. You can list one of the built-in IDs as a plain ID for the same purpose, but you cannot give it another identity. Each ID may appear once.
 
