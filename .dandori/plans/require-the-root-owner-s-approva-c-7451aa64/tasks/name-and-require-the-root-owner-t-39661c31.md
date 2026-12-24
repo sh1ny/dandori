@@ -2,7 +2,7 @@
 format: 3
 id: "t-39661c31f11cd42e704b4c408daf49d6"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Name and require the root owner in approvals without a purpose, also at a terminal on a child. Keep old receipts valid. Meet the Acceptance bullets marked Approval, plus Both."
 assignee: "sh1ny"
 parent: "c-7451aa64ad439e4b6d79d982ce531ee5"
@@ -10,8 +10,9 @@ depends: []
 design: ["c-7451aa64ad439e4b6d79d982ce531ee5#context","c-7451aa64ad439e4b6d79d982ce531ee5#decisions","c-7451aa64ad439e4b6d79d982ce531ee5#interactions","c-7451aa64ad439e4b6d79d982ce531ee5#state","c-7451aa64ad439e4b6d79d982ce531ee5#limits","c-7451aa64ad439e4b6d79d982ce531ee5#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":null,"channel":"cli","at":"2026-12-24T00:45:56Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T01:03:55Z"}
 complexity: "involved"
-seal: {"metadata":"bad69d483de48628e004e8cc5eea6d06d5abd4b4d0093972fc8c6c7b6a0a7ca6","structure":"deab312f6cc76e4366cd84088d568a3465069bcc773f31a50a99ba61d0bd9873","Triage":"be1fd3f57f47fd8e1c9c4137e6a06f27862836526ff6b044e8b4d3da71998421","Design detail":"2525647598b7bf6b856082a13e7db185020212c94038697dadaeda427281f0f7","Work":"edfb74292e71fe5d52a530fb89cee56c3bcc7da193389daff79faf0d80d0c1d0","Acceptance":"de9658d9a8bb7421e28bb6d0e44aedaa297204e9c8af18e230e8ff301afe077d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"20266ff96fdd67acf0798015f148c1c574b54b0ecb5e74e4cbe828c7ce0eafb8","structure":"deab312f6cc76e4366cd84088d568a3465069bcc773f31a50a99ba61d0bd9873","Triage":"be1fd3f57f47fd8e1c9c4137e6a06f27862836526ff6b044e8b4d3da71998421","Design detail":"2525647598b7bf6b856082a13e7db185020212c94038697dadaeda427281f0f7","Work":"edfb74292e71fe5d52a530fb89cee56c3bcc7da193389daff79faf0d80d0c1d0","Acceptance":"de9658d9a8bb7421e28bb6d0e44aedaa297204e9c8af18e230e8ff301afe077d","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Name and require the root owner in approvals without a purpose, also at a terminal on a child. Keep old receipts valid. Meet the Acceptance bullets marked Approval, plus Both.
 

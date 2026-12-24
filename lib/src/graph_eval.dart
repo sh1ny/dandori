@@ -865,6 +865,16 @@ Future<TaskReadinessResult> evaluateTaskReadiness(
     }
   }
 
+  final nobody = graph.refusalForEveryone(id, transition);
+  if (nobody != null) {
+    return (
+      ready: false,
+      error: null,
+      refusal: nobody,
+      refusalSource: TaskReadinessRefusalSource.guard,
+    );
+  }
+
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.snapshot != null) {

@@ -1,4 +1,6 @@
-import 'support/approval_owner.dart' show filled, primeRoute;
+import 'support/approval_owner.dart'
+    show approvedYaml, certified, filled, makeItem, primeRoute, withReceipt;
+import 'support/editorial.dart' show EditorialHost, grants;
 import 'support/seam_press.dart';
 
 const _team = [
@@ -33,7 +35,137 @@ Future<ConfiguredWorkflow> _bind(
       '${newsroom.replaceFirst('initial: assembling', 'initial: assembling\n        hasOwner: $owned').replaceFirst('[editor, publisher]', '[editor, {id: copyist, identity: $identity}]').replaceFirst('actor: author', 'actor: copyist').replaceFirst('actor: assignee', 'actor: copyist').replaceFirst('        allowsAssignee: true\n', '$fields        import: {steps: [queued], actor: copyist, requiredFields: [sections]}\n')}evidenceFields:\n  - {id: sections, kind: orderedSectionList}\n',
 );
 
+/// An article casey made with [agent], certified and ready to take, under
+/// [yaml]. Its approvals never reach the provider.
+Future<(Project, String)> _sealed(
+  String yaml, {
+  String? agent = 'Desk Writer',
+}) async {
+  final host = EditorialHost()
+    ..response = (_) => {
+      'id': 'editorial',
+      'checks': <Object>[],
+      'actions': <Object>[],
+      'approvals': [
+        {'name': 'answer'},
+      ],
+    };
+  final s = Project(
+    await loadWorkflow(
+      project: source(yaml),
+      modules: [press()],
+      plugins: grants,
+      host: host,
+    ),
+  );
+  final id = await makeItem(
+    s,
+    'article',
+    parent: await create(s, 'CITY'),
+    agent: agent,
+    assignee: 'casey',
+  );
+  await s.write('certify', id);
+  return (s, id);
+}
+
 void main() {
+  for (final (agent, who) in [
+    ('Desk Writer', 'casey through agent "Desk Writer"'),
+    (null, 'casey; --agent is forbidden'),
+  ]) {
+    test('a plain parent hint keeps the exact creator ($agent)', () async {
+      final (s, id, _, _) = await certified(
+        'creator',
+        agent: agent,
+        notes: true,
+      );
+      final note = await makeItem(s, 'note', parent: id);
+      final args = ['keep', note, '--person', owner, '--revision'];
+      final closed = await s.run([...args, s.revision(note)], json: false);
+      for (final plain in [
+        closed,
+        await s.run(['next'], json: false),
+      ]) {
+        expect(plain.out, contains('author only ($who)'));
+      }
+    });
+  }
+
+  // An approval by the exact creator at each kind of channel. A blocked step
+  // keeps them too.
+  const tty = '{id: tty, provider: terminal}';
+  const wire = '{id: wire, provider: editorial.answer}';
+  const post = '{id: post, provider: editorial.answer}';
+  const guard = '    guards: [{id: typed, name: terminalConfirm}]\n';
+  for (final (label, channels, extra, channel, reason) in [
+    ('external only', [wire], '', null, ''),
+    ('two external', [tty, wire, post], '', 'wire', ''),
+    ('guarded', [tty, wire], guard, 'wire', ''),
+    (
+      'blocked',
+      [tty, wire],
+      '    guards: [{id: matching, name: reviewVerdict}]\n',
+      'wire',
+      'Wrong desk ',
+    ),
+  ]) {
+    test('hints of a closed terminal keep creator and channel '
+        '($label)', () async {
+      var yaml = approvedYaml('creator')
+          .replaceFirst('[$tty, $wire]', '[${channels.join(', ')}]')
+          .replaceFirst(
+            '    edges: [{id: begin,',
+            '$extra    edges: [{id: begin,',
+          );
+      if (reason.isNotEmpty)
+        yaml = yaml.replaceFirst('desk: CITY', 'desk: ARTS');
+      final (s, id) = await _sealed(yaml);
+      final shown = data(await s.run(['show', id]));
+      final end = channel == null
+          ? ''
+          : ' --approval-channel $channel --approval-ref <reference>';
+      final command =
+          'dandori take $id --person casey --agent "Desk Writer" --revision ${s.revision(id)}$end';
+      final hint = 'author only (casey through agent "Desk Writer"): $command';
+      expect(shown['command'], command);
+      expect(shown['next'], reason.isEmpty ? hint : '$reason($hint)');
+      if (reason.isNotEmpty) return;
+      final next = await primeRoute(s, id, owner);
+      expect((next['requiredAgent'], next['terminal']), ('Desk Writer', false));
+      expect((next['inspect'] as Fields)['argv'], [
+        id,
+        if (channel != null) ...['--approval-channel', channel],
+      ]);
+    });
+  }
+
+  for (final own in [true, false]) {
+    test('an approval purpose keeps its own rules (own owner: $own)', () async {
+      final yaml = approvedYaml('assignee', own: own).replaceFirst(
+        '    edges: [{id: begin,',
+        '    approvalPurpose: proof\n    edges: [{id: begin,',
+      );
+      final (s, id) = await _sealed(yaml);
+      final request = data(await s.run(['approval-request', id]));
+      expect((request['subject'] as Fields)['owner'], own ? 'casey' : null);
+      final next = await primeRoute(s, id, 'casey');
+      expect((next['requiredPerson'], next['terminal']), ('casey', true));
+      expect(next['argv'], isNot(contains('--approval-channel')));
+    });
+  }
+
+  test('a receipt without an owner fails when the child has one', () async {
+    final (s, id, _, _) = await certified('owner', own: true);
+    s.answer = 'take $id';
+    await s.write('take', id);
+    final old = Project(s.runner, [
+      for (final row in s.store.rows)
+        idOf(row.item) == id ? withReceipt(row.item, null) : row.item,
+    ]);
+    refused(await old.run(['check'], code: 1), 'history.approval_subject');
+  });
+
   // An article casey created under alex's edition, and its effective assignee.
   for (final (own, assignable, assignee, effective) in [
     (false, false, null, owner),
@@ -215,9 +347,10 @@ void main() {
     refused(result, 'history.approval_subject');
   });
 
-  test('a root keeps its own terminal rule and hint', () async {
-    final yaml =
-        '${newsroom.replaceFirst('[editor, publisher]', '[editor, {id: anyone, identity: any}]').replaceFirst('canHaveChildrenIn: [assembling]', 'canHaveChildrenIn: [assembling]\n        lockedSections: [desk]').replaceFirst('  - {id: printed,', '  - {id: checked, formatRef: edition-v1, status: checked}\n  - {id: printed,').replaceFirst('  - id: publish\n', '''  - id: certify
+  for (final (actor, person) in [('anyone', '<anyone>'), ('creator', owner)]) {
+    test('a root keeps its own terminal rule and hint ($actor)', () async {
+      final yaml =
+          '${newsroom.replaceFirst('[editor, publisher]', '[editor, {id: anyone, identity: any}]').replaceFirst('canHaveChildrenIn: [assembling]', 'canHaveChildrenIn: [assembling]\n        lockedSections: [desk]').replaceFirst('  - {id: printed,', '  - {id: checked, formatRef: edition-v1, status: checked}\n  - {id: printed,').replaceFirst('  - id: publish\n', '''  - id: certify
     command: certify
     actor: anyone
     requiredFields: [seal]
@@ -225,21 +358,28 @@ void main() {
     edges: [{id: seal, from: assembling, to: checked}]
   - id: publish
 ''').replaceFirst('''actor: owner
-    edges: [{id: print, from: assembling''', '''actor: anyone
+    edges: [{id: print, from: assembling''', '''actor: $actor
     approvals: [{id: tty, provider: terminal}]
     edges: [{id: print, from: checked''')}evidenceFields:\n  - {id: seal, kind: locksMap}\n';
-    final s = Project(await loadPress(yaml: yaml));
-    final id = await create(s, 'CITY');
-    await s.write('certify', id);
-    expect(
-      data(await s.run(['show', id]))['command'],
-      'dandori publish $id --person <anyone> --revision ${s.revision(id)}',
-    );
-    final next = await primeRoute(s, id, 'sam');
-    expect((next['requiredPerson'], next['terminal']), ('sam', true));
-    expect((next['inspect'] as Fields)['argv'], [id]);
-    s.answer = 'publish $id';
-    await s.run([next['command'] as String, ...filled(next['argv'])]);
-    await s.run(['check']);
-  });
+      final s = Project(await loadPress(yaml: yaml));
+      final id = await create(s, 'CITY');
+      await s.write('certify', id);
+      expect(
+        data(await s.run(['show', id]))['command'],
+        'dandori publish $id --person $person --revision ${s.revision(id)}',
+      );
+      final next = await primeRoute(s, id, 'sam');
+      final open = actor == 'anyone';
+      expect(
+        (next['requiredPerson'], next['terminal']),
+        (open ? 'sam' : owner, true),
+      );
+      expect((next['requiredAgent'], next['mode']), (null, 'handoff'));
+      expect((next['inspect'] as Fields)['argv'], [id]);
+      if (!open) return;
+      s.answer = 'publish $id';
+      await s.run([next['command'] as String, ...filled(next['argv'])]);
+      await s.run(['check']);
+    });
+  }
 }

@@ -58,6 +58,79 @@ class GraphSnapshot {
     )!;
   }
 
+  /// Whether [transition] on [id] asks the root owner to approve a child.
+  /// An approval purpose brings its own subject and owner rules.
+  bool _rootOwnerApproves(String id, TransitionSpec transition) =>
+      transition.approvals.isNotEmpty &&
+      transition.approvalPurpose == null &&
+      !kindOf(id).isRoot;
+
+  /// The one person [role] accepts on [id], or null when it accepts others too
+  /// or already means the root owner.
+  String? _fixedPersonFor(String id, ActingRole role) =>
+      switch (role.identity) {
+        ActorIdentity.creatorPair => replays[id]?.createAuthor?.person,
+        ActorIdentity.effectiveAssignee => effectiveAssigneeOf(id),
+        ActorIdentity.any ||
+        ActorIdentity.directPerson ||
+        ActorIdentity.rootOwner ||
+        ActorIdentity.creatorOrOwner => null,
+      };
+
+  /// The only person who may approve [transition] on [id] at a terminal, or
+  /// null when its role alone decides.
+  String? terminalApproverFor(String id, TransitionSpec transition) =>
+      _rootOwnerApproves(id, transition) &&
+          transition.approvals.any(_isTerminal)
+      ? effectiveOwnerOf(id)
+      : null;
+
+  bool _isTerminal(ApprovalChannelSpec channel) =>
+      channel.provider == workflow.terminalApprovalProvider;
+
+  /// Whether the terminal of [transition] is closed to everyone its role
+  /// accepts, because only somebody else may approve there.
+  bool _terminalIsClosed(String id, TransitionSpec transition) {
+    final approver = terminalApproverFor(id, transition);
+    if (approver == null) return false;
+    final person = _fixedPersonFor(id, transition.actor);
+    return person != null && person != approver;
+  }
+
+  /// The channel a hint for [transition] on [id] has to name because its
+  /// terminal is closed, or null when the default channel works.
+  String? hintedChannelFor(String id, TransitionSpec transition) {
+    if (!_terminalIsClosed(id, transition)) return null;
+    for (final channel in transition.approvals) {
+      if (!_isTerminal(channel)) return channel.id;
+    }
+    return null;
+  }
+
+  /// The creator of [id] when a hint for [transition] has to name exactly that
+  /// person and agent, otherwise null.
+  ActorPair? exactCreatorFor(String id, TransitionSpec transition) =>
+      transition.actor.identity == ActorIdentity.creatorPair &&
+          _rootOwnerApproves(id, transition)
+      ? replays[id]?.createAuthor
+      : null;
+
+  /// Why nobody can run [transition] on [id], or null when somebody can.
+  Diagnostic? refusalForEveryone(String id, TransitionSpec transition) {
+    if (_terminalIsClosed(id, transition) &&
+        hintedChannelFor(id, transition) == null) {
+      return Diagnostic(
+        location: id,
+        field: 'person',
+        rule: 'states.actor',
+        reason:
+            'Nobody can run "${transition.action}" on "$id": only the root owner "${effectiveOwnerOf(id)}" may approve it at a terminal, but its ${transition.actor.label} is "${_fixedPersonFor(id, transition.actor)}".',
+        repair: 'Give the step an external approval channel or another role.',
+      );
+    }
+    return null;
+  }
+
   /// Ancestors from root down to immediate parent (excluding [id]).
   List<String> ancestorsOf(String id) {
     final chain = <String>[];

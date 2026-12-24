@@ -1221,9 +1221,17 @@ Diagnostic? checkAncestorTestLocked(SnapshotCheckContext ctx) {
     if (isTestLocked(ctx.graph, ancId)) continue;
     final lockTransition = findTestLockTransition(ancKind);
     final lockAction = lockTransition?.action;
-    final repairCmd = lockTransition == null
+    final command = lockTransition == null
+        ? null
+        : formatTransitionCommand(
+            graph: ctx.graph,
+            id: ancId,
+            transition: lockTransition,
+            revision: ctx.graph.byId[ancId]!.revision,
+          );
+    final repairCmd = command == null
         ? 'Lock tests on "$ancId" first.'
-        : 'Run "${formatTransitionCommand(graph: ctx.graph, id: ancId, transition: lockTransition, revision: ctx.graph.byId[ancId]!.revision)}" first.';
+        : 'Run "$command" first.';
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.ancestor_unlocked',
@@ -1244,9 +1252,17 @@ Diagnostic? checkTestLocked(SnapshotCheckContext ctx) {
   if (isTestLocked(ctx.graph, ctx.id)) return null;
   final lockTransition = findTestLockTransition(kindSpec);
   final lockAction = lockTransition?.action;
-  final repairCmd = lockTransition == null
+  final command = lockTransition == null
+      ? null
+      : formatTransitionCommand(
+          graph: ctx.graph,
+          id: ctx.id,
+          transition: lockTransition,
+          revision: ctx.graph.byId[ctx.id]!.revision,
+        );
+  final repairCmd = command == null
       ? 'Lock tests on "${ctx.id}" first.'
-      : 'Run "${formatTransitionCommand(graph: ctx.graph, id: ctx.id, transition: lockTransition, revision: ctx.graph.byId[ctx.id]!.revision)}" first.';
+      : 'Run "$command" first.';
   return Diagnostic(
     location: ctx.id,
     rule: 'test_lock.required',

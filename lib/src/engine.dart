@@ -1069,6 +1069,10 @@ class DandoriEngine {
     }
 
     final transition = matching.single;
+    final nobody = graph.refusalForEveryone(id, transition);
+    if (nobody != null) {
+      return _errorResult(code: 1, json: args.json, diagnostics: [nobody]);
+    }
     final requestedChannel = args.options['approval-channel'];
     final binding = requestedChannel != null
         ? transition.approvalById(requestedChannel)
@@ -4185,6 +4189,25 @@ class DandoriEngine {
         ),
       ]);
     }
+
+    final approver = skipTerminalConfirm
+        ? null
+        : graph.terminalApproverFor(id, transition);
+    if (approver != null && actor.person != approver) {
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'person',
+          rule: 'approval.rejected',
+          reason:
+              'Only the root owner "$approver" may approve "${transition.action}" at a terminal, not "${actor.person}".',
+          repair:
+              'Ask "$approver" to approve, or use an external approval channel.',
+        ),
+      ]);
+    }
+    final nobody = graph.refusalForEveryone(id, transition);
+    if (nobody != null) return fail(1, [nobody]);
 
     String? structuredInputOption;
     for (final fieldName in transition.requiredFields) {

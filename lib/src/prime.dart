@@ -11,7 +11,10 @@ import 'discovery.dart'
         RequiredInputSpec,
         appendPlainModuleDescriptions,
         applyModuleDescriptions,
+        approvalChannelArguments,
+        approvalRefPlaceholder,
         buildStepSkillPayload,
+        safeShellTokenPattern,
         selectNextGuidanceChoice;
 import 'graph.dart';
 import 'integrity.dart';
@@ -62,8 +65,6 @@ const Set<String> _isolatedReleaseRules = {
   'release.pending',
   'graph.missing_released_child',
 };
-
-final RegExp _safeShellTokenPattern = RegExp(r'^[A-Za-z0-9_./:@=+-]+$');
 
 /// Runs `dandori prime` from a single workflow configuration and at most one
 /// read-only `Store.locked` snapshot.
@@ -420,14 +421,31 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
   final effectiveAssignee = graph.effectiveAssigneeOf(id);
   final createAuthor = graph.replays[id]?.createAuthor;
   final missingInputs = _formatRequiredInputs(candidate.requiredInputs);
+  final exactCreator = graph.exactCreatorFor(id, transition);
 
   // Direct-only or approval/terminal-gated transitions always belong in personOnly.
   if (!allowsAgent || needsTerminal || hasApprovals) {
+    final channel = graph.hintedChannelFor(id, transition);
+    final inspect = <String, Object?>{
+      if (hasApprovals)
+        'inspect': {
+          'command': 'approval-request',
+          'argv': [
+            id,
+            if (channel != null) ...['--approval-channel', channel],
+          ],
+        },
+    };
+    if (exactCreator != null && exactCreator.agent != null) {
+      final waiting = _waitingForCreator(id, role, exactCreator);
+      return (group: waiting.group, next: {...waiting.next, ...inspect});
+    }
     final String? requiredPerson = switch (role.identity) {
       ActorIdentity.rootOwner || ActorIdentity.creatorOrOwner => planOwner,
       ActorIdentity.effectiveAssignee => effectiveAssignee,
       ActorIdentity.creatorPair => createAuthor?.person,
-      ActorIdentity.any || ActorIdentity.directPerson => person,
+      ActorIdentity.any || ActorIdentity.directPerson =>
+        graph.terminalApproverFor(id, transition) ?? person,
     };
     final argv = <String>[
       id,
@@ -440,6 +458,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
           '--${input.cliOption}',
           input.placeholder ?? input.field.toUpperCase(),
         ],
+      if (channel != null) ...approvalChannelArguments(channel),
     ];
     return (
       group: _PrimeGroup.personOnly,
@@ -451,13 +470,17 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
         'requiredPerson': requiredPerson,
         'requiredAgent': null,
         'terminal': needsTerminal,
-        'missingInputs': missingInputs,
+        'missingInputs': [
+          ...missingInputs,
+          if (channel != null)
+            {
+              'field': 'approval-ref',
+              'option': '--approval-ref',
+              'placeholder': approvalRefPlaceholder,
+            },
+        ],
         'diagnosticCodes': const <String>[],
-        if (hasApprovals)
-          'inspect': {
-            'command': 'approval-request',
-            'argv': [id],
-          },
+        ...inspect,
       },
     );
   }
@@ -492,20 +515,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
           },
         );
       }
-      return (
-        group: _PrimeGroup.waiting,
-        next: {
-          'mode': 'waiting',
-          'command': 'show',
-          'argv': [id],
-          'actorRole': role.label,
-          'requiredPerson': createAuthor.person,
-          'requiredAgent': createAuthor.agent,
-          'terminal': false,
-          'missingInputs': const <Object?>[],
-          'diagnosticCodes': [role.mismatchCode],
-        },
-      );
+      return _waitingForCreator(id, role, createAuthor);
     }
   }
 
@@ -648,6 +658,25 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
     },
   );
 }
+
+({_PrimeGroup group, Map<String, Object?> next}) _waitingForCreator(
+  String id,
+  ActingRole role,
+  ActorPair creator,
+) => (
+  group: _PrimeGroup.waiting,
+  next: {
+    'mode': 'waiting',
+    'command': 'show',
+    'argv': [id],
+    'actorRole': role.label,
+    'requiredPerson': creator.person,
+    'requiredAgent': creator.agent,
+    'terminal': false,
+    'missingInputs': const <Object?>[],
+    'diagnosticCodes': [role.mismatchCode],
+  },
+);
 
 ({_PrimeGroup group, Map<String, Object?> next}) _waitingForIdentity(
   String id,
@@ -966,8 +995,8 @@ Result _formatPrimeResult({
 
 String _renderCommand(String command, List<String> argv) {
   final allSafe =
-      _safeShellTokenPattern.hasMatch(command) &&
-      argv.every(_safeShellTokenPattern.hasMatch);
+      safeShellTokenPattern.hasMatch(command) &&
+      argv.every(safeShellTokenPattern.hasMatch);
   if (allSafe) {
     return argv.isEmpty
         ? 'dandori $command'
@@ -977,7 +1006,7 @@ String _renderCommand(String command, List<String> argv) {
 }
 
 String _formatSafeValue(String value) =>
-    _safeShellTokenPattern.hasMatch(value) ? value : jsonEncode(value);
+    safeShellTokenPattern.hasMatch(value) ? value : jsonEncode(value);
 
 String _escapeControls(String value) {
   final buffer = StringBuffer();
@@ -997,7 +1026,7 @@ String _sanitizeSessionToken(String value, {int maxRunes = 48}) {
   final truncated = escaped.runes.length <= maxRunes
       ? escaped
       : '${String.fromCharCodes(escaped.runes.take(maxRunes))}...';
-  return _safeShellTokenPattern.hasMatch(truncated)
+  return safeShellTokenPattern.hasMatch(truncated)
       ? truncated
       : jsonEncode(truncated);
 }

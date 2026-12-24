@@ -51,7 +51,9 @@ Fields buildApprovalSubject({
     'workflow': graph.workflow.id ?? 'default',
     'transition': transition.id ?? transition.action,
     'id': id,
-    'owner': stored.item.fields['owner'],
+    'owner': transition.approvalPurpose == null
+        ? graph.effectiveOwnerOf(id)
+        : stored.item.fields['owner'],
     'revision': stored.revision,
     'pass': passPos,
     'lockDigest': computeLockDigest(graph.codec, passLocks),
@@ -328,10 +330,17 @@ Diagnostic? validateApprovalReplay({
     }
   }
 
+  // Older receipts name the record's own owner, or null when it has none.
+  final subjectOwner = subject['owner'];
+  final ownerMatches =
+      subjectOwner == item.fields['owner'] ||
+      (expectedOwner == null
+          ? awaitingRoot && subjectOwner is String
+          : subjectOwner == expectedOwner);
   if (subject['workflow'] != (workflow.id ?? 'default') ||
       subject['transition'] != (transition.id ?? transition.action) ||
       subject['id'] != id ||
-      subject['owner'] != item.fields['owner']) {
+      !ownerMatches) {
     return Diagnostic(
       location: id,
       field: '$fieldLabel.approval.subject',

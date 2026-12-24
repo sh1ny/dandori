@@ -109,6 +109,8 @@ The author clears a pass and returns the plan to draft for editing. No extra arg
 
 `approval-request ID [--approval-channel CHANNEL]` reads the exact approval subject and advice without accepting. The subject identifies the workflow, transition, item, owner, revision, pass and lock digest.
 
+In a custom workflow, a child's step can have approvals and no `approvalPurpose`. Its subject names the owner of the root record, and only that person can approve it at a terminal. Anyone else with the step's role gets `approval.rejected`. If the role allows only somebody else, that person needs an external channel, and hints name it. Without an external channel nobody can run the step, and Dandori refuses it with `states.actor`.
+
 ### accept
 
 Only the owner can accept. Use the transition form without `--agent`. Read the advice and confirm the exact revision at the terminal when prompted. Piped confirmation is refused. The default channel is `terminal`; do not pass a reference for it. A configured external channel uses `--approval-channel CHANNEL --approval-ref REF` with its [approval provider](workflow-reference.md#providers).

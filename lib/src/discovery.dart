@@ -13,6 +13,9 @@ import 'types.dart';
 import 'core/workflow.dart';
 
 final RegExp _idPrefixPattern = RegExp(r'^(?:([a-z])-)?([0-9a-f]{8,32})$');
+
+/// Matches a value that a shell reads as one word without quotes.
+final RegExp safeShellTokenPattern = RegExp(r'^[A-Za-z0-9_./:@=+-]+$');
 final RegExp _wordSplitPattern = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
 
 class ResolutionFailure {
@@ -398,6 +401,7 @@ bool isTaskReady(GraphSnapshot graph, String id) {
     final ancKind = graph.kindOf(ancestorId);
     if (!ancKind.isLive(graph.statusOf(ancestorId))) return false;
   }
+  if (graph.refusalForEveryone(id, transition) != null) return false;
 
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
@@ -826,9 +830,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
   final replay = graph.replays[id];
-  var needsTerminal = transition.approvals.any(
-    (a) => a.provider == graph.workflow.terminalApprovalProvider,
-  );
+  // A write on an external channel skips every terminal prompt.
+  final usesTerminal = graph.hintedChannelFor(id, transition) == null;
+  var needsTerminal =
+      usesTerminal &&
+      transition.approvals.any(
+        (a) => a.provider == graph.workflow.terminalApprovalProvider,
+      );
   var conditional = false;
   Diagnostic? undeclaredRead;
   _TransitionSnapshotEvaluation result(
@@ -844,10 +852,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     definiteTargetStatus: target,
   );
 
+  final nobody = graph.refusalForEveryone(id, transition);
+  if (nobody != null) return result(nobody, guardFailed: true);
+
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.requiresInteractiveTerminal) {
-      needsTerminal = true;
+      needsTerminal = usesTerminal;
       continue;
     }
     if (reg.snapshot != null) {
@@ -924,7 +935,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         }
         final reg = graph.registry.lookup(checkRef.name);
         if (reg.requiresInteractiveTerminal) {
-          needsTerminal = true;
+          needsTerminal = usesTerminal;
           continue;
         }
         if (reg.snapshot == null) {
@@ -1190,9 +1201,9 @@ bool _isBlockedForMissingChildren({
   return true;
 }
 
-/// Computes the suggested next guidance text and runnable direct-person
-/// command purely from the workflow's transition table, actor roles, evidence
-/// field options, and check registry.
+/// Computes the suggested next guidance text and runnable command purely from
+/// the workflow's transition table, actor roles, evidence field options, and
+/// check registry. The command is null when nobody can run the next step.
 ({String text, String? command, Diagnostic? warning})
 computeNextGuidanceDetails(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
@@ -1216,16 +1227,16 @@ computeNextGuidanceDetails(GraphSnapshot graph, String id) {
   final viable = choice.firstViable;
   if (viable != null) {
     final transition = viable.transition;
-    final person = suggestedPersonForRole(graph, id, transition.actor);
     final command = formatTransitionCommand(
       graph: graph,
       id: id,
       transition: transition,
       revision: stored.revision,
-    );
+    )!;
     final formatted = _formatTransitionGuidance(
       role: transition.actor,
-      person: person,
+      person: _suggestedPersonFor(graph, id, transition),
+      creator: graph.exactCreatorFor(id, transition),
       command: command,
       needsTerminal: viable.needsTerminal,
     );
@@ -1236,16 +1247,19 @@ computeNextGuidanceDetails(GraphSnapshot graph, String id) {
 
   final blocked = choice.firstBlocked!;
   final transition = blocked.transition;
-  final person = suggestedPersonForRole(graph, id, transition.actor);
   final command = formatTransitionCommand(
     graph: graph,
     id: id,
     transition: transition,
     revision: stored.revision,
   );
+  if (command == null) {
+    return (text: blocked.unmet!.reason, command: null, warning: null);
+  }
   final formatted = _formatTransitionGuidance(
     role: transition.actor,
-    person: person,
+    person: _suggestedPersonFor(graph, id, transition),
+    creator: graph.exactCreatorFor(id, transition),
     command: command,
     needsTerminal: blocked.needsTerminal,
   );
@@ -1287,10 +1301,14 @@ String computeNextGuidance(GraphSnapshot graph, String id) =>
 String _formatTransitionGuidance({
   required ActingRole role,
   required String person,
+  required ActorPair? creator,
   required String command,
   required bool needsTerminal,
 }) {
   final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
+  if (creator != null) {
+    return '${role.label} only (${_describeCreator(creator)}$terminalNote): $command';
+  }
   return switch (role.identity) {
     ActorIdentity.rootOwner =>
       '${role.title}-only ($person; --agent is forbidden$terminalNote): $command',
@@ -1309,32 +1327,58 @@ String _formatTransitionGuidance({
   };
 }
 
-String suggestedPersonForRole(
+/// The arguments a hinted command needs to approve on external [channel].
+List<String> approvalChannelArguments(String channel) => [
+  '--approval-channel',
+  channel,
+  '--approval-ref',
+  approvalRefPlaceholder,
+];
+
+const String approvalRefPlaceholder = '<reference>';
+
+/// How a hint names the only [creator] who may act.
+String _describeCreator(ActorPair creator) => creator.agent == null
+    ? '${creator.person}; --agent is forbidden'
+    : '${creator.person} through agent ${jsonEncode(creator.agent)}';
+
+String _suggestedPersonFor(
   GraphSnapshot graph,
   String id,
-  ActingRole role,
-) => switch (role.identity) {
-  ActorIdentity.any || ActorIdentity.directPerson => role.placeholder,
-  ActorIdentity.creatorPair =>
-    graph.replays[id]?.createAuthor?.person ?? role.placeholder,
-  ActorIdentity.rootOwner ||
-  ActorIdentity.creatorOrOwner => graph.effectiveOwnerOf(id),
-  ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
-};
+  TransitionSpec transition,
+) {
+  final role = transition.actor;
+  final person = switch (role.identity) {
+    ActorIdentity.any ||
+    ActorIdentity.directPerson => graph.terminalApproverFor(id, transition),
+    ActorIdentity.creatorPair => graph.replays[id]?.createAuthor?.person,
+    ActorIdentity.rootOwner ||
+    ActorIdentity.creatorOrOwner => graph.effectiveOwnerOf(id),
+    ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
+  };
+  return person ?? role.placeholder;
+}
 
-String formatTransitionCommand({
+/// The command that runs [transition] on [id], or null when nobody can run it.
+String? formatTransitionCommand({
   required GraphSnapshot graph,
   required String id,
   required TransitionSpec transition,
   required String revision,
 }) {
-  final person = suggestedPersonForRole(graph, id, transition.actor);
+  if (graph.refusalForEveryone(id, transition) != null) return null;
+  final person = _suggestedPersonFor(graph, id, transition);
+  final creator = graph.exactCreatorFor(id, transition);
+  final channel = graph.hintedChannelFor(id, transition);
   final parts = <String>[
     'dandori',
     transition.action,
     id,
     '--person',
-    person,
+    creator == null || safeShellTokenPattern.hasMatch(person)
+        ? person
+        : jsonEncode(person),
+    if (creator?.agent case final agent?) ...['--agent', jsonEncode(agent)],
     '--revision',
     revision,
   ];
@@ -1345,6 +1389,7 @@ String formatTransitionCommand({
       parts.add(spec.placeholder ?? fieldName.toUpperCase());
     }
   }
+  if (channel != null) parts.addAll(approvalChannelArguments(channel));
   return parts.join(' ');
 }
 
@@ -1785,6 +1830,7 @@ selectNextReadyTaskAsync(
 typedef ParentGuidance = ({
   Map<String, Object?> data,
   ActingRole actorRole,
+  ActorPair? creator,
   Diagnostic? warning,
 });
 
@@ -1837,7 +1883,7 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
 
 /// Builds completion guidance and its bound [ActingRole] for [id] if it is a
 /// live parent whose children are all closed and that declares a completion
-/// transition; otherwise returns null.
+/// transition somebody can run; otherwise returns null.
 ParentGuidance? buildWaitingParentGuidanceDetails(
   GraphSnapshot graph,
   String id,
@@ -1849,13 +1895,14 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   final status = graph.statusOf(id);
   final stored = graph.byId[id]!;
 
-  final responsible = suggestedPersonForRole(graph, id, targetTransition.actor);
+  final responsible = _suggestedPersonFor(graph, id, targetTransition);
   final command = formatTransitionCommand(
     graph: graph,
     id: id,
     transition: targetTransition,
     revision: stored.revision,
   );
+  if (command == null) return null;
 
   String? prerequisite;
   Diagnostic? warning;
@@ -1897,7 +1944,12 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     id: id,
     target: ModuleTarget.waiting,
   );
-  return (data: data, actorRole: targetTransition.actor, warning: warning);
+  return (
+    data: data,
+    actorRole: targetTransition.actor,
+    creator: graph.exactCreatorFor(id, targetTransition),
+    warning: warning,
+  );
 }
 
 /// Builds completion guidance for [id] if it is a live parent whose children
@@ -1981,7 +2033,10 @@ String renderParentGuidancePlain(
   final person = parent['person'] as String;
   final command = parent['command'] as String;
   final prereq = parent['prerequisite'] as String?;
-  final roleNote = _formatActorRoleSummary(guidance.actorRole, person);
+  final creator = guidance.creator;
+  final roleNote = creator == null
+      ? _formatActorRoleSummary(guidance.actorRole, person)
+      : '${guidance.actorRole.label} only (${_describeCreator(creator)})';
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
