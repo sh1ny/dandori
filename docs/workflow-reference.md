@@ -118,7 +118,13 @@ Each format version has its own value. A record uses the value of the version it
 
 The owner's `accept` counts as approval only if its transition has the `proposalAcceptancePolicy` guard. `grantsChildren: true` alone lets the record create child records and approves nothing.
 
-This matters for every step whose `submit-code` edge uses a gate with the `needsCodeAcceptance` check. If no guarded `accept` ran, a submission at or above the sealed level waits in the step that edge names, such as `awaiting-code-acceptance`, until the owner accepts the code. Earlier versions skipped that step and then refused the submission with `code_review.acceptance_required`. To make the first `accept` count, bind the guard to it:
+This matters for every action with an edge whose gate has the `needsCodeAcceptance` check, whatever the action's name. The check passes when the risk is at or above the sealed level and the owner has approved neither the proposal, through a guarded `accept`, nor the code. In earlier versions any step that granted children made it fail. In a workflow without the guard:
+
+- The gated edge is now taken. In the shipped layout, `submit-code` moves the record to `awaiting-code-acceptance` until the owner accepts the code. Earlier versions skipped that step and refused the submission with `code_review.acceptance_required`.
+- Any other action, such as `block`, now succeeds through its gated edge. Earlier versions used a later edge, or refused the action with `workflow.gate_unmet` if there was none.
+- An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken.
+
+To make the first `accept` count as approval, bind the guard to it:
 
 ```yaml
 guards:
