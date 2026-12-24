@@ -26,6 +26,8 @@ A patch has `schema`, `type` and `operations`. Each operation has `op` and `path
 
 A patch cannot change `roles` or `modules`. Declare them in the complete workflow.
 
+A patch can append to the ID lists that schema 1 defines and to module fields declared with [`patchableIdList`](#patchable-id-lists), such as `reviewers` and each reviewer's `attachments`. The name of a list inside some other module field gives it no patch rights.
+
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
 ## Workflow defaults
@@ -323,6 +325,46 @@ transitions:
     actor: owner
     edges: [{id: finish, from: open, to: closed}]
 ```
+
+### Patchable ID lists
+
+A patch can edit a `ModuleFragment` field only where the fragment allows it. A `ModuleField` with `patchable: true` lets a patch `set` one value. If the field holds a list of mappings with IDs, set `patchableIdList: true` on the fragment:
+
+```dart
+WorkflowModule(
+  id: 'press',
+  fragments: [
+    ModuleFragment(
+      scope: ModuleScope.step,
+      key: 'roster',
+      patchableIdList: true,
+      decode: (node) => node.value,
+    ),
+  ],
+)
+```
+
+A patch can then add the list to a step that omits it:
+
+```yaml
+schema: 1
+type: patch
+operations:
+  - {op: append, path: "steps[id=open].roster", value: {id: ada, desk: city}}
+  - {op: set, path: "steps[id=open].roster[id=ada].desk", value: sport}
+```
+
+- `set`, `append` and `remove` follow the general rules in [Patches](#patches) everywhere inside the field, including nested lists of any name.
+- The patcher does not check names or values inside the field. `decode` receives the field after all patches and must reject what it does not accept. A list appended under a wrong name therefore fails in `decode`, unless a later operation removes the member that contains it.
+- `patchableIdList` works at every scope. Combining it with `scalar`, `fields` or `entryFields` fails with `modules.invalid_fragment`.
+- To report a bad entry, return a `Diagnostic` whose `field` is the full path with list positions, such as `steps[id=open].roster[1].desk`. Dandori then reports the file and line of that value, even if a patch supplied it.
+
+Changes for existing modules and hosts:
+
+- A patch can no longer append to `reviewers` or `attachments` inside a `workflowFields` value or another module's parameters. Before, the name alone was enough. Keep the list in the complete workflow, replace the member that contains it, or declare the field as a fragment with `patchableIdList`. `set` and `remove` still work inside `workflowFields` values.
+- The shipped `default` module now declares `reviewers` as a fragment. A module that copies its registration must copy `fragments` as well as `workflowFields`. Use `append` to add a reviewer. `set` on the whole `reviewers` field no longer works when the field is omitted or has another type.
+- The internal functions `composeEffectiveWorkflow`, when called without `modules`, and `applyPatchLayers`, when called without a fragment index, do not know which module fields are patchable. Pass `modules: []` to `composeEffectiveWorkflow` to use the shipped modules.
+- An invalid reviewer setting now reports the file and line of the bad value first. If the value names an unknown skill, step or rank, the line where the reviewer is defined follows.
 
 ### Moved Dart model members
 

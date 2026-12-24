@@ -25,8 +25,7 @@ const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
 const Set<String> _attachmentKeys = {'id', 'step', 'when', 'rank'};
 
 /// Decoder for the shipped `reviewers` workflow extension field.
-Object? parseReviewersWorkflowField(ModuleSchemaNode node) {
-  if (!node.present) return null;
+Object? parseReviewers(ModuleSchemaNode node) {
   final raw = node.value;
   if (raw is! List) {
     return Diagnostic(
@@ -219,6 +218,12 @@ Object? parseReviewersWorkflowField(ModuleSchemaNode node) {
 
 /// Scoped fragments declared by the shipped `default` module.
 final List<ModuleFragment> shippedDefaultFragments = [
+  const ModuleFragment(
+    scope: ModuleScope.workflow,
+    key: 'reviewers',
+    patchableIdList: true,
+    decode: parseReviewers,
+  ),
   ModuleFragment(
     scope: ModuleScope.transition,
     key: 'verdictRole',
@@ -254,7 +259,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
     if (workflow.skillById(reviewer.skill) == null) {
       return Diagnostic(
         location: 'reviewers[id=${reviewer.id}]',
-        field: 'skill',
+        field: 'reviewers[id=${reviewer.id}].skill',
         rule: 'review.unknown_skill',
         reason:
             'Reviewer "${reviewer.id}" references unknown skill "${reviewer.skill}".',
@@ -265,7 +270,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
       if (!workflow.steps.containsKey(att.step)) {
         return Diagnostic(
           location: 'reviewers[id=${reviewer.id}]',
-          field: 'step',
+          field: 'reviewers[id=${reviewer.id}].attachments[id=${att.id}].step',
           rule: 'review.unknown_step',
           reason:
               'Reviewer "${reviewer.id}" attachment "${att.id}" references unknown step "${att.step}".',
@@ -276,7 +281,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
           (att.rank == null || !validLevelRanks.contains(att.rank))) {
         return Diagnostic(
           location: 'reviewers[id=${reviewer.id}]',
-          field: 'rank',
+          field: 'reviewers[id=${reviewer.id}].attachments[id=${att.id}].rank',
           rule: 'review.invalid_rank',
           reason:
               'Reviewer "${reviewer.id}" attachment "${att.id}" rank ${att.rank} does not match any declared level rank.',

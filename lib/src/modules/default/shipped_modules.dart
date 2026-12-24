@@ -247,7 +247,6 @@ final List<RegisteredPrimeRule> _shippedDefaultPrimeRules = [
 
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
-  workflowFields: const {'reviewers': parseReviewersWorkflowField},
   fragments: [
     ...shippedDefaultFragments,
     testLockFragment,

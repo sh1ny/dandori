@@ -32,8 +32,6 @@ const Set<String> _knownIdListFields = {
   'loops',
   'providers',
   'skills',
-  'reviewers',
-  'attachments',
   'choices',
   'raiseRules',
   'evidenceFields',
@@ -290,10 +288,13 @@ void _applyOperation(
   }
 
   // Once a path enters a key owned by a module fragment at any scope, refuse
-  // set, append, and remove unless the target is a declared patchable leaf.
+  // set, append, and remove unless the target is a declared patchable leaf or
+  // the fragment opts into generic ID-list edits.
   // Legacy workflowFields keep their existing patch behavior.
   final fragmentEntry = _findModuleFragmentEntry(segments, moduleFragments);
-  if (fragmentEntry != null) {
+  final patchableIdList =
+      fragmentEntry?.binding.fragment.patchableIdList ?? false;
+  if (fragmentEntry != null && !patchableIdList) {
     final binding = fragmentEntry.binding;
     final entryIndex = fragmentEntry.entryIndex;
     final remaining = segments.length - 1 - entryIndex;
@@ -437,7 +438,7 @@ void _applyOperation(
           'Operation "append" must target a list field, not a selected member.',
         );
       }
-      if (!_knownIdListFields.contains(leaf.key)) {
+      if (!patchableIdList && !_knownIdListFields.contains(leaf.key)) {
         fail('Target "$rawPath" is not an appendable ID list.');
       }
       final existing = current.entries[leaf.key];

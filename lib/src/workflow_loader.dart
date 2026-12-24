@@ -24,7 +24,9 @@ final RegExp validEvidenceFieldIdPattern = RegExp(
   r'^[a-z][A-Za-z0-9]*(?:-[a-z0-9]+)*$',
 );
 final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
-final RegExp _definitionSegmentPattern = RegExp(r'^(\w+)\[id=([^\]]+)\]$');
+final RegExp _pathSegmentPattern = RegExp(
+  r'^([^\[]+)(?:\[(?:id=([^\]]+)|([0-9]+))\])?$',
+);
 final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
 const Set<String> _reservedMetadataFields = {
@@ -1365,6 +1367,10 @@ class _WorkflowCompiler {
             .firstOrNull;
         final badNode = node is YamlMapNode && badKey != null
             ? node[badKey]
+            : binding.fragment.patchableIdList &&
+                  named != null &&
+                  named.startsWith(fullPath)
+            ? _walk(map, named.substring(fullPath.length - key.length)).node
             : null;
         final at = badNode?.location ?? location;
         final diagLoc = decoded.location == location
@@ -4099,6 +4105,14 @@ class _WorkflowCompiler {
           final message =
               '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}';
           final field = diag.field;
+          // A full path names a bad value, which leads its definition.
+          final definitionPath = '${diag.location}.';
+          if (field != null && field.startsWith(definitionPath)) {
+            _fail(
+              _walk(node, field.substring(definitionPath.length)).node,
+              '[${diag.rule}] ${node.location}: field "$field": ${diag.reason} Repair: ${diag.repair}',
+            );
+          }
           // A format spans many lines, so point at the setting inside it.
           if (diag.location.contains('.') &&
               field != null &&
@@ -4119,19 +4133,35 @@ class _WorkflowCompiler {
   /// Returns the mapping a definition path names, such as `steps[id=draft]` or
   /// `kinds[id=plan].formats[id=plan-v1]`, or null when there is none.
   YamlMapNode? _definitionNode(String path) {
-    var node = root;
+    final (:node, :found) = _walk(root, path);
+    return found && node is YamlMapNode ? node : null;
+  }
+
+  /// Follows [path] down from [start], selecting list members by ID or by
+  /// position, and returns the deepest node it reaches.
+  ({YamlNode node, bool found}) _walk(YamlMapNode start, String path) {
+    YamlNode node = start;
     for (final segment in path.split('.')) {
-      final match = _definitionSegmentPattern.firstMatch(segment);
-      final list = match == null ? null : node[match[1]!];
-      if (list is! YamlListNode) return null;
-      final found = list.items.whereType<YamlMapNode>().where((item) {
-        final id = item['id'];
-        return id is YamlScalarNode && id.value == match![2];
-      }).firstOrNull;
-      if (found == null) return null;
-      node = found;
+      final match = _pathSegmentPattern.firstMatch(segment);
+      final child = match != null && node is YamlMapNode
+          ? node[match[1]!]
+          : null;
+      if (child == null) return (node: node, found: false);
+      node = child;
+      final id = match![2];
+      final position = match[3];
+      if (id == null && position == null) continue;
+      final items = child is YamlListNode ? child.items : const <YamlNode>[];
+      final member = id != null
+          ? items.whereType<YamlMapNode>().where((item) {
+              final itemId = item['id'];
+              return itemId is YamlScalarNode && itemId.value == id;
+            }).firstOrNull
+          : items.elementAtOrNull(int.parse(position!));
+      if (member == null) return (node: node, found: false);
+      node = member;
     }
-    return node;
+    return (node: node, found: true);
   }
 
   void validateHandlersAndContracts(
