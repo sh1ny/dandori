@@ -46,7 +46,7 @@ Future<ConfiguredWorkflow> _bind(
 Future<(Project, String, EditorialHost)> _sealed(
   String yaml, {
   String? agent = 'Desk Writer',
-  String assignee = 'casey',
+  String? assignee = 'casey',
 }) async {
   final host = EditorialHost()
     ..response = (_) => {
@@ -75,6 +75,9 @@ Future<(Project, String, EditorialHost)> _sealed(
   await s.write('certify', id);
   return (s, id, host);
 }
+
+Object? repair(Result result) =>
+    rows(jsonDecode(result.out) as Fields, 'errors').single['repair'];
 
 /// [loaded] with a gate check that asks for a terminal. The loader accepts no
 /// such check in a gate, so only a registry built in Dart can hold one.
@@ -228,8 +231,6 @@ void main() {
   );
 
   test('a refused terminal names a route that works', () async {
-    Object? repair(Result result) =>
-        rows(jsonDecode(result.out) as Fields, 'errors').single['repair'];
     for (final (role, wire, route) in [
       ('anyone', true, '"$owner"'),
       ('assignee', true, '"wire"'),
@@ -298,6 +299,31 @@ void main() {
       });
     }
   }
+
+  test('a missing assignee gets its own advice only when one helps', () async {
+    const own = '        allowsAssignee: true\n';
+    final yaml = await _bind('effective-assignee', own, owned: false);
+    final s = Project(yaml);
+    final parent = await create(s, 'CITY');
+    final bare = await makeItem(s, 'article', parent: parent);
+    final given = await makeItem(s, 'article', parent: parent, assignee: 'sam');
+    final advice = repair(await s.write('take', bare, person: 'sam', code: 1));
+    final other = repair(await s.write('take', given, person: 'rae', code: 1));
+    expect(advice, isNot(other));
+    await s.write('take', given, person: 'sam');
+
+    // An assignee does not help a step with approvals, so the advice is the
+    // same with and without one.
+    final approved = [
+      for (final assignee in [null, 'sam'])
+        await _sealed(
+          approvedYaml('assignee', owned: false),
+          assignee: assignee,
+        ).then((r) => r.$1.run(['approval-request', r.$2], code: 1)),
+    ].map(repair).toSet();
+    expect(approved, hasLength(1));
+    expect(approved, isNot(contains(advice)));
+  });
 
   for (final (identity, agent, person, who, by, typed) in [
     ('creator-or-owner', author, 'casey', 'casey', ' --agent "$author"', false),

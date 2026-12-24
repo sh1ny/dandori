@@ -125,16 +125,20 @@ class GraphSnapshot {
     return exact ? replays[id]?.createAuthor : null;
   }
 
+  /// Whether an assignee is all that [transition] on [id] lacks. A record has
+  /// none only under a root without an owner, where approvals fail anyway.
+  bool lacksAssignee(String id, TransitionSpec transition) =>
+      transition.actor.identity == ActorIdentity.effectiveAssignee &&
+      transition.approvals.isEmpty &&
+      effectiveAssigneeOf(id) == null;
+
   /// Why nobody can run [transition] on [id], or null when somebody can.
   Diagnostic? refusalForEveryone(String id, TransitionSpec transition) {
-    final identity = transition.actor.identity;
-    final unassigned =
-        identity == ActorIdentity.effectiveAssignee &&
-        effectiveAssigneeOf(id) == null;
+    final unassigned = lacksAssignee(id, transition);
     final missing = unassigned
         ? 'the record has no effective ${transition.actor.label}'
         : effectiveOwnerOf(id) == null &&
-              (identity == ActorIdentity.rootOwner ||
+              (transition.actor.identity == ActorIdentity.rootOwner ||
                   transition.approvals.isNotEmpty)
         ? 'the root record has no owner'
         : null;
@@ -145,7 +149,7 @@ class GraphSnapshot {
         rule: 'states.actor',
         reason: 'Nobody can run "${transition.action}" on "$id": $missing.',
         repair: unassigned
-            ? 'Use a record created with an assignee, if its kind allows one, or give the step another role.'
+            ? 'Use a record created with an assignee, if its kind allows one, or give the step a role that works without an owner.'
             : 'Change the workflow so that the root has an owner or the step needs none.',
       );
     }

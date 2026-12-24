@@ -4171,6 +4171,7 @@ class DandoriEngine {
       ]);
     }
 
+    final nobody = graph.refusalForEveryone(id, transition);
     final actorError = checkActorRole(
       role: transition.actor,
       actor: actor,
@@ -4185,7 +4186,9 @@ class DandoriEngine {
           field: 'person',
           rule: 'states.actor',
           reason: 'Unauthorized "${transition.action}": $actorError',
-          repair: 'Run "${transition.action}" as an authorized actor.',
+          repair: nobody != null && graph.lacksAssignee(id, transition)
+              ? nobody.repair
+              : 'Run "${transition.action}" as an authorized actor.',
         ),
       ]);
     }
@@ -4193,7 +4196,6 @@ class DandoriEngine {
     final approver = skipTerminalConfirm
         ? null
         : graph.terminalApproverFor(id, transition);
-    final nobody = graph.refusalForEveryone(id, transition);
     if (approver != null && actor.person != approver) {
       final channel = graph.hintedChannelFor(id, transition);
       return fail(1, [
