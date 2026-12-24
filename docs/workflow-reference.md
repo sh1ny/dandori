@@ -59,6 +59,51 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 | `readSteps[]` | `id`, read handler `step` and permitted `steps`. Top-level `readCommands[]` maps `id`, `command`, `step`, optional `options` and `actorRole` to that handler. `actorRole` must name a role listed in top-level `roles`. Omitting `actorRole` on a custom module read fails at load with `modules.missing_actor_role`; the shipped packet reads default to `reviewer`. |
 | `designProfile`, `ratingField` | Profile ID and custom rating field ID. See [review policy](#review-policy). |
 
+### Test locks
+
+The shipped `default` module owns the `testLock` map on a format. It lets an item seal its test files before the code exists. Without that module the key is unknown, unless another selected module declares it with its own rules.
+
+```yaml
+formats:
+  - id: chapter-v1
+    testLock: {directory: test, marker: PENDING}
+```
+
+| `testLock` key | Value |
+| --- | --- |
+| `directory` | Required. Relative test directory with forward slashes and no trailing slash. |
+| `marker` | Required. Single line of text that marks a pending test. |
+| `maxFiles`, `maxFileBytes`, `maxTotalBytes` | Positive limits. Defaults: 128 files, 2097152 bytes per file and 16777216 bytes in total. The total must be at least `maxFileBytes`. |
+| `excludeLockedFromSize` | Boolean, false by default. When true, code review leaves verified locked files out of the changed-line count. |
+
+The changed-line count also feeds the `changedLines` raise rules. In the default workflow a change of 100 lines raises the review to medium and one of 400 lines raises it to high. With `excludeLockedFromSize: true`, an item with long locked tests can therefore get a lower level and fewer reviewers. The default workflow sets it on `change-v1` and leaves it off on `story-v3`.
+
+A format with `testLock` needs exactly one transition with the `testLockManifest` guard. A transition with `testLockManifest`, `testLockGrant` or `testLockUpgrade` needs `testLock` on its own format version, and `testLockGrant` also needs `approvalPurpose`. The guards `ancestorTestLocked` and `testLocked` need no setting on their own format.
+
+While any format version has a `testLockManifest` guard, Dandori also checks every sealed lock each time it validates the records, whatever status the locked item is in:
+
+- A locked file that names a task needs that task to be a direct child of the locked item. Otherwise the error is `test_lock.invalid_task`.
+- Code review can accept that a locked file is gone. The file must be a test suite in the directory that the lock recorded, every lock that lists it must have introduced it, and all their tasks must be dropped. Otherwise the error is `test_lock.invalid_retirement`.
+
+When no task is ready, [next](commands.md#next) lists waiting parents. An item with `testLock` and no sealed lock appears there with its lock command if its status is one the lock transition starts from, or if it is blocked. It appears with no children and with open children too. An item whose kind has no `children` never appears, and a root appears only in a status listed in `canHaveChildrenIn`. The list only suggests the command. The guards still decide whether it runs.
+
+Without the `default` module the names `testLockManifest`, `testLockGrant` and `testLockUpgrade` carry no pairing rules, record checks or place in the waiting list, and a custom module can use them for its own checks. To use real test locks, select `default` and its guards.
+
+A patch can `set` each of the six keys, including one that the map omits or that holds a single value of the wrong type. It cannot replace a list or map under a key. It also cannot create, replace or remove the `testLock` map itself. Dandori checks each operation, so remove a bad one even if a later operation removes the format.
+
+| Error | Cause |
+| --- | --- |
+| `modules.missing_field`, `modules.unknown_field`, `modules.type` | A required key is missing, a key is unknown, or a value has the wrong type. |
+| `modules.immutable` | A patch tries to replace or remove the map, append to it or remove one of its keys. |
+| `test_lock.invalid_policy` | A value has the right type but is not allowed, such as a blank marker or a limit below 1. |
+| `test_lock.invalid_binding` | The setting and its guards do not match. The error names the format or the transition. |
+
+A module callback that may read `default` settings gets the decoded map at the format path, or `null` when the format has none.
+
+Dandori reports these errors before it reads skill files or starts a provider. In a workflow with several faults, fix the reported one and load again.
+
+A Dart host that builds its own `Workflow` must supply the decoded map, with all six keys, in `scopedExtensions` under `default`, `testLock` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and put the `testLockManifest` guard on one transition of that format. If the IDs differ, the guard has no setting and validation fails with `test_lock.invalid_binding`.
+
 ## Steps and transitions
 
 `steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
@@ -241,6 +286,7 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `Workflow.reviewerById(id)` | Filter the `workflow.extension('default', 'reviewers')` list for the entry with `entry['id'] == id` |
 | `Workflow.reviewersForStep(stepId)` | Filter the `workflow.extension('default', 'reviewers')` list for entries whose `attachments` list contains a map with `att['step'] == stepId` |
 | `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
+| `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 
 ## Skills

@@ -553,24 +553,6 @@ class TransitionSpec {
   ];
 }
 
-class TestLockSpec {
-  const TestLockSpec({
-    required this.directory,
-    required this.marker,
-    required this.maxFiles,
-    required this.maxFileBytes,
-    required this.maxTotalBytes,
-    this.excludeLockedFromSize = false,
-  });
-
-  final String directory;
-  final String marker;
-  final int maxFiles;
-  final int maxFileBytes;
-  final int maxTotalBytes;
-  final bool excludeLockedFromSize;
-}
-
 class KindSpec {
   const KindSpec({
     required this.name,
@@ -610,7 +592,6 @@ class KindSpec {
     this.createFormat,
     this.designProfile,
     this.ratingField,
-    this.testLock,
     this.acceptanceMinimum,
     this.minWork,
     this.maxWork,
@@ -655,7 +636,6 @@ class KindSpec {
   final int? createFormat;
   final String? designProfile;
   final String? ratingField;
-  final TestLockSpec? testLock;
   final String? acceptanceMinimum;
   final int? minWork;
   final int? maxWork;

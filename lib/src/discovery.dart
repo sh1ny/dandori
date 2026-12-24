@@ -8,7 +8,6 @@ import 'graph_eval.dart';
 import 'integrity.dart';
 import 'release.dart' show releasedChildIdsOf;
 import 'skills.dart' show setupInstallHint;
-import 'test_lock.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 
@@ -1846,8 +1845,28 @@ typedef ParentGuidance = ({
   Diagnostic? warning,
 });
 
+/// The first transition of [kindSpec] that one of its own checks puts ahead of
+/// completing the children of [id], or null when none does.
+TransitionSpec? _waitingPriorityTransitionOf(
+  GraphSnapshot graph,
+  String id,
+  KindSpec kindSpec,
+) {
+  for (final transition in kindSpec.effectiveTransitions) {
+    final checks = {
+      for (final name in transition.checks) graph.registry.lookup(name),
+    };
+    for (final check in checks) {
+      if (check.waitingPriority?.call(graph, id, transition) ?? false) {
+        return transition;
+      }
+    }
+  }
+  return null;
+}
+
 /// Resolves the target transition for a waiting parent [id], or returns null
-/// if [id] is not awaiting parent completion or test locking.
+/// if [id] awaits neither a prioritized action nor its own completion.
 TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
   final kindSpec = graph.kindOf(id);
   if (kindSpec.allowedChildren.isEmpty) return null;
@@ -1857,22 +1876,15 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
     return null;
   }
 
+  final priority = _waitingPriorityTransitionOf(graph, id, kindSpec);
+  if (priority != null) return priority;
+
   final children = graph.childrenByParent[id] ?? const <String>[];
   final hasLiveChild = children.any(
     (childId) => graph.kindOf(childId).isLive(graph.statusOf(childId)),
   );
-  final lockTransition = (kindSpec.testLock != null && !isTestLocked(graph, id))
-      ? findTestLockTransition(kindSpec)
-      : null;
-  final awaitingLock =
-      lockTransition != null &&
-      (lockTransition.from.contains(status) ||
-          status == kindSpec.blockedStatus);
-
-  if (!awaitingLock) {
-    if (children.isEmpty) return null;
-    if (hasLiveChild) return null;
-  }
+  if (children.isEmpty) return null;
+  if (hasLiveChild) return null;
 
   final stored = graph.byId[id]!;
   final loopCounts = countCommittedLoopCrossings(
@@ -1880,9 +1892,7 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
     graph.workflow,
     kindSpec,
   );
-  return awaitingLock
-      ? lockTransition
-      : (status == kindSpec.blockedStatus)
+  return status == kindSpec.blockedStatus
       ? _completionTransitionOf(graph, id)
       : (_suggestedFrom(graph, id, status, loopCounts).firstOrNull ??
             _completionTransitionOf(graph, id));

@@ -17,6 +17,7 @@ import '../../triage.dart';
 import '../../types.dart';
 import '../../core/workflow.dart';
 import 'cycles.dart';
+import 'lock_config.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';
 import 'plan_review_verdict.dart';
@@ -247,12 +248,13 @@ final List<RegisteredPrimeRule> _shippedDefaultPrimeRules = [
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
   workflowFields: const {'reviewers': parseReviewersWorkflowField},
-  fragments: shippedDefaultFragments,
+  fragments: [...shippedDefaultFragments, testLockFragment],
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
   internalWorkflowValidators: [
     validateReviewersAndPolicy,
     (workflow, _) => validateVerdictRoleUniqueness(workflow),
+    (workflow, _) => validateTestLockBindings(workflow),
   ],
   internalDescriptions: _shippedDefaultDescriptions,
   internalPrimeRules: _shippedDefaultPrimeRules,
@@ -381,6 +383,8 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       nonNegatable: true,
       snapshot: checkTestLockManifestSnapshot,
       replay: replayTestLockManifest,
+      graphInvariant: validateTestLockGraph,
+      waitingPriority: isAwaitingTestLock,
       prepareAsync: prepareTestLockManifestAsync,
     ),
     'testLockGrant': RegisteredCheck(
