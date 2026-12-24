@@ -186,7 +186,8 @@ List<String> directTaskChildrenOf(GraphSnapshot graph, String id) {
 
 /// Validates sealed test-lock task associations and retired-suite proofs
 /// against actual direct child tasks and cross-unit claims in [graph] on reload.
-void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
+List<Diagnostic> validateTestLockGraph(GraphSnapshot graph) {
+  final diagnostics = <Diagnostic>[];
   final sortedIds = graph.byId.keys.toList()..sort();
   final allClaims = collectTestLockClaims(graph, requireAssignments: false);
   for (final id in sortedIds) {
@@ -260,6 +261,7 @@ void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
       }
     }
   }
+  return diagnostics;
 }
 
 /// Finds the transition on [kindSpec] that seals a test-lock manifest, if any.

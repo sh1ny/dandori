@@ -255,6 +255,7 @@ class RegisteredCheck {
     this.requiresInteractiveTerminal = false,
     this.nonNegatable = false,
     this.requiresOptionalStructuredField = false,
+    this.graphInvariant,
     this.moduleId,
   });
 
@@ -276,6 +277,11 @@ class RegisteredCheck {
   final bool requiresInteractiveTerminal;
   final bool nonNegatable;
   final bool requiresOptionalStructuredField;
+
+  /// Checks the whole graph once per validation while a transition of any
+  /// format version names this check. It sees every item in every status, and
+  /// its diagnostics keep the order it returns.
+  final List<Diagnostic> Function(GraphSnapshot graph)? graphInvariant;
   final String? moduleId;
 }
 

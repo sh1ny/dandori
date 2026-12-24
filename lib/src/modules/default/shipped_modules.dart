@@ -383,6 +383,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
       nonNegatable: true,
       snapshot: checkTestLockManifestSnapshot,
       replay: replayTestLockManifest,
+      graphInvariant: validateTestLockGraph,
       prepareAsync: prepareTestLockManifestAsync,
     ),
     'testLockGrant': RegisteredCheck(

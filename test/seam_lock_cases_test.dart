@@ -1,7 +1,19 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'package:dandori/src/modules/default/shipped_modules.dart'
+    show shippedDefaultModule;
+import 'package:dandori/src/test_lock.dart' show testLockStateOf;
+
 import 'support/planning.dart';
+import 'support/seam_lock_counts.dart';
+import 'support/seam_lock_output.dart';
+
+GraphSnapshot _graph(Scene c, [Map<String, Fields> changes = const {}]) =>
+    analyzeGraph([
+      for (final row in c.s.store.rows)
+        saved(change(row.item, fields: changes[idOf(row.item)] ?? const {})),
+    ], c.s.runner.codec);
 
 void main() {
   test('a grant with a purpose still needs the lock setting', () async {
@@ -88,5 +100,69 @@ void main() {
         ),
       ),
     );
+  });
+
+  test(
+    'lock errors follow earlier graph errors and precede status errors',
+    () async {
+      final c = await lockScene();
+      checkout(c, other, {spec: assertion});
+      await lockFiles(c);
+      await c.s.write('start', first, agent: 'maker');
+      final sibling = await c.s.create(work(storyId), parent: epicId);
+      final graph = _graph(c, {
+        first: {
+          'parent': sibling,
+          'depends': [second],
+        },
+      });
+      expect(graph.diagnostics.map((e) => (e.rule, e.location)), [
+        ('graph.missing_dependency', first),
+        ('test_lock.invalid_task', storyId),
+        ('test_lock.ancestor_unlocked', first),
+      ]);
+    },
+  );
+
+  test('a stored retirement needs a suite and the direct child', () async {
+    final c = await lockScene();
+    checkout(c, other, {spec: assertion, helper: correction});
+    await lockFiles(
+      c,
+      input: manifest(
+        other,
+        files: [
+          {'path': helper},
+          {'path': spec},
+        ],
+      ),
+    );
+    await c.s.write('drop', first, reason: 'Removed');
+    await c.complete();
+    checkout(c, candidate, {helper: correction}, parent: other);
+    await c.submit();
+    final sibling = await c.s.create(work(storyId), parent: epicId);
+    List<Diagnostic> retirements(GraphSnapshot graph) => [
+      for (final e
+          in shippedDefaultModule
+              .internalChecks['testLockManifest']!
+              .graphInvariant!(graph))
+        if (e.rule == 'test_lock.invalid_retirement') e,
+    ];
+    expect(_graph(c).diagnostics, isEmpty);
+    final moved = _graph(c, {
+      first: {'parent': sibling},
+    });
+    expect(
+      retirements(moved).single.reason,
+      allOf(contains(spec), contains(first)),
+    );
+
+    // Only the helper's path is wrong here: its task was introduced, dropped
+    // and is still the direct child.
+    final graph = _graph(c);
+    final state = testLockStateOf(graph, storyId)!;
+    state.retiredProofClaims.add((position: 9, path: helper, task: first));
+    expect(retirements(graph).single.reason, contains(helper));
   });
 }

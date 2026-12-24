@@ -2,7 +2,6 @@ import 'core/checks.dart';
 import 'codec.dart';
 import 'integrity.dart';
 import 'release.dart';
-import 'test_lock.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 
@@ -648,10 +647,20 @@ GraphSnapshot analyzeGraph(
     diagnostics: const [],
   );
 
-  // Pass 6: validate sealed test-lock task associations against direct child
-  // tasks, and run registered state-invariant checks for every transition whose
-  // target status matches the item's current status.
-  validateTestLockGraph(provisional, diagnostics);
+  // Pass 6: run each whole-graph check that a transition of any format version
+  // names, once and in the order they are first named. Then run registered
+  // state-invariant checks for every transition whose target status matches the
+  // item's current status.
+  final boundChecks = <RegisteredCheck>{
+    for (final kindSpec in workflow.allKindSpecs)
+      for (final transition in kindSpec.effectiveTransitions)
+        for (final checkName in transition.checks)
+          effectiveRegistry.lookup(checkName),
+  };
+  for (final check in boundChecks) {
+    final graphInvariant = check.graphInvariant;
+    if (graphInvariant != null) diagnostics.addAll(graphInvariant(provisional));
+  }
   for (final id in sortedIds) {
     final stored = byId[id]!;
     final kindName = stored.item.fields['kind'];

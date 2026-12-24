@@ -80,7 +80,12 @@ The changed-line count also feeds the `changedLines` raise rules. In the default
 
 A format with `testLock` needs exactly one transition with the `testLockManifest` guard. A transition with `testLockManifest`, `testLockGrant` or `testLockUpgrade` needs `testLock` on its own format version, and `testLockGrant` also needs `approvalPurpose`. The guards `ancestorTestLocked` and `testLocked` need no setting on their own format.
 
-Without the `default` module these three guard names carry no pairing rules, and a custom module can use them for its own checks. To use real test locks, select `default` and its guards.
+While any format version has a `testLockManifest` guard, Dandori also checks every sealed lock each time it validates the records, whatever status the locked item is in:
+
+- A locked file that names a task needs that task to be a direct child of the locked item. Otherwise the error is `test_lock.invalid_task`.
+- Code review can accept that a locked file is gone. The file must be a test suite in the directory that the lock recorded, every lock that lists it must have introduced it, and all their tasks must be dropped. Otherwise the error is `test_lock.invalid_retirement`.
+
+Without the `default` module the names `testLockManifest`, `testLockGrant` and `testLockUpgrade` carry no pairing rules or record checks, and a custom module can use them for its own checks. To use real test locks, select `default` and its guards.
 
 A patch can `set` each of the six keys, including one that the map omits or that holds a single value of the wrong type. It cannot replace a list or map under a key. It also cannot create, replace or remove the `testLock` map itself. Dandori checks each operation, so remove a bad one even if a later operation removes the format.
 
