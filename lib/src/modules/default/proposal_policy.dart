@@ -18,24 +18,26 @@ final ModuleFragment acceptanceMinimumFragment = ModuleFragment(
   decode: (node) => node.value,
 );
 
-String _formatPath(KindSpec kind) =>
-    'kinds[id=${kind.name}].formats[id=${kind.formatId}]';
-
-Object? _acceptanceMinimumSetting(Workflow workflow, KindSpec kind) => workflow
-    .extension(defaultModuleId, acceptanceMinimumKey, path: _formatPath(kind));
-
 /// Returns the level ID set on exactly the format version [kind] describes, or
 /// null when it has none.
 String? acceptanceMinimumOf(Workflow workflow, KindSpec kind) {
-  final value = _acceptanceMinimumSetting(workflow, kind);
+  final value = workflow.extension(
+    defaultModuleId,
+    acceptanceMinimumKey,
+    path: 'kinds[id=${kind.name}].formats[id=${kind.formatId}]',
+  );
   return value is String ? value : null;
 }
 
 /// Validates that every supplied `acceptanceMinimum` names a declared level.
+///
+/// Reads the supplied values, not the kinds, so that a null or a value on any
+/// format version a Dart host can resolve is checked too.
 Diagnostic? validateAcceptanceMinimums(Workflow workflow) {
-  for (final kind in workflow.allKindSpecs) {
-    final value = _acceptanceMinimumSetting(workflow, kind);
-    if (value == null) continue;
+  final supplied =
+      workflow.scopedExtensions[defaultModuleId]?[acceptanceMinimumKey];
+  if (supplied == null) return null;
+  for (final MapEntry(key: path, :value) in supplied.entries) {
     final problem = value is! String
         ? 'must be a String, got ${value.runtimeType}'
         : value.trim().isEmpty
@@ -44,7 +46,6 @@ Diagnostic? validateAcceptanceMinimums(Workflow workflow) {
         ? 'is "$value", which is not a declared level'
         : null;
     if (problem == null) continue;
-    final path = _formatPath(kind);
     return Diagnostic(
       location: path,
       field: acceptanceMinimumKey,

@@ -125,14 +125,14 @@ A patch can `set` the value on an existing format, also when the format omits it
 | `modules.type` | The value is not a string. This includes `null`. |
 | `modules.immutable` | A patch tries to append to the value or remove it. |
 | `modules.unknown_field` | No selected module declares the key. |
-| `proposal.invalid_minimum` | The value is blank or is not a level ID in `levels`. In a Dart host it can also be a value that is not a string. |
+| `proposal.invalid_minimum` | The value is blank or is not a level ID in `levels`. In a Dart host it can also be `null` or another value that is not a string. |
 | `proposal.acceptance_minimum_missing` | A transition with the `proposalPolicy` guard ran on a format without the value. The workflow still loads. |
 
 Dandori checks every format version when it loads the workflow, even if no transition uses the value, and before it reads skill files or starts a provider. The errors name the format path. Set the value to a declared level ID, exactly as written there.
 
 A module callback that may read `default` settings gets the level ID at the format path, or `null` when the format has none. Do not use `null` to detect whether `default` is selected.
 
-A Dart host that builds its own `Workflow` must supply the level ID in `scopedExtensions` under `default`, `acceptanceMinimum` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs on every format version. If the IDs differ, Dandori treats the value as missing.
+A Dart host that builds its own `Workflow` must supply the level ID in `scopedExtensions` under `default`, `acceptanceMinimum` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs on every format version. If the IDs differ, Dandori still checks the value but no format uses it. To set no threshold, leave the path out. Do not supply `null`.
 
 ## Steps and transitions
 
