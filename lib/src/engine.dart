@@ -1048,10 +1048,10 @@ class DandoriEngine {
 
     final kindSpec = graph.kindOf(id);
     final status = graph.statusOf(id);
-    final matching = [
+    final matching = graph.runnable(id, [
       for (final t in kindSpec.effectiveTransitions)
         if (t.from.contains(status) && t.approvals.isNotEmpty) t,
-    ];
+    ]);
     if (matching.length != 1) {
       return _errorResult(
         code: 1,

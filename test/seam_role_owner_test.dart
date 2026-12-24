@@ -3,10 +3,8 @@ import 'package:dandori/src/core/checks.dart'
     show CheckRegistry, RegisteredCheck;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
-import 'support/approval_owner.dart'
-    show approvedYaml, certified, filled, makeItem, primeRoute, withReceipt;
+import 'support/approval_owner.dart' hide team;
 import 'support/editorial.dart' show EditorialHost, grants;
-import 'support/seam_press.dart';
 
 const _team = [
   (owner, null),
@@ -122,6 +120,7 @@ void main() {
       for (final plain in [
         closed,
         await s.run(['next'], json: false),
+        await s.run(['prime', '--person', 'sam'], json: false),
       ]) {
         expect(plain.out, contains('author only ($who)'));
       }
@@ -217,18 +216,61 @@ void main() {
     });
   }
 
-  test(
-    'a parent nobody can advance is left out when its last child closes',
-    () async {
-      final (s, id, _, _) = await certified(
-        'assignee',
-        wire: false,
-        notes: true,
-      );
-      final note = await makeItem(s, 'note', parent: id);
-      expect(data(await s.write('keep', note))['parent'], isNull);
-    },
+  // Only a terminal can approve hold, declared before the named step. The edits
+  // let both complete the article unsuggested, or make take wait for a check.
+  const done = (
+    'to: editing}]',
+    'to: editing}, {id: end, from: queued, to: filed}]\n    suggest: false',
   );
+  const waits = ('desk: CITY', 'desk: ARTS');
+  for (final (actor, wire, before, edit, step, code) in [
+    ('assignee', true, 'take', ('', ''), 'take', null),
+    ('assignee', true, 'file', ('', ''), 'take', null),
+    ('assignee', true, 'take', done, 'take', null),
+    ('assignee', true, 'take', waits, 'take', null),
+    ('anyone', true, 'take', ('', ''), 'hold', 'approval.unavailable'),
+    ('assignee', false, 'take', ('', ''), null, 'states.actor'),
+    ('assignee', false, 'take', done, null, 'states.actor'),
+  ]) {
+    test('a step nobody can run is no choice '
+        '($step before $before, $code, ${edit.$2})', () async {
+      final yaml = notedYaml(approvedYaml('assignee', wire: wire));
+      final (s, id, _) = await _sealed(
+        yaml
+            .replaceFirst('  - id: $before\n', '''
+  - id: hold
+    command: hold
+    actor: $actor
+    approvals: [$tty]
+    edges: [{id: held, from: checked, to: editing}]
+  - id: $before
+    guards: [{id: matching, name: reviewVerdict}]
+''')
+            .replaceAll(edit.$1, edit.$2),
+      );
+      String? action(Object? hint) => (hint as String?)?.split(' ')[1];
+      final shown = data(await s.run(['show', id]))['command'];
+      expect(action(shown), edit == done ? null : step);
+      final route = await primeRoute(s, id, 'sam');
+      expect(
+        (route['diagnosticCodes'] as List).contains('states.actor'),
+        step == null && edit != done,
+      );
+      final inspect = route['inspect'] as Fields?;
+      final request = await s.run([
+        'approval-request',
+        ...(inspect?['argv'] as List? ?? [id]).cast<String>(),
+      ], code: code == null ? 0 : 1);
+      if (code != null) refused(request, code);
+      final ready = step != null && edit != waits;
+      expect(data(await s.run(['next']))['id'], ready ? id : null);
+      final other = data(await s.run(['next', '--person', 'sam']))['reason'];
+      expect('$other'.contains('"hold"'), step == null);
+      final note = await makeItem(s, 'note', parent: id);
+      final parent = data(await s.write('keep', note))['parent'] as Fields?;
+      expect(action(parent?['command']), step);
+    });
+  }
 
   test('a refused terminal names a route that works', () async {
     for (final (role, wire, route) in [
@@ -363,6 +405,8 @@ void main() {
       };
       final next =
           'Next: ${exact}dandori take $id --person $who$by --revision ${s.revision(id)}';
+      final brief = await s.run(['prime', '--person', person], json: false);
+      expect(brief.out, contains(exact.replaceFirst('$note): ', ')')));
       for (final args in [
         ['show', id],
         ['next'],

@@ -14,6 +14,7 @@ import 'discovery.dart'
         approvalChannelArguments,
         approvalRefPlaceholder,
         buildStepSkillPayload,
+        describeCreator,
         safeShellTokenPattern,
         selectNextGuidanceChoice;
 import 'graph.dart';
@@ -181,7 +182,12 @@ Future<Result> runPrime({
       continue;
     }
 
-    final routed = _projectLiveItem(graph: graph, id: id, person: person);
+    final routed = _projectLiveItem(
+      graph: graph,
+      id: id,
+      person: person,
+      plainRow: json ? null : baseRow,
+    );
     try {
       applyModuleDescriptions(
         payload: routed.next,
@@ -227,6 +233,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
   required GraphSnapshot graph,
   required String id,
   required String? person,
+  required Map<String, Object?>? plainRow,
 }) {
   final stored = graph.byId[id]!;
   final kindSpec = graph.kindOf(id);
@@ -271,6 +278,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
   // 2. Otherwise consider the first viable suggested outgoing transition.
   final viable = choice.firstViable;
   if (viable != null) {
+    plainRow?['creator'] = graph.exactCreatorFor(id, viable.transition);
     final route = _routeViableTransition(
       graph: graph,
       id: id,
@@ -955,6 +963,10 @@ Result _formatPrimeResult({
       final next = row['next'] as Map<String, Object?>;
       final command = next['command'] as String?;
       final argv = (next['argv'] as List).cast<String>();
+      if (row['creator'] case final ActorPair creator) {
+        final who = _escapeControls(describeCreator(creator));
+        buffer.writeln('  Actor: ${next['actorRole']} only ($who)');
+      }
       final inspect = next['inspect'] as Map<String, Object?>?;
       if (inspect != null) {
         final inspectCmd = inspect['command'] as String;

@@ -1108,13 +1108,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
     graph.workflow,
     kindSpec,
   );
-  final rawCandidates = [
-    for (final t in kindSpec.effectiveTransitions)
-      if (t.from.contains(status) &&
-          t.suggest &&
-          !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
-        t,
-  ];
+  final rawCandidates = _suggestedFrom(graph, id, status, loopCounts);
 
   final candidates = <NextTransitionCandidate>[];
   for (final transition in rawCandidates) {
@@ -1307,7 +1301,7 @@ String _formatTransitionGuidance({
 }) {
   final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
   if (creator != null) {
-    return '${role.label} only (${_describeCreator(creator)}$terminalNote): $command';
+    return '${role.label} only (${describeCreator(creator)}$terminalNote): $command';
   }
   return switch (role.identity) {
     ActorIdentity.rootOwner =>
@@ -1338,7 +1332,7 @@ List<String> approvalChannelArguments(String channel) => [
 const String approvalRefPlaceholder = '<reference>';
 
 /// How a hint names the only [creator] who may act.
-String _describeCreator(ActorPair creator) => creator.agent == null
+String describeCreator(ActorPair creator) => creator.agent == null
     ? '${creator.person}; --agent is forbidden'
     : '${creator.person} through agent ${jsonEncode(creator.agent)}';
 
@@ -1708,7 +1702,7 @@ class _NoReadyAccumulator {
     String? person,
   }) {
     final kindSpec = graph.kindOf(id);
-    final act = kindSpec.activationTransition;
+    final act = graph.activationOf(id);
     if (act == null) return;
     hasAnyExecutable = true;
     final status = graph.statusOf(id);
@@ -1878,14 +1872,9 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
   return awaitingLock
       ? lockTransition
       : (status == kindSpec.blockedStatus)
-      ? _completionTransitionOf(kindSpec)
-      : (_nextSuggestedTransitionFrom(
-              graph.workflow,
-              kindSpec,
-              status,
-              loopCounts,
-            ) ??
-            _completionTransitionOf(kindSpec));
+      ? _completionTransitionOf(graph, id)
+      : (_suggestedFrom(graph, id, status, loopCounts).firstOrNull ??
+            _completionTransitionOf(graph, id));
 }
 
 /// Builds completion guidance and its bound [ActingRole] for [id] if it is a
@@ -2043,7 +2032,7 @@ String renderParentGuidancePlain(
   final creator = guidance.creator;
   final roleNote = creator == null
       ? _formatActorRoleSummary(guidance.actorRole, person)
-      : '${guidance.actorRole.label} only (${_describeCreator(creator)})';
+      : '${guidance.actorRole.label} only (${describeCreator(creator)})';
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
@@ -2115,29 +2104,25 @@ bool _isTransitionLoopExhausted(
   return true;
 }
 
-TransitionSpec? _nextSuggestedTransitionFrom(
-  Workflow workflow,
-  KindSpec kindSpec,
+List<TransitionSpec> _suggestedFrom(
+  GraphSnapshot graph,
+  String id,
   String status,
   Map<String, int> loopCounts,
-) {
-  for (final transition in kindSpec.effectiveTransitions) {
-    if (transition.suggest &&
-        transition.from.contains(status) &&
-        !_isTransitionLoopExhausted(workflow, transition, status, loopCounts)) {
-      return transition;
-    }
-  }
-  return null;
-}
+) => graph.runnable(id, [
+  for (final t in graph.kindOf(id).effectiveTransitions)
+    if (t.from.contains(status) &&
+        t.suggest &&
+        !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
+      t,
+]);
 
-TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
-  final done = kindSpec.doneStatus;
-  if (done == null) return null;
-  for (final transition in kindSpec.effectiveTransitions) {
-    if (transition.targetStatuses.contains(done)) return transition;
-  }
-  return null;
+TransitionSpec? _completionTransitionOf(GraphSnapshot graph, String id) {
+  final kindSpec = graph.kindOf(id);
+  return graph.runnable(id, [
+    for (final t in kindSpec.effectiveTransitions)
+      if (t.targetStatuses.contains(kindSpec.doneStatus)) t,
+  ]).firstOrNull;
 }
 
 String _explainNoReadyTask(

@@ -846,7 +846,7 @@ Future<TaskReadinessResult> evaluateTaskReadiness(
     refusalSource: null,
   );
   final kindSpec = graph.kindOf(id);
-  final transition = kindSpec.activationTransition;
+  final transition = graph.activationOf(id);
   if (transition == null) return notReady;
   final status = graph.statusOf(id);
   if (!transition.from.contains(status)) return notReady;

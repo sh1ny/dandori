@@ -165,6 +165,27 @@ class GraphSnapshot {
     return null;
   }
 
+  /// The [steps] on [id] that somebody can run and that start where the first
+  /// one starts, or only the first when there are none.
+  List<TransitionSpec> runnable(String id, List<TransitionSpec> steps) {
+    final usable = [
+      for (final t in steps)
+        if (t.from.any(steps.first.from.contains) &&
+            refusalForEveryone(id, t) == null)
+          t,
+    ];
+    return usable.isEmpty ? steps.take(1).toList() : usable;
+  }
+
+  /// The step that makes [id] active, if its kind has one.
+  TransitionSpec? activationOf(String id) {
+    final kind = kindOf(id);
+    return runnable(id, [
+      for (final t in kind.transitions.values)
+        if (t.targetStatuses.contains(kind.activeStatus)) t,
+    ]).firstOrNull;
+  }
+
   /// Ancestors from root down to immediate parent (excluding [id]).
   List<String> ancestorsOf(String id) {
     final chain = <String>[];
