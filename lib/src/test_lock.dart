@@ -18,6 +18,10 @@ import 'types.dart';
 import 'core/workflow.dart';
 
 const String testLockStateKey = 'testLock';
+
+/// The module that owns the `testLock` format setting, and its key.
+const String testLockModuleId = 'default';
+const String testLockPolicyKey = 'testLock';
 const String testLockManifestCheckName = 'testLockManifest';
 const String testLockGrantCheckName = 'testLockGrant';
 const String testLockUpgradeCheckName = 'testLockUpgrade';
@@ -58,6 +62,31 @@ const Set<String> _manifestFileKeys = {
   'task',
   'introduced',
 };
+
+/// The decoded `testLock` setting of one format, read in place.
+extension type const TestLockPolicy(Map<String, Object?> _setting) {
+  String get directory => _setting['directory'] as String;
+  String get marker => _setting['marker'] as String;
+  int get maxFiles => _setting['maxFiles'] as int;
+  int get maxFileBytes => _setting['maxFileBytes'] as int;
+  int get maxTotalBytes => _setting['maxTotalBytes'] as int;
+  bool get excludeLockedFromSize => _setting['excludeLockedFromSize'] as bool;
+}
+
+/// Definition path of the format that owns a `testLock` setting.
+String testLockFormatPath(String kindId, String? formatId) =>
+    'kinds[id=$kindId].formats[id=$formatId]';
+
+/// Returns the lock policy that the shipped `default` module decoded for
+/// exactly the format version [kindSpec] describes, or null when it has none.
+TestLockPolicy? testLockPolicyOf(Workflow workflow, KindSpec kindSpec) {
+  final raw = workflow.extension(
+    testLockModuleId,
+    testLockPolicyKey,
+    path: testLockFormatPath(kindSpec.name, kindSpec.formatId),
+  );
+  return raw is Map<String, Object?> ? TestLockPolicy(raw) : null;
+}
 
 /// Replay state tracked per item for test-lock manifests and replacement grants.
 class TestLockReplayState {

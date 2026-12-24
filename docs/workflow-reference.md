@@ -59,6 +59,39 @@ Each `kinds[].formats[]` has a unique `id`, positive `format` number within the 
 | `readSteps[]` | `id`, read handler `step` and permitted `steps`. Top-level `readCommands[]` maps `id`, `command`, `step`, optional `options` and `actorRole` to that handler. `actorRole` must name a role listed in top-level `roles`. Omitting `actorRole` on a custom module read fails at load with `modules.missing_actor_role`; the shipped packet reads default to `reviewer`. |
 | `designProfile`, `ratingField` | Profile ID and custom rating field ID. See [review policy](#review-policy). |
 
+### Test locks
+
+The shipped `default` module owns the `testLock` map on a format. It lets an item seal its test files before the code exists. Without that module the key is unknown, unless another selected module declares it with its own rules.
+
+```yaml
+formats:
+  - id: chapter-v1
+    testLock: {directory: test, marker: PENDING}
+```
+
+| `testLock` key | Value |
+| --- | --- |
+| `directory` | Required. Relative test directory with forward slashes and no trailing slash. |
+| `marker` | Required. Single line of text that marks a pending test. |
+| `maxFiles`, `maxFileBytes`, `maxTotalBytes` | Positive limits. Defaults: 128 files, 2097152 bytes per file and 16777216 bytes in total. The total must be at least `maxFileBytes`. |
+| `excludeLockedFromSize` | Boolean, false by default. When true, code review leaves verified locked files out of the changed-line count. |
+
+The changed-line count also feeds the `changedLines` raise rules. In the default workflow a change of 100 lines raises the review to medium and one of 400 lines raises it to high. With `excludeLockedFromSize: true`, an item with long locked tests can therefore get a lower level and fewer reviewers. The default workflow sets it on `change-v1` and leaves it off on `story-v3`.
+
+A format with `testLock` needs exactly one transition with the `testLockManifest` guard. A transition with `testLockManifest`, `testLockGrant` or `testLockUpgrade` needs `testLock` on its own format version, and `testLockGrant` also needs `approvalPurpose`. The guards `ancestorTestLocked` and `testLocked` need no setting on their own format.
+
+A patch can `set` each of the six keys, including one the map omits. It cannot add or remove the map.
+
+| Error | Cause |
+| --- | --- |
+| `modules.missing_field`, `modules.unknown_field`, `modules.type` | A required key is missing, a key is unknown, or a value has the wrong type. |
+| `test_lock.invalid_policy` | A value has the right type but is not allowed, such as a blank marker or a limit below 1. |
+| `test_lock.invalid_binding` | The setting and its guards do not match. The error names the format or the transition. |
+
+Dandori reports these errors before it reads skill files or starts a provider. In a workflow with several faults, fix the reported one and load again.
+
+A Dart host that builds its own `Workflow` must supply the decoded map, with all six keys, in `scopedExtensions` under `default`, `testLock` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and put the `testLockManifest` guard on one transition of that format. If the IDs differ, the guard has no setting and validation fails with `test_lock.invalid_binding`.
+
 ## Steps and transitions
 
 `steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
