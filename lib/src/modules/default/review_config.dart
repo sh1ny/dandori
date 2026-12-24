@@ -1,25 +1,123 @@
-/// Shipped `default` module schema declarations and validators for `reviewers`
-/// and transition `verdictRole`.
+/// Shipped `default` module declarations, readers and validators for the review
+/// settings: `reviewers`, step `selection`, `choices` and `release`, and
+/// transition `verdictRole`.
 library;
 
 import '../../core/modules.dart';
 import '../../integrity.dart';
-import '../../triage.dart'
-    show
-        cyclesModuleId,
-        defaultModuleId,
-        reviewersOf,
-        stepCycleOf,
-        transitionVerdictRoleOf;
 import '../../core/workflow.dart';
 import '../../workflow_loader.dart' show validWorkflowIdPattern;
+import 'cycles.dart';
+import 'verdict_role.dart' as host;
+import 'verdict_role.dart' show VerdictRole;
 
-export '../../triage.dart'
-    show
-        defaultModuleId,
-        reviewersForStepOf,
-        reviewersOf,
-        transitionVerdictRoleOf;
+/// Owning module ID for default workflow review settings.
+const String defaultModuleId = 'default';
+
+class ReviewerAttachmentSpec {
+  const ReviewerAttachmentSpec({
+    required this.id,
+    required this.step,
+    required this.when,
+    this.rank,
+  });
+
+  final String id;
+  final String step;
+  final String when; // 'always' or 'minimum'
+  final int? rank;
+}
+
+class ReviewerSpec {
+  const ReviewerSpec({
+    required this.id,
+    required this.skill,
+    required this.attachments,
+  });
+
+  final String id;
+  final String skill;
+  final List<ReviewerAttachmentSpec> attachments;
+
+  ReviewerAttachmentSpec? attachmentForStep(String stepId) {
+    for (final a in attachments) {
+      if (a.step == stepId) return a;
+    }
+    return null;
+  }
+}
+
+/// Returns all compiled [ReviewerSpec]s declared on [workflow]'s `default`
+/// module extension slot.
+List<ReviewerSpec> reviewersOf(Workflow workflow) {
+  final raw = workflow.extension(defaultModuleId, 'reviewers');
+  if (raw is! List) return const [];
+  return [
+    for (final item in raw)
+      if (item is Map)
+        ReviewerSpec(
+          id: item['id'] as String,
+          skill: item['skill'] as String,
+          attachments: [
+            for (final att in (item['attachments'] as List))
+              if (att is Map)
+                ReviewerAttachmentSpec(
+                  id: att['id'] as String,
+                  step: att['step'] as String,
+                  when: att['when'] as String,
+                  rank: att['rank'] as int?,
+                ),
+          ],
+        ),
+  ];
+}
+
+/// Returns all `(reviewer, attachment)` pairs attached to [stepId] in
+/// declaration order.
+List<({ReviewerSpec reviewer, ReviewerAttachmentSpec attachment})>
+reviewersForStepOf(Workflow workflow, String stepId) => [
+  for (final r in reviewersOf(workflow))
+    for (final a in r.attachments)
+      if (a.step == stepId) (reviewer: r, attachment: a),
+];
+
+/// Returns the [VerdictRole] for [transition] on [workflow], reading the
+/// shipped `default` transition extension slot and falling back to the typed
+/// role of a Dart host's [host.TransitionSpec].
+VerdictRole? transitionVerdictRoleOf(
+  Workflow workflow,
+  TransitionSpec transition,
+) {
+  final tid = transition.id;
+  if (tid != null) {
+    final raw = workflow.extension(
+      defaultModuleId,
+      'verdictRole',
+      path: 'transitions[id=$tid]',
+    );
+    if (raw == 'pass') return VerdictRole.pass;
+    if (raw == 'request') return VerdictRole.request;
+  }
+  return transition is host.TransitionSpec ? transition.verdictRole : null;
+}
+
+/// Returns the selection mode set on step [stepId], or null.
+String? stepSelectionOf(Workflow workflow, String stepId) =>
+    _stepSettingOf(workflow, 'selection', stepId) as String?;
+
+/// Returns the reviewer IDs in the `choices` of step [stepId], in order.
+List<String> stepChoicesOf(Workflow workflow, String stepId) => [
+  for (final choice
+      in _stepSettingOf(workflow, 'choices', stepId) as List? ?? const [])
+    (choice as Map)['id'] as String,
+];
+
+/// Returns the release step ID set on step [stepId], or null.
+String? stepReleaseOf(Workflow workflow, String stepId) =>
+    _stepSettingOf(workflow, 'release', stepId) as String?;
+
+Object? _stepSettingOf(Workflow workflow, String key, String stepId) =>
+    workflow.extension(defaultModuleId, key, path: 'steps[id=$stepId]');
 
 const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
 const Set<String> _attachmentKeys = {'id', 'step', 'when', 'rank'};
@@ -216,6 +314,94 @@ Object? parseReviewers(ModuleSchemaNode node) {
   return result;
 }
 
+Diagnostic _wrongType(ModuleSchemaNode node, String path, String type) =>
+    Diagnostic(
+      location: node.location,
+      field: path,
+      rule: 'modules.type',
+      reason: 'Field "$path" must be $type.',
+      repair: 'Set "$path" to $type or remove it.',
+    );
+
+Object? _parseSelection(ModuleSchemaNode node) {
+  final raw = node.value;
+  if (raw is! String) return _wrongType(node, node.path, 'a string');
+  if (raw == 'default' || raw == 'explicit' || raw == 'auto') return raw;
+  return Diagnostic(
+    location: node.location,
+    field: node.path,
+    rule: 'review.invalid_selection',
+    reason: 'Unknown selection "$raw" at "${node.path}".',
+    repair: 'Set selection to "default", "explicit" or "auto".',
+  );
+}
+
+Object? _parseChoices(ModuleSchemaNode node) {
+  final raw = node.value;
+  if (raw is! List) return _wrongType(node, node.path, 'a list');
+  final seen = <String>{};
+  for (final (index, choice) in raw.indexed) {
+    final path = '${node.path}[$index]';
+    if (choice is! Map) return _wrongType(node, path, 'a mapping');
+    for (final key in choice.keys) {
+      if (key != 'id') {
+        return Diagnostic(
+          location: node.location,
+          field: '$path.$key',
+          rule: 'modules.unknown_field',
+          reason: 'Unknown key "$key" in the choice at "$path".',
+          repair: 'Keep only "id" in the choice.',
+        );
+      }
+    }
+    if (!choice.containsKey('id')) {
+      return Diagnostic(
+        location: node.location,
+        field: '$path.id',
+        rule: 'modules.missing_field',
+        reason: 'The choice at "$path" has no "id".',
+        repair: 'Set "id" to the ID of a declared reviewer.',
+      );
+    }
+    final id = choice['id'];
+    if (id is! String) return _wrongType(node, '$path.id', 'a string');
+    if (!validWorkflowIdPattern.hasMatch(id)) {
+      return Diagnostic(
+        location: node.location,
+        field: '$path.id',
+        rule: 'review.invalid_choice',
+        reason: 'Choice "$id" at "$path" is not a valid workflow ID.',
+        repair: 'Set "id" to the ID of a declared reviewer.',
+      );
+    }
+    if (!seen.add(id)) {
+      return Diagnostic(
+        location: node.location,
+        field: '$path.id',
+        rule: 'review.duplicate_choice',
+        reason: 'Duplicate choice "$id" at "$path".',
+        repair: 'List each reviewer once in choices.',
+      );
+    }
+  }
+  return [
+    for (final id in seen) <String, Object?>{'id': id},
+  ];
+}
+
+Object? _parseRelease(ModuleSchemaNode node) {
+  final raw = node.value;
+  if (raw is! String) return _wrongType(node, node.path, 'a string');
+  if (raw.trim().isNotEmpty) return raw;
+  return Diagnostic(
+    location: node.location,
+    field: node.path,
+    rule: 'review.invalid_release',
+    reason: 'The release step ID at "${node.path}" is blank.',
+    repair: 'Set release to a step ID of the same format.',
+  );
+}
+
 /// Scoped fragments declared by the shipped `default` module.
 final List<ModuleFragment> shippedDefaultFragments = [
   const ModuleFragment(
@@ -223,6 +409,24 @@ final List<ModuleFragment> shippedDefaultFragments = [
     key: 'reviewers',
     patchableIdList: true,
     decode: parseReviewers,
+  ),
+  const ModuleFragment(
+    scope: ModuleScope.step,
+    key: 'selection',
+    scalar: ModuleField(type: String, required: false, patchable: true),
+    decode: _parseSelection,
+  ),
+  const ModuleFragment(
+    scope: ModuleScope.step,
+    key: 'choices',
+    patchableIdList: true,
+    decode: _parseChoices,
+  ),
+  const ModuleFragment(
+    scope: ModuleScope.step,
+    key: 'release',
+    scalar: ModuleField(type: String, required: false, patchable: true),
+    decode: _parseRelease,
   ),
   ModuleFragment(
     scope: ModuleScope.transition,
@@ -241,6 +445,57 @@ final List<ModuleFragment> shippedDefaultFragments = [
     },
   ),
 ];
+
+/// Validates every supplied step setting, then the release targets in step
+/// order. A Dart host can supply values that no decoder has seen, so the shape
+/// is checked here too.
+Diagnostic? validateStepSettings(Workflow workflow) {
+  final slots = workflow.scopedExtensions[defaultModuleId];
+  final paths = {for (final id in workflow.steps.keys) 'steps[id=$id]'};
+  for (final (key, parse) in const [
+    ('selection', _parseSelection),
+    ('choices', _parseChoices),
+    ('release', _parseRelease),
+  ]) {
+    for (final MapEntry(key: path, :value)
+        in (slots?[key] ?? const <String, Object?>{}).entries) {
+      if (!paths.contains(path)) {
+        return Diagnostic(
+          location: path,
+          field: key,
+          rule: 'review.unknown_step',
+          reason: 'Setting "$key" is supplied for unknown step "$path".',
+          repair: 'Add the step to Workflow.steps or correct the path of the setting.',
+        );
+      }
+      final parsed = parse(
+        ModuleSchemaNode(
+          value: value,
+          location: path,
+          path: '$path.$key',
+          sourceName: path,
+          line: 0,
+        ),
+      );
+      if (parsed is Diagnostic) return parsed;
+    }
+  }
+  for (final step in workflow.steps.values) {
+    final release = stepReleaseOf(workflow, step.id);
+    if (release == null) continue;
+    if (workflow.steps[release]?.formatRef != step.formatRef) {
+      return Diagnostic(
+        location: 'steps[id=${step.id}]',
+        field: 'steps[id=${step.id}].release',
+        rule: 'review.invalid_release',
+        reason:
+            'Step "${step.id}" release "$release" must reference a step in format "${step.formatRef}".',
+        repair: 'Set release to a step ID of format "${step.formatRef}".',
+      );
+    }
+  }
+  return null;
+}
 
 /// Validates reviewer skill/step/rank references and review-step policy
 /// invariants across [workflow].
@@ -297,10 +552,12 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
 
   for (final step in workflow.steps.values) {
     final attached = attachmentsByStep[step.id] ?? const [];
+    final choices = stepChoicesOf(workflow, step.id);
+    final release = stepReleaseOf(workflow, step.id);
     final hasReviewPolicy =
-        step.selection != null ||
-        step.choices.isNotEmpty ||
-        step.release != null ||
+        stepSelectionOf(workflow, step.id) != null ||
+        choices.isNotEmpty ||
+        release != null ||
         attached.isNotEmpty;
     if (hasReviewPolicy) {
       if (!modules.contains(cyclesModuleId)) {
@@ -335,7 +592,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
           repair: 'Bind step "${step.id}" to a declared review cycle.',
         );
       }
-      if (step.release == null) {
+      if (release == null) {
         return Diagnostic(
           location: 'steps[id=${step.id}]',
           field: 'release',
@@ -346,11 +603,11 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
       }
     }
     final attachedIds = {for (final e in attached) e.reviewerId};
-    for (final cid in step.choices) {
+    for (final cid in choices) {
       if (!reviewersById.containsKey(cid)) {
         return Diagnostic(
           location: 'steps[id=${step.id}]',
-          field: 'choices',
+          field: 'steps[id=${step.id}].choices[id=$cid].id',
           rule: 'review.unknown_choice',
           reason:
               'Step "${step.id}" choice "$cid" references unknown reviewer.',
@@ -360,7 +617,7 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
       if (!attachedIds.contains(cid)) {
         return Diagnostic(
           location: 'steps[id=${step.id}]',
-          field: 'choices',
+          field: 'steps[id=${step.id}].choices[id=$cid].id',
           rule: 'review.unattached_choice',
           reason:
               'Step "${step.id}" choice "$cid" is not attached to step "${step.id}".',

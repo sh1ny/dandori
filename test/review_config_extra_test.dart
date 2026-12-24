@@ -221,4 +221,29 @@ ${' ' * indent}"$key": 5"""),
         diagnosed('fiction.yaml:$line:'),
       );
     });
+
+  const review = 'steps[id=story-review]';
+  for (final (operations, start) in [
+    (
+      '  - {op: append, path: "$review.choices", value: {id: absent}}',
+      'team.yaml:4: [review.unknown_choice] default.yaml:523:',
+    ),
+    (
+      """  - {op: append, path: "$review.choices", value: {id: security}}
+  - {op: remove, path: "reviewers[id=security].attachments[id=main]"}""",
+      'team.yaml:4: [review.unattached_choice] default.yaml:523:',
+    ),
+    (
+      """  - op: set
+    path: "$review.release"
+    value: story-v3-handoff""",
+      'team.yaml:6: [review.invalid_release] default.yaml:523:',
+    ),
+  ])
+    test('a bad step reference leads its definition: $start', () async {
+      await expectLater(
+        loadWorkflow(patches: [layer(operations)]),
+        diagnosed(start),
+      );
+    });
 }

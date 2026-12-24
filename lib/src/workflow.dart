@@ -4,7 +4,8 @@ library;
 
 import 'core/workflow.dart';
 
-export 'core/workflow.dart';
+export 'core/workflow.dart' hide TransitionSpec;
+export 'modules/default/verdict_role.dart';
 
 abstract final class ActorRole {
   static const author = ActingRole(id: 'author', identity: ActorIdentity.any);

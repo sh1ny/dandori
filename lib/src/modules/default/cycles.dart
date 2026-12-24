@@ -3,19 +3,65 @@ library;
 
 import '../../core/modules.dart';
 import '../../integrity.dart';
-import '../../triage.dart' show cyclesModuleId, stepCycleOf;
 import '../../core/workflow.dart';
 import '../../workflow_loader.dart' show validWorkflowIdPattern;
 
-export '../../triage.dart'
-    show
-        CycleConfig,
-        cycleConfigOf,
-        cyclesModuleId,
-        stepCycleOf,
-        stepEffectiveRoundLimitOf,
-        stepLegacyRoundsOf,
-        stepRoundLimitOverrideOf;
+/// Owning module ID for named review cycles and step round limits.
+const String cyclesModuleId = 'cycles';
+
+/// Compiled configuration for one named review cycle.
+typedef CycleConfig = ({String id, int? rounds, int? legacyRounds});
+
+/// Returns the compiled [CycleConfig] for [cycleId] on [workflow], or null if
+/// the `cycles` module is not selected or [cycleId] is undeclared.
+CycleConfig? cycleConfigOf(Workflow workflow, String cycleId) {
+  final raw = workflow.extension(cyclesModuleId, 'reviewCycles');
+  if (raw is! Map) return null;
+  final entry = raw[cycleId];
+  if (entry is! Map) return null;
+  return (
+    id: cycleId,
+    rounds: entry['rounds'] as int?,
+    legacyRounds: entry['legacyRounds'] as int?,
+  );
+}
+
+/// Returns the cycle ID bound to step [stepId] on [workflow], or null.
+String? stepCycleOf(Workflow workflow, String stepId) {
+  final raw = workflow.extension(
+    cyclesModuleId,
+    'cycle',
+    path: 'steps[id=$stepId]',
+  );
+  return raw is String ? raw : null;
+}
+
+/// Returns the explicit `roundLimit` override on step [stepId], or null.
+int? stepRoundLimitOverrideOf(Workflow workflow, String stepId) {
+  final raw = workflow.extension(
+    cyclesModuleId,
+    'roundLimit',
+    path: 'steps[id=$stepId]',
+  );
+  return raw is int ? raw : null;
+}
+
+/// Returns the effective round limit for step [stepId] (preferring step
+/// `roundLimit` over the referenced cycle's `rounds`), or null if unbound.
+int? stepEffectiveRoundLimitOf(Workflow workflow, String stepId) {
+  final cycleId = stepCycleOf(workflow, stepId);
+  if (cycleId == null) return null;
+  final override = stepRoundLimitOverrideOf(workflow, stepId);
+  if (override != null) return override;
+  return cycleConfigOf(workflow, cycleId)?.rounds;
+}
+
+/// Returns the `legacyRounds` fallback for the cycle bound to [stepId], or null.
+int? stepLegacyRoundsOf(Workflow workflow, String stepId) {
+  final cycleId = stepCycleOf(workflow, stepId);
+  if (cycleId == null) return null;
+  return cycleConfigOf(workflow, cycleId)?.legacyRounds;
+}
 
 /// Schema fragments declared by the shipped `cycles` module.
 final List<ModuleFragment> shippedCycleFragments = [

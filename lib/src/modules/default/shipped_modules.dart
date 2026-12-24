@@ -255,6 +255,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
   internalWorkflowValidators: [
+    (workflow, _) => validateStepSettings(workflow),
     validateReviewersAndPolicy,
     (workflow, _) => validateVerdictRoleUniqueness(workflow),
     (workflow, _) => validateTestLockBindings(workflow),

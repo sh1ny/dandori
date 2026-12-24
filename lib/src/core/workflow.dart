@@ -80,8 +80,6 @@ class ActingRole {
 
 enum LockEffect { none, computeAndSet, clear, retain }
 
-enum VerdictRole { pass, request }
-
 enum EvidenceKind {
   nonblankText,
   passPosition,
@@ -317,39 +315,6 @@ class SkillSpec {
   );
 }
 
-class ReviewerAttachmentSpec {
-  const ReviewerAttachmentSpec({
-    required this.id,
-    required this.step,
-    required this.when,
-    this.rank,
-  });
-
-  final String id;
-  final String step;
-  final String when; // 'always' or 'minimum'
-  final int? rank;
-}
-
-class ReviewerSpec {
-  const ReviewerSpec({
-    required this.id,
-    required this.skill,
-    required this.attachments,
-  });
-
-  final String id;
-  final String skill;
-  final List<ReviewerAttachmentSpec> attachments;
-
-  ReviewerAttachmentSpec? attachmentForStep(String stepId) {
-    for (final a in attachments) {
-      if (a.step == stepId) return a;
-    }
-    return null;
-  }
-}
-
 class RaiseRuleSpec {
   const RaiseRuleSpec({
     required this.id,
@@ -380,9 +345,6 @@ class StepSpec {
     this.terminal = false,
     this.role,
     this.skill,
-    this.selection,
-    this.choices = const [],
-    this.release,
     this.triggers = const [],
   });
 
@@ -392,9 +354,6 @@ class StepSpec {
   final bool terminal;
   final StepRole? role;
   final String? skill;
-  final String? selection;
-  final List<String> choices;
-  final String? release;
   final List<TriggerSpec> triggers;
 
   StepSpec copyWith({
@@ -404,9 +363,6 @@ class StepSpec {
     bool? terminal,
     StepRole? role,
     String? skill,
-    String? selection,
-    List<String>? choices,
-    String? release,
     List<TriggerSpec>? triggers,
   }) => StepSpec(
     id: id ?? this.id,
@@ -415,9 +371,6 @@ class StepSpec {
     terminal: terminal ?? this.terminal,
     role: role ?? this.role,
     skill: skill ?? this.skill,
-    selection: selection ?? this.selection,
-    choices: choices ?? this.choices,
-    release: release ?? this.release,
     triggers: triggers ?? this.triggers,
   );
 }
@@ -490,7 +443,6 @@ class TransitionSpec {
     this.optionalFields = const {},
     this.bootstrapExtraFields = const {},
     this.lockEffect = LockEffect.none,
-    this.verdictRole,
     this.writesSections = const {},
     this.adviceSection,
     this.checks = const [],
@@ -516,7 +468,6 @@ class TransitionSpec {
   final Set<String> optionalFields;
   final Set<String> bootstrapExtraFields;
   final LockEffect lockEffect;
-  final VerdictRole? verdictRole;
   final Set<String> writesSections;
   final String? adviceSection;
   final List<String> checks;

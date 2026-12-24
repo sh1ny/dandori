@@ -17,7 +17,10 @@ import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
 import 'core/workflow.dart';
+import 'modules/default/cycles.dart';
 import 'modules/default/proposal_policy.dart';
+import 'modules/default/review_config.dart';
+import 'modules/default/verdict_role.dart' show VerdictRole;
 
 const String codeReviewStateKey = 'codeReview';
 
@@ -221,7 +224,7 @@ StepSpec? _codeReviewStepForKind(
     if (byId != null) return byId;
   }
   for (final step in kindSpec.stepsByStatus.values) {
-    if (step.release != null) return step;
+    if (stepReleaseOf(workflow, step.id) != null) return step;
   }
   return null;
 }
@@ -245,7 +248,9 @@ StepSpec? _codeReviewStepForKind(
   }
   final String? release = (policy != null && policy['release'] is String)
       ? policy['release'] as String
-      : reviewStep?.release;
+      : reviewStep == null
+      ? null
+      : stepReleaseOf(workflow, reviewStep.id);
   return (roundLimit: roundLimit, release: release);
 }
 
@@ -638,7 +643,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       }
       inputChoices.add((id: cid, reason: reason));
     }
-    final selectionMode = reviewStep.selection ?? 'default';
+    final selectionMode = stepSelectionOf(workflow, reviewStep.id) ?? 'default';
     if (selectionMode != 'auto' && inputChoices.isNotEmpty) {
       return fail(
         'code_review.choices_disallowed',
@@ -782,10 +787,10 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   Fields buildWorkflowPolicySnapshot({required int? roundLimit}) =>
       <String, Object?>{
         'step': reviewStep.id,
-        'selection': reviewStep.selection ?? 'default',
-        'choices': reviewStep.choices,
+        'selection': stepSelectionOf(workflow, reviewStep.id) ?? 'default',
+        'choices': stepChoicesOf(workflow, reviewStep.id),
         'roundLimit': roundLimit,
-        'release': reviewStep.release,
+        'release': stepReleaseOf(workflow, reviewStep.id),
         'levels': <String, int>{for (final l in workflow.levels) l.id: l.rank},
         'reviewers': [
           for (final r in attachedForStep)

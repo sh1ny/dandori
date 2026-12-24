@@ -168,9 +168,6 @@ const Set<String> _stepKeys = {
   'terminal',
   'role',
   'skill',
-  'selection',
-  'choices',
-  'release',
   'triggers',
 };
 
@@ -260,7 +257,6 @@ const Set<String> _readCommandKeys = {
   'options',
   'actorRole',
 };
-const Set<String> _stepChoiceKeys = {'id'};
 const Set<String> _raiseRuleKeys = {
   'id',
   'kind',
@@ -2718,31 +2714,6 @@ class _WorkflowCompiler {
           'Step "$id" references unknown skill "$skillId".',
         );
       }
-      final selection = _optString(smap, 'selection');
-      if (selection != null &&
-          selection != 'default' &&
-          selection != 'explicit' &&
-          selection != 'auto') {
-        _fail(
-          smap['selection']!,
-          'Step "$id" selection "$selection" must be "default", "explicit", or "auto".',
-        );
-      }
-      final choices = <String>[];
-      final seenChoices = <String>{};
-      final choicesNode = _optList(smap, 'choices');
-      if (choicesNode != null) {
-        for (final cItem in choicesNode.items) {
-          final cmap = _asMap(cItem, 'step "$id" choice');
-          _checkClosedKeys(cmap, _stepChoiceKeys, 'step "$id" choice');
-          final cid = _reqId(cmap, 'id', 'step "$id" choice');
-          if (!seenChoices.add(cid)) {
-            _fail(cmap, 'Duplicate choice "$cid" on step "$id".');
-          }
-          choices.add(cid);
-        }
-      }
-      final release = _optString(smap, 'release');
       final parsedTriggers = _parseTriggers(
         smap,
         allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
@@ -2755,9 +2726,6 @@ class _WorkflowCompiler {
         terminal: terminal,
         role: role,
         skill: skillId,
-        selection: selection,
-        choices: List<String>.unmodifiable(choices),
-        release: release,
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
@@ -2769,20 +2737,6 @@ class _WorkflowCompiler {
       );
       stepsById[id] = ps;
       stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
-    }
-
-    // Validate step release references and parse reviewers + raiseRules.
-    for (final ps in stepsById.values) {
-      final releaseId = ps.spec.release;
-      if (releaseId != null) {
-        final target = stepsById[releaseId];
-        if (target == null || target.spec.formatRef != ps.spec.formatRef) {
-          _fail(
-            ps.node['release']!,
-            'Step "${ps.spec.id}" release "$releaseId" must reference a step in format "${ps.spec.formatRef}".',
-          );
-        }
-      }
     }
 
     final raiseRules = <RaiseRuleSpec>[];

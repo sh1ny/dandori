@@ -26,7 +26,7 @@ A patch has `schema`, `type` and `operations`. Each operation has `op` and `path
 
 A patch cannot change `roles` or `modules`. Declare them in the complete workflow.
 
-A patch can append to the ID lists that schema 1 defines and to module fields declared with [`patchableIdList`](#patchable-id-lists), such as `reviewers` and each reviewer's `attachments`. The name of a list inside some other module field gives it no patch rights.
+A patch can append to the ID lists that schema 1 defines and to module fields declared with [`patchableIdList`](#patchable-id-lists), such as `reviewers`, each reviewer's `attachments` and a step's `choices`. Inside a `workflowFields` value or a `params` mapping, `append` works only if the list has the name of a schema 1 ID list, such as `checks`.
 
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
@@ -157,7 +157,7 @@ A Dart host that builds its own `Workflow` must supply the level ID in `scopedEx
 
 ## Steps and transitions
 
-`steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices`, `roundLimit` and `release`.
+`steps[]` maps `id` and `formatRef` to a stored `status`. Use `terminal: true` for a final step. Optional `role` tells the engine how to interpret `active`, `blocked`, `done` or `dropped`. A `skill` names an instruction set. Review steps can set `selection`, `choices` and `release` from the `default` module, and `cycle` and `roundLimit` from the `cycles` module. See [Review policy](#review-policy).
 
 `transitions[]` declares `id`, CLI `command`, `actor` and ordered `edges`. `actor` names a [role](#roles). Use a guard such as `distinctReviewer` when a reviewer must be independent.
 
@@ -224,6 +224,18 @@ Add `cycle: editorial` to each review step that shares this budget, including st
 | `reviewers[]` | `id`, `skill` and `attachments[]`. An attachment has `id`, review `step` and `when` (`always` or `minimum` with `rank`). |
 | `steps[].selection` | `default` uses the required roles. `explicit` adds configured `choices[]` by ID. `auto` allows justified additions at submission. Neither removes required roles. `roundLimit` bounds a batch; `release` names the step reached when further fixes need owner action. |
 | `raiseRules[]` | Each has `id`, `kind` and `level`. Match `changedLines` with `threshold`, `pathSegment` with `segments`, `exactPath` with `paths`, `addedText` with `literal`, or `pluginBinding`. A `trigger` names the associated triage question. |
+
+The shipped `default` module owns `reviewers`, the step settings `selection`, `choices` and `release`, and the transition setting `verdictRole`. A workflow that does not select `default` cannot use them. Dandori then refuses the key with `modules.unknown_field`, even if its value is an empty list. Remove the key, select `default`, or select another module that declares the key.
+
+| Step setting | Accepted value | Errors |
+| --- | --- | --- |
+| `selection` | `default`, `explicit` or `auto`. An omitted setting works as `default`. | `review.invalid_selection` |
+| `choices` | A list of `{id: REVIEWER}` entries. Each reviewer must exist and be attached to the step, in every selection mode. The list can be empty. | `review.invalid_choice`, `review.duplicate_choice`, `review.unknown_choice`, `review.unattached_choice` |
+| `release` | The ID of a step with the same `formatRef`. | `review.invalid_release` |
+
+A value of another type, including `null`, fails with `modules.type`. A choice without `id` fails with `modules.missing_field`, and another key in it fails with `modules.unknown_field`. Each error gives the file and line of the bad value. For an unknown choice or release step, the line where the step is defined follows.
+
+A patch can `set` an omitted `selection` or `release`. The new value must be a string. Any other type fails at that operation, even if a later operation corrects it.
 
 ## Modules
 
@@ -361,10 +373,13 @@ operations:
 
 Changes for existing modules and hosts:
 
-- A patch can no longer append to `reviewers` or `attachments` inside a `workflowFields` value or another module's parameters. Before, the name alone was enough. Keep the list in the complete workflow, replace the member that contains it, or declare the field as a fragment with `patchableIdList`. `set` and `remove` still work inside `workflowFields` values.
-- The shipped `default` module now declares `reviewers` as a fragment. A module that copies its registration must copy `fragments` as well as `workflowFields`. Use `append` to add a reviewer. `set` on the whole `reviewers` field no longer works when the field is omitted or has another type.
+- A patch can no longer append to `reviewers`, `attachments` or `choices` inside a `workflowFields` value or another module's parameters. Before, the name alone was enough. Keep the list in the complete workflow, replace the member that contains it, or declare the field as a fragment with `patchableIdList`. `set` and `remove` still work inside `workflowFields` values.
+- The shipped `default` module now declares `reviewers`, `selection`, `choices` and `release` as fragments. A module that copies its registration must copy `fragments` as well as `workflowFields`. Use `append` to add a reviewer. `set` on the whole `reviewers` field no longer works when the field is omitted or has another type.
 - The internal functions `composeEffectiveWorkflow`, when called without `modules`, and `applyPatchLayers`, when called without a fragment index, do not know which module fields are patchable. Pass `modules: []` to `composeEffectiveWorkflow` to use the shipped modules.
 - An invalid reviewer setting now reports the file and line of the bad value first. If the value names an unknown skill, step or rank, the line where the reviewer is defined follows.
+- Another module can now declare step fields named `selection`, `choices` or `release` if the workflow does not select `default`.
+- A callback that may read `default` settings now gets the `selection`, `choices` and `release` that the workflow sets. It got `null` before.
+- A Dart host that builds a `Workflow` sets these values in `scopedExtensions['default']`, by setting name and then by the path `steps[id=ID]`. `choices` is a list of `{'id': ...}` maps. Dandori checks every supplied value, including `null`, when it validates the workflow. List each step with such a setting in `Workflow.steps` as well as in `KindSpec.stepsByStatus`. A path that names no step in `Workflow.steps` fails with `review.unknown_step`.
 
 ### Moved Dart model members
 
@@ -377,15 +392,23 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `Workflow.reviewerById(id)` | Filter the `workflow.extension('default', 'reviewers')` list for the entry with `entry['id'] == id` |
 | `Workflow.reviewersForStep(stepId)` | Filter the `workflow.extension('default', 'reviewers')` list for entries whose `attachments` list contains a map with `att['step'] == stepId` |
 | `StepSpec.cycle`, `StepSpec.roundLimit` | `workflow.extension('cycles', 'cycle', path: 'steps[id=<id>]')` and `'roundLimit'` |
+| `StepSpec.selection`, `StepSpec.choices`, `StepSpec.release` (and constructor and `copyWith` params) | `workflow.extension('default', 'selection', path: 'steps[id=<id>]')`, `'choices'` (list of `{'id': ...}` maps) and `'release'` |
+| `TransitionSpec.verdictRole` on a transition of a loaded workflow | `workflow.extension('default', 'verdictRole', path: 'transitions[id=<id>]')` (`'pass'` or `'request'`) |
 | `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
 | `KindSpec.acceptanceMinimum` (and constructor param) | `workflow.extension('default', 'acceptanceMinimum', path: 'kinds[id=<kind>].formats[id=<format>]')` (level ID, see [Proposal acceptance](#proposal-acceptance)) |
 | `ReplayResult.hasProposalAcceptance` | For approval, `proposalPolicyStateOf(graph, id)?.ownerAccepted` from `modules/default/proposal_policy.dart`. For permission to create child records, `ReplayResult.hasGrantedChildren` |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 
-These internal names moved to `lib/src/modules/default/proposal_policy.dart`, so change the import:
+These internal names moved to `lib/src/modules/default/`, so change the import:
 
-- From `triage.dart`: `proposalPolicyStateKey`, `ProposalPolicyReplayState`, `proposalPolicyStateFor` and `proposalPolicyStateOf`.
-- From `release.dart`: `checkBelowAcceptanceMinimum` and `augmentAcceptWithProposalPolicy`.
+- To `proposal_policy.dart` from `triage.dart`: `proposalPolicyStateKey`, `ProposalPolicyReplayState`, `proposalPolicyStateFor` and `proposalPolicyStateOf`.
+- To `proposal_policy.dart` from `release.dart`: `checkBelowAcceptanceMinimum` and `augmentAcceptWithProposalPolicy`.
+- To `cycles.dart` from `triage.dart`: `cyclesModuleId`, `CycleConfig`, `cycleConfigOf`, `stepCycleOf`, `stepRoundLimitOverrideOf`, `stepEffectiveRoundLimitOf` and `stepLegacyRoundsOf`.
+- To `review_config.dart` from `triage.dart`: `defaultModuleId`, `reviewersOf`, `reviewersForStepOf` and `transitionVerdictRoleOf`.
+- To `review_config.dart` from `core/workflow.dart`: `ReviewerSpec` and `ReviewerAttachmentSpec`.
+- To `verdict_role.dart` from `core/workflow.dart`: `VerdictRole`. `src/workflow.dart` still exports it.
+
+`src/workflow.dart` now exports its own `TransitionSpec`, a subclass of the core type that adds the optional `verdictRole`. Constructor calls through that import work as before. A variable that receives transitions from a loaded workflow needs an inferred type, or the type from `core/workflow.dart`.
 
 ## Skills
 
