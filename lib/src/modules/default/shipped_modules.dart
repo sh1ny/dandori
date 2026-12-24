@@ -260,6 +260,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     (workflow, _) => validateVerdictRoleUniqueness(workflow),
     (workflow, _) => validateTestLockBindings(workflow),
     (workflow, _) => validateAcceptanceMinimums(workflow),
+    (workflow, _) => validateRaiseRules(workflow),
   ],
   internalDescriptions: _shippedDefaultDescriptions,
   internalPrimeRules: _shippedDefaultPrimeRules,

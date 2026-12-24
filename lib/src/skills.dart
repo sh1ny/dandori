@@ -392,7 +392,6 @@ resolveWorkflowSkills(
     steps: workflow.steps,
     providers: workflow.providers,
     skills: List<SkillSpec>.unmodifiable(resolved),
-    raiseRules: workflow.raiseRules,
     levels: workflow.levels,
     triageTriggers: workflow.triageTriggers,
     designProfiles: workflow.designProfiles,

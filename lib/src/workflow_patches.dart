@@ -32,7 +32,6 @@ const Set<String> _knownIdListFields = {
   'loops',
   'providers',
   'skills',
-  'raiseRules',
   'evidenceFields',
   'readCommands',
   'levels',

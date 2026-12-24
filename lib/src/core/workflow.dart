@@ -315,28 +315,6 @@ class SkillSpec {
   );
 }
 
-class RaiseRuleSpec {
-  const RaiseRuleSpec({
-    required this.id,
-    required this.kind,
-    this.threshold,
-    this.segments = const [],
-    this.paths = const [],
-    this.literal,
-    this.trigger,
-    required this.level,
-  });
-
-  final String id;
-  final String kind;
-  final int? threshold;
-  final List<String> segments;
-  final List<String> paths;
-  final String? literal;
-  final String? trigger;
-  final String level;
-}
-
 class StepSpec {
   const StepSpec({
     required this.id,
@@ -710,7 +688,6 @@ class Workflow {
     this.steps = const {},
     this.providers = const [],
     this.skills = const [],
-    this.raiseRules = const [],
     this.levels = const [],
     this.triageTriggers = const [],
     this.designProfiles = const [],
@@ -752,7 +729,6 @@ class Workflow {
   final Map<String, StepSpec> steps;
   final List<String> providers;
   final List<SkillSpec> skills;
-  final List<RaiseRuleSpec> raiseRules;
   final List<LevelSpec> levels;
   final List<TriageTriggerSpec> triageTriggers;
   final List<DesignProfileSpec> designProfiles;
@@ -931,7 +907,6 @@ Workflow withReadCommands(Workflow workflow, Map<String, String> commands) =>
       steps: workflow.steps,
       providers: workflow.providers,
       skills: workflow.skills,
-      raiseRules: workflow.raiseRules,
       levels: workflow.levels,
       triageTriggers: workflow.triageTriggers,
       designProfiles: workflow.designProfiles,

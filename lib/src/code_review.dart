@@ -701,7 +701,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   final activeRaiseRules =
       (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
       ? _raiseRulesFromPolicy(prev.pinnedPolicy!)
-      : workflow.raiseRules;
+      : raiseRulesOf(workflow);
   final activeLevelRanks =
       (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
       ? _levelRanksFromPolicy(prev.pinnedPolicy!)
@@ -808,7 +808,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
             },
         ],
         'raiseRules': [
-          for (final rr in workflow.raiseRules)
+          for (final rr in activeRaiseRules)
             <String, Object?>{
               'id': rr.id,
               'kind': rr.kind,

@@ -1,6 +1,6 @@
 /// Shipped `default` module declarations, readers and validators for the review
-/// settings: `reviewers`, step `selection`, `choices` and `release`, and
-/// transition `verdictRole`.
+/// settings: `reviewers`, `raiseRules`, step `selection`, `choices` and
+/// `release`, and transition `verdictRole`.
 library;
 
 import '../../core/modules.dart';
@@ -45,6 +45,28 @@ class ReviewerSpec {
     }
     return null;
   }
+}
+
+class RaiseRuleSpec {
+  const RaiseRuleSpec({
+    required this.id,
+    required this.kind,
+    this.threshold,
+    this.segments = const [],
+    this.paths = const [],
+    this.literal,
+    this.trigger,
+    required this.level,
+  });
+
+  final String id;
+  final String kind;
+  final int? threshold;
+  final List<String> segments;
+  final List<String> paths;
+  final String? literal;
+  final String? trigger;
+  final String level;
 }
 
 /// Returns all compiled [ReviewerSpec]s declared on [workflow]'s `default`
@@ -118,6 +140,25 @@ String? stepReleaseOf(Workflow workflow, String stepId) =>
 
 Object? _stepSettingOf(Workflow workflow, String key, String stepId) =>
     workflow.extension(defaultModuleId, key, path: 'steps[id=$stepId]');
+
+/// Returns the raise rules declared on [workflow]'s `default` module extension
+/// slot, in order.
+List<RaiseRuleSpec> raiseRulesOf(Workflow workflow) => [
+  for (final rule
+      in (workflow.extension(defaultModuleId, 'raiseRules') as List? ??
+              const [])
+          .cast<Map>())
+    RaiseRuleSpec(
+      id: rule['id'] as String,
+      kind: rule['kind'] as String,
+      level: rule['level'] as String,
+      threshold: rule['threshold'] as int?,
+      segments: [...?(rule['segments'] as List?)?.cast<String>()],
+      paths: [...?(rule['paths'] as List?)?.cast<String>()],
+      literal: rule['literal'] as String?,
+      trigger: rule['trigger'] as String?,
+    ),
+];
 
 const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
 const Set<String> _attachmentKeys = {'id', 'step', 'when', 'rank'};
@@ -402,6 +443,161 @@ Object? _parseRelease(ModuleSchemaNode node) {
   );
 }
 
+/// The operand that each raise rule kind requires. Other operands are refused.
+const Map<String, String?> _raiseRuleOperands = {
+  'changedLines': 'threshold',
+  'pathSegment': 'segments',
+  'exactPath': 'paths',
+  'addedText': 'literal',
+  'pluginBinding': null,
+};
+const Set<String> _raiseRuleKeys = {
+  'id',
+  'kind',
+  'level',
+  'threshold',
+  'segments',
+  'paths',
+  'literal',
+  'trigger',
+};
+
+Object? _parseRaiseRules(ModuleSchemaNode node) {
+  final raw = node.value;
+  if (raw is! List) return _wrongType(node, node.path, 'a list');
+  final seen = <String>{};
+  for (final (index, rule) in raw.indexed) {
+    final path = '${node.path}[$index]';
+    if (rule is! Map) return _wrongType(node, path, 'a mapping');
+    final error = _checkRaiseRule(node, path, rule);
+    if (error != null) return error;
+    if (!seen.add(rule['id'] as String)) {
+      return Diagnostic(
+        location: node.location,
+        field: '$path.id',
+        rule: 'review.duplicate_raise_rule',
+        reason: 'Duplicate raise rule "${rule['id']}" at "$path".',
+        repair: 'Use a unique ID for each raise rule.',
+      );
+    }
+  }
+  return raw;
+}
+
+/// Checks the shape of one raise rule. [validateRaiseRules] checks that its
+/// level and trigger exist.
+Diagnostic? _checkRaiseRule(
+  ModuleSchemaNode node,
+  String path,
+  Map<Object?, Object?> rule,
+) {
+  Diagnostic invalid(String field, String reason, String repair) => Diagnostic(
+    location: node.location,
+    field: field,
+    rule: 'review.invalid_raise_rule',
+    reason: reason,
+    repair: repair,
+  );
+  Diagnostic missing(String key) => Diagnostic(
+    location: node.location,
+    field: '$path.$key',
+    rule: 'modules.missing_field',
+    reason: 'The raise rule at "$path" has no "$key".',
+    repair: 'Set "$key" on the raise rule.',
+  );
+
+  for (final key in rule.keys) {
+    if (!_raiseRuleKeys.contains(key)) {
+      return Diagnostic(
+        location: node.location,
+        field: '$path.$key',
+        rule: 'modules.unknown_field',
+        reason: 'Unknown key "$key" in the raise rule at "$path".',
+        repair: 'Allowed raise rule keys are: ${_raiseRuleKeys.join(', ')}.',
+      );
+    }
+  }
+  for (final key in const ['id', 'kind', 'level']) {
+    if (!rule.containsKey(key)) return missing(key);
+    if (rule[key] is! String) return _wrongType(node, '$path.$key', 'a string');
+  }
+  final id = rule['id'] as String;
+  if (!validWorkflowIdPattern.hasMatch(id)) {
+    return invalid(
+      '$path.id',
+      'Raise rule "$id" at "$path" is not a valid workflow ID.',
+      'Provide a lowercase ASCII hyphenated rule ID.',
+    );
+  }
+  final kind = rule['kind'];
+  if (!_raiseRuleOperands.containsKey(kind)) {
+    return invalid(
+      '$path.kind',
+      'Raise rule "$id" has unknown kind "$kind".',
+      'Use one of these kinds: ${_raiseRuleOperands.keys.join(', ')}.',
+    );
+  }
+  final required = _raiseRuleOperands[kind];
+  if (required != null && !rule.containsKey(required)) return missing(required);
+  for (final key in _raiseRuleOperands.values.nonNulls) {
+    if (!rule.containsKey(key)) continue;
+    final field = '$path.$key';
+    final value = rule[key];
+    final typeError = switch (key) {
+      'threshold' => value is int ? null : 'an integer',
+      'literal' => value is String ? null : 'a string',
+      _ => value is List ? null : 'a list',
+    };
+    if (typeError != null) return _wrongType(node, field, typeError);
+    if (key != required) {
+      return invalid(
+        field,
+        'Raise rule "$id" of kind "$kind" cannot declare "$key".',
+        'Remove "$key" or change the kind.',
+      );
+    }
+    if (value is int && value <= 0) {
+      return invalid(
+        field,
+        'Raise rule "$id" needs a threshold above zero.',
+        'Set "threshold" to a positive integer.',
+      );
+    }
+    if (value is String && value.trim().isEmpty) {
+      return invalid(
+        field,
+        'Raise rule "$id" has a blank literal.',
+        'Set "literal" to the text to find.',
+      );
+    }
+    if (value is! List) continue;
+    if (value.isEmpty) {
+      return invalid(
+        field,
+        'Raise rule "$id" has no entries in "$key".',
+        'Add at least one entry to "$key".',
+      );
+    }
+    final seen = <String>{};
+    for (final (index, entry) in value.indexed) {
+      if (entry is! String) {
+        return _wrongType(node, '$field[$index]', 'a string');
+      }
+      if (entry.trim().isEmpty || !seen.add(entry)) {
+        return invalid(
+          '$field[$index]',
+          'Raise rule "$id" has a blank or duplicate entry "$entry" in "$key".',
+          'Use unique, nonblank entries in "$key".',
+        );
+      }
+    }
+  }
+  if (rule.containsKey('trigger') && rule['trigger'] is! String) {
+    return _wrongType(node, '$path.trigger', 'a string');
+  }
+  return null;
+}
+
 /// Scoped fragments declared by the shipped `default` module.
 final List<ModuleFragment> shippedDefaultFragments = [
   const ModuleFragment(
@@ -409,6 +605,12 @@ final List<ModuleFragment> shippedDefaultFragments = [
     key: 'reviewers',
     patchableIdList: true,
     decode: parseReviewers,
+  ),
+  const ModuleFragment(
+    scope: ModuleScope.workflow,
+    key: 'raiseRules',
+    patchableIdList: true,
+    decode: _parseRaiseRules,
   ),
   const ModuleFragment(
     scope: ModuleScope.step,
@@ -625,6 +827,47 @@ Diagnostic? validateReviewersAndPolicy(Workflow workflow, Set<String> modules) {
               'Attach reviewer "$cid" to step "${step.id}" or remove it from choices.',
         );
       }
+    }
+  }
+  return null;
+}
+
+/// Validates the effective raise rules, then the level and trigger of each rule
+/// in order. A Dart host can supply rules that no decoder has seen, so the
+/// shape is checked here too.
+Diagnostic? validateRaiseRules(Workflow workflow) {
+  const key = 'raiseRules';
+  final scoped = workflow.scopedExtensions[defaultModuleId]?[key];
+  if (!(scoped?.containsKey('') ?? false) &&
+      !(workflow.extensions[defaultModuleId]?.containsKey(key) ?? false)) {
+    return null;
+  }
+  final parsed = _parseRaiseRules(
+    ModuleSchemaNode(
+      value: workflow.extension(defaultModuleId, key),
+      location: key,
+      path: key,
+      sourceName: key,
+      line: 0,
+    ),
+  );
+  if (parsed is Diagnostic) return parsed;
+  final triggers = {for (final t in workflow.triageTriggers) t.id};
+  for (final rule in raiseRulesOf(workflow)) {
+    final path = '$key[id=${rule.id}]';
+    Diagnostic unknown(String field, String label, String value) => Diagnostic(
+      location: path,
+      field: '$path.$field',
+      rule: 'review.invalid_raise_rule',
+      reason: 'Raise rule "${rule.id}" references unknown $label "$value".',
+      repair: 'Set "$field" to a declared $label.',
+    );
+    if (workflow.levelById(rule.level) == null) {
+      return unknown('level', 'level', rule.level);
+    }
+    final trigger = rule.trigger;
+    if (trigger != null && !triggers.contains(trigger)) {
+      return unknown('trigger', 'triage trigger', trigger);
     }
   }
   return null;

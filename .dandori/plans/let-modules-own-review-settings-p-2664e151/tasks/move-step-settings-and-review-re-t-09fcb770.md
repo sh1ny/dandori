@@ -2,7 +2,7 @@
 format: 2
 id: "t-09fcb770e8dd69601d0608fc84f9ea06"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Move step settings, readers and verdict fallback while preserving review state."
 assignee: "sh1ny"
 parent: "s-75a504d9c81137969d1fd9f18a5b8f12"
@@ -11,8 +11,9 @@ design: ["p-2664e1516242c8c1aabd54672b412906#modules","p-2664e1516242c8c1aabd546
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-24T17:09:07Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T21:13:24Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T21:28:14Z","reason":"Pushed as 0642cdf. seam_review_steps 62/0, seam_review_hosts 15/0, seam_review_history 8/0 and seam_review_lists 40/0 pass locally. CI run 51669268712 passed on Ubuntu and Windows; macOS was still waiting for a machine."}
 complexity: "complex"
-seal: {"metadata":"5cf439dfc64a47e24cffb2db32c2e49c322f2f4a2d039adbdbb9ce888b21ada5","structure":"0c95ee7f323b4749ab81b169e7201a4b4b3d62cd63998af3e2d583775b9041cc","Triage":"5c19ccc784fa2fa5c970313a29102395e4ebf4a36dcbc716e6e3a85284f25c77","Design detail":"e8b8cd32ef1a8345a2c28861f7d59b7a08cd1b3072e12459ff36b88a1c452f27","Work":"4d00397328815d8ba621ec941b7380c32fb43a93e40209425286053287aa675e","Acceptance":"73ce59eb1a2e6003416c3f9a81da3d7797e71bc3120f04203293c39ca3e5e4e3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"ada2d2fb18acb6c133dd367c53566576a8480d47ac366e267eba714dced61327","structure":"0c95ee7f323b4749ab81b169e7201a4b4b3d62cd63998af3e2d583775b9041cc","Triage":"5c19ccc784fa2fa5c970313a29102395e4ebf4a36dcbc716e6e3a85284f25c77","Design detail":"e8b8cd32ef1a8345a2c28861f7d59b7a08cd1b3072e12459ff36b88a1c452f27","Work":"4d00397328815d8ba621ec941b7380c32fb43a93e40209425286053287aa675e","Acceptance":"73ce59eb1a2e6003416c3f9a81da3d7797e71bc3120f04203293c39ca3e5e4e3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Move step settings and review readers together
 

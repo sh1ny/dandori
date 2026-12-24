@@ -115,7 +115,6 @@ const Set<String> _workflowTopLevelKeys = {
   'triageTriggers',
   'designProfiles',
   'ratingScales',
-  'raiseRules',
   'kinds',
   'steps',
   'gates',
@@ -256,16 +255,6 @@ const Set<String> _readCommandKeys = {
   'step',
   'options',
   'actorRole',
-};
-const Set<String> _raiseRuleKeys = {
-  'id',
-  'kind',
-  'level',
-  'threshold',
-  'segments',
-  'paths',
-  'literal',
-  'trigger',
 };
 const Set<String> _importKeys = {'steps', 'actor', 'requiredFields'};
 const Set<String> _editRuleKeys = {
@@ -2739,123 +2728,6 @@ class _WorkflowCompiler {
       stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
     }
 
-    final raiseRules = <RaiseRuleSpec>[];
-    final seenRaiseRuleIds = <String>{};
-    final raiseRulesNode = _optList(root, 'raiseRules');
-    if (raiseRulesNode != null) {
-      for (final item in raiseRulesNode.items) {
-        final rmap = _asMap(item, 'raiseRule');
-        _checkClosedKeys(rmap, _raiseRuleKeys, 'raiseRule');
-        final id = _reqId(rmap, 'id', 'raiseRule');
-        if (!seenRaiseRuleIds.add(id)) {
-          _fail(rmap, 'Duplicate raiseRule ID "$id".');
-        }
-        final kindNode = rmap['kind'];
-        final kind = _reqString(rmap, 'kind');
-        if (kind != 'changedLines' &&
-            kind != 'pathSegment' &&
-            kind != 'exactPath' &&
-            kind != 'addedText' &&
-            kind != 'pluginBinding') {
-          _fail(kindNode!, 'raiseRule "$id" has unsupported kind "$kind".');
-        }
-        final levelNode = rmap['level'];
-        final level = _reqString(rmap, 'level');
-        if (!levelsById.containsKey(level)) {
-          _fail(
-            levelNode!,
-            'raiseRule "$id" references unknown level "$level".',
-          );
-        }
-        final thresholdNode = rmap['threshold'];
-        final threshold = _optInt(rmap, 'threshold');
-        if (kind == 'changedLines') {
-          if (threshold == null || threshold <= 0) {
-            _fail(
-              thresholdNode ?? rmap,
-              'raiseRule "$id" of kind "changedLines" requires a positive integer threshold.',
-            );
-          }
-        } else if (threshold != null) {
-          _fail(
-            thresholdNode!,
-            'raiseRule "$id" of kind "$kind" cannot declare threshold.',
-          );
-        }
-        final segmentsNode = _optList(rmap, 'segments');
-        var segments = const <String>[];
-        if (kind == 'pathSegment') {
-          if (segmentsNode == null || segmentsNode.items.isEmpty) {
-            _fail(
-              segmentsNode ?? rmap,
-              'raiseRule "$id" of kind "pathSegment" requires a non-empty segments list.',
-            );
-          }
-          segments = List<String>.unmodifiable(
-            _stringList(segmentsNode, 'raiseRule "$id" segments', unique: true),
-          );
-        } else if (segmentsNode != null) {
-          _fail(
-            segmentsNode,
-            'raiseRule "$id" of kind "$kind" cannot declare segments.',
-          );
-        }
-        final pathsNode = _optList(rmap, 'paths');
-        var paths = const <String>[];
-        if (kind == 'exactPath') {
-          if (pathsNode == null || pathsNode.items.isEmpty) {
-            _fail(
-              pathsNode ?? rmap,
-              'raiseRule "$id" of kind "exactPath" requires a non-empty paths list.',
-            );
-          }
-          paths = List<String>.unmodifiable(
-            _stringList(pathsNode, 'raiseRule "$id" paths', unique: true),
-          );
-        } else if (pathsNode != null) {
-          _fail(
-            pathsNode,
-            'raiseRule "$id" of kind "$kind" cannot declare paths.',
-          );
-        }
-        final literalNode = rmap['literal'];
-        final literal = _optString(rmap, 'literal');
-        if (kind == 'addedText') {
-          if (literal == null) {
-            _fail(
-              rmap,
-              'raiseRule "$id" of kind "addedText" requires a literal.',
-            );
-          }
-        } else if (literal != null) {
-          _fail(
-            literalNode!,
-            'raiseRule "$id" of kind "$kind" cannot declare literal.',
-          );
-        }
-        final triggerNode = rmap['trigger'];
-        final trigger = _optString(rmap, 'trigger');
-        if (trigger != null && !seenTriageTriggers.contains(trigger)) {
-          _fail(
-            triggerNode!,
-            'raiseRule "$id" references unknown triageTrigger "$trigger".',
-          );
-        }
-        raiseRules.add(
-          RaiseRuleSpec(
-            id: id,
-            kind: kind,
-            threshold: threshold,
-            segments: segments,
-            paths: paths,
-            literal: literal,
-            trigger: trigger,
-            level: level,
-          ),
-        );
-      }
-    }
-
     // Validate format step references (initial, bootstrapInitials, canHaveChildrenIn, import, editRules, readSteps).
     for (final pf in formatsById.values) {
       StepSpec resolveFormatStep(
@@ -3889,7 +3761,6 @@ class _WorkflowCompiler {
       triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
       designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
-      raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
       policySources: List<({String name, String sha256})>.unmodifiable(
         policySources,
       ),

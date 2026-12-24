@@ -2,7 +2,7 @@
 format: 2
 id: "t-5d550cd44f78651c6937071490941f65"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Move risk rules and keep explicit and pinned comparison inputs authoritative."
 assignee: "sh1ny"
 parent: "s-75a504d9c81137969d1fd9f18a5b8f12"
@@ -10,8 +10,9 @@ depends: ["t-09fcb770e8dd69601d0608fc84f9ea06"]
 design: ["p-2664e1516242c8c1aabd54672b412906#modules","p-2664e1516242c8c1aabd54672b412906#hosts","p-2664e1516242c8c1aabd54672b412906#errors","p-2664e1516242c8c1aabd54672b412906#state","p-2664e1516242c8c1aabd54672b412906#changes","p-2664e1516242c8c1aabd54672b412906#permission","p-2664e1516242c8c1aabd54672b412906#split","p-2664e1516242c8c1aabd54672b412906#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-24T17:09:10Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T21:28:52Z"}
 complexity: "complex"
-seal: {"metadata":"9dcc3e4e847ceeee7adb690e6d34a935e9fd1136e0f7d175645c43f218cd505f","structure":"692880a9109916d5646ecc88f321d510da491e979fb14876ab02655f667dab12","Triage":"2265fdd0f8914fbe3dd1e4fbae2394feba2a367967dca46a348bdf4a52690836","Design detail":"cde12f4c8f89df9f99e590da68a2067b8fcd6c23d8fb70a704d780e505dad0f2","Work":"dfbd1274af0b34a1f6e5490cc153dccbd2d0a5e255c6d4e49784bfe3e81969ac","Acceptance":"7e931776e3061376fae2de7e1f113391ac9b8f288e0a83c4448f51a4597a3b1c","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"abb3ff76cd5d65221875a0b581b2094e674753073b7aa63ede56bda62674039f","structure":"692880a9109916d5646ecc88f321d510da491e979fb14876ab02655f667dab12","Triage":"2265fdd0f8914fbe3dd1e4fbae2394feba2a367967dca46a348bdf4a52690836","Design detail":"cde12f4c8f89df9f99e590da68a2067b8fcd6c23d8fb70a704d780e505dad0f2","Work":"dfbd1274af0b34a1f6e5490cc153dccbd2d0a5e255c6d4e49784bfe3e81969ac","Acceptance":"7e931776e3061376fae2de7e1f113391ac9b8f288e0a83c4448f51a4597a3b1c","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Move raise rules and preserve comparison decisions
 

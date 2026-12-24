@@ -246,4 +246,24 @@ ${' ' * indent}"$key": 5"""),
         diagnosed(start),
       );
     });
+
+  for (final (fields, error) in [
+    (
+      'kind: pluginBinding, level: high, trigger: 5',
+      '[modules.type] edit.yaml:6',
+    ),
+    ('level: high', '[modules.missing_field] edit.yaml:6'),
+  ])
+    test('a bad raise rule reports $error', () async {
+      await expectLater(
+        loadWorkflow(
+          patches: [
+            layer("""  - op: append
+    path: raiseRules
+    value: {id: extra, $fields}""", 'edit.yaml'),
+          ],
+        ),
+        diagnosed(error),
+      );
+    });
 }
