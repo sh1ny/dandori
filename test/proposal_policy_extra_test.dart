@@ -88,23 +88,40 @@ const _negatedFirst = [
 Future<Scene> _raised(
   List<(String, String, String?)> edges, {
   required bool accepted,
+  WorkflowSource? project,
+  List<String> extraOps = const [],
 }) async {
   final submit = 'transitions[id=change-v1-submit-code].edges';
-  final c = await proposalScene(
-    input: brief(hit: accepted ? 'components' : ''),
-    patches: [
-      layer(
-        [
-          '  - {op: remove, path: "transitions[id=change-v1-accept].guards[id=proposal-acceptance-policy]"}',
-          '  - {op: append, path: gates, value: {id: no-need, checks: [{id: none, name: "!needsCodeAcceptance"}]}}',
-          for (final (i, (from, to, gate)) in edges.indexed)
-            '  - {op: append, path: "$submit", value: {id: new-$i, from: change-v1-$from, ${to == _restored ? 'restoreBeforeBlock: true, loop: work-blocks' : 'to: change-v1-$to'}${gate == null ? '' : ', gates: [$gate]'}}}',
-          for (final id in ['open-accept', 'open', 'fixing-accept', 'fixing'])
-            '  - {op: remove, path: "$submit[id=from-$id]"}',
-        ].join('\n'),
-      ),
-    ],
-  );
+  final patches = [
+    layer(
+      [
+        '  - {op: remove, path: "transitions[id=change-v1-accept].guards[id=proposal-acceptance-policy]"}',
+        '  - {op: append, path: gates, value: {id: no-need, checks: [{id: none, name: "!needsCodeAcceptance"}]}}',
+        ...extraOps,
+        for (final (i, (from, to, gate)) in edges.indexed)
+          '  - {op: append, path: "$submit", value: {id: new-$i, from: change-v1-$from, ${to == _restored ? 'restoreBeforeBlock: true, loop: work-blocks' : 'to: change-v1-$to'}${gate == null ? '' : ', gates: [$gate]'}}}',
+        for (final id in ['open-accept', 'open', 'fixing-accept', 'fixing'])
+          '  - {op: remove, path: "$submit[id=from-$id]"}',
+      ].join('\n'),
+    ),
+  ];
+  final Scene c;
+  if (project == null) {
+    c = await proposalScene(
+      input: brief(hit: accepted ? 'components' : ''),
+      patches: patches,
+    );
+  } else {
+    final g = Trees();
+    final s = Project(
+      await loadWorkflow(comparison: g, project: project, patches: patches),
+      [plan()],
+    );
+    g.locked = () => s.store.held;
+    final id = await s.create(brief(hit: accepted ? 'components' : ''));
+    await s.write('submit', id, agent: author);
+    c = Scene(s, g, id);
+  }
   await releaseWork(c);
   if (accepted) {
     c.s.answer = 'accept ${c.id}';
@@ -229,6 +246,47 @@ void main() {
     await c.s.run(['check']);
     refused(
       await _checkMovedTo(c, 'decision'),
+      'code_review.acceptance_required',
+    );
+  });
+
+  test('a submission restores the pre-block status when a closed fixed edge shadows it', () async {
+    final workflow = utf8
+        .decode(bundledWorkflowBytes)
+        .replaceFirst(
+          'canHaveChildrenIn: [change-v1-open, change-v1-blocked]',
+          'canHaveChildrenIn: [change-v1-open, change-v1-blocked, change-v1-staging, change-v1-parked]',
+        );
+    final c = await _raised(
+      [
+        ('open', _hold, _needs),
+        ('open', 'code-review', null),
+        ('parked', 'code-review', 'no-need'),
+        ('parked', 'staging', 'no-need'),
+        ('parked', _restored, null),
+      ],
+      accepted: true,
+      project: source(workflow, 'default.yaml'),
+      extraOps: [
+        '  - {op: append, path: steps, value: {id: change-v1-staging, formatRef: change-v1, status: staging}}',
+        '  - {op: append, path: steps, value: {id: change-v1-parked, formatRef: change-v1, status: parked}}',
+        '  - {op: append, path: transitions, value: {id: change-v1-stage, command: stage, actor: assignee, edges: [{id: from-open, from: change-v1-open, to: change-v1-staging}]}}',
+        '  - {op: append, path: "transitions[id=change-v1-block].edges", value: {id: from-staging, from: change-v1-staging, to: change-v1-blocked}}',
+        '  - {op: remove, path: "transitions[id=change-v1-resume].edges[id=restore]"}',
+        '  - {op: append, path: "transitions[id=change-v1-resume].edges", value: {id: to-parked, from: change-v1-blocked, to: change-v1-parked, loop: work-blocks}}',
+      ],
+    );
+    await c.s.write('stage', c.id, agent: c.implementer);
+    expect(c.status, 'staging');
+    await c.s.write('block', c.id, agent: c.implementer, reason: 'Waiting');
+    expect(c.status, 'blocked');
+    await c.s.write('resume', c.id, agent: c.implementer);
+    expect(c.status, 'parked');
+    await c.submit();
+    expect(c.status, 'staging');
+    await c.s.run(['check']);
+    refused(
+      await _checkMovedTo(c, 'code-review'),
       'code_review.acceptance_required',
     );
   });

@@ -780,6 +780,7 @@ ReplayResult replayRecordHistory(
             transition: transition,
             statusEntryPosition: currentStatusPosition,
             state: replayState,
+            statusBeforeLatestBlock: statusBeforeLatestBlock,
             registry: effectiveRegistry,
           ),
         );
