@@ -75,6 +75,7 @@ Matcher _refuses(String path) => throwsA(
 );
 
 const _hold = 'awaiting-code-acceptance';
+const _needs = 'needs-code-acceptance';
 const _negatedFirst = [
   ('open', 'code-review', 'no-need'),
   ('open', _hold, null),
@@ -195,6 +196,79 @@ void main() {
       'code_review.acceptance_required',
     );
   });
+
+  for (final (first, target, wrong) in [
+    (_needs, 'code-review', _hold),
+    ('$_needs, below-acceptance-minimum', _hold, 'decision'),
+  ]) {
+    test('of two gated edges, [$first] first leads to $target', () async {
+      final c = await _raised([
+        ('open', 'code-review', first),
+        ('open', _hold, _needs),
+        ('open', 'decision', null),
+      ], accepted: true);
+      await c.submit();
+      expect(c.status, target);
+      refused(await _checkMovedTo(c, wrong), 'code_review.acceptance_required');
+    });
+  }
+
+  test('a withdrawn record may take an ungated edge to the old step', () async {
+    final c = await _raised([
+      ..._negatedFirst,
+      ('fixing', 'code-review', null),
+    ], accepted: true);
+    await c.submit();
+    expect(c.status, _hold);
+    await c.withdraw();
+    await c.submit();
+    expect(c.status, 'code-review');
+    await c.s.run(['check']);
+  });
+
+  test('a review keeps the old route closed', () async {
+    final c = await _raised([
+      ('fixing', 'decision', 'no-need'),
+      ('fixing', _hold, null),
+      ('open', 'code-review', _needs),
+    ], accepted: true);
+    await c.submit();
+    expect(c.status, 'code-review');
+    await c.verdict(
+      request: true,
+      roles: [...core, 'simplicity', 'adversarial'],
+      findings: [issue()],
+    );
+    expect(c.status, 'fixing');
+    await c.submit();
+    expect(c.status, _hold);
+    refused(
+      await _checkMovedTo(c, 'decision'),
+      'code_review.acceptance_required',
+    );
+  });
+
+  for (final (name, gate) in [
+    ('no edge with the check', null),
+    ('the check on its edge', _needs),
+  ]) {
+    test('a step with $name, while another step has one', () async {
+      final c = await _raised([
+        ('fixing', 'code-review', 'no-need'),
+        ('fixing', _hold, null),
+        ('open', _hold, gate),
+        if (gate != null) ('open', 'code-review', null),
+      ], accepted: false);
+      if (gate == null) {
+        refused(await c.submit(code: 1), 'code_review.acceptance_required');
+        expect(c.status, 'open');
+      } else {
+        await c.submit();
+        expect(c.status, _hold);
+        await c.s.run(['check']);
+      }
+    });
+  }
 
   test('pinned sources skip maps that were not read from a record', () {
     final state = ProposalPolicyReplayState()

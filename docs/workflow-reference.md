@@ -124,7 +124,9 @@ This matters for every action with an edge whose gate has the `needsCodeAcceptan
 - Any other action, such as `block`, now succeeds through its gated edge. Earlier versions used a later edge, or refused the action with `workflow.gate_unmet` if there was none.
 - An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken. The action uses the next edge from the same step that applies.
 
-`submit-code` also works in two layouts where earlier versions refused it with `code_review.acceptance_required`. In one, an edge behind the negated check comes before the edge to the waiting step. In the other, the first edge with the check starts from a different step than the record's. In both, a submission at or above the sealed level now moves to the waiting step. This includes a proposal that review alone released and whose code later reaches the sealed level. Records that earlier versions accepted stay valid.
+`submit-code` also works in two layouts where earlier versions refused it with `code_review.acceptance_required`. In one, an edge behind the negated check comes before the edge to the waiting step. In the other, the record's own step has edges with the check, but the first edge with it starts from a different step. In both, a submission at or above the sealed level now moves to the waiting step. This includes a proposal that review alone released and whose code later reaches the sealed level. Records that earlier versions accepted stay valid.
+
+If only other steps have edges with the check, `submit-code` at or above the sealed level is still refused with `code_review.acceptance_required`, unless it moves to the same step as the first of those edges. Put the check on the edges of the record's own step too. Give the edge to the waiting step a gate with `needsCodeAcceptance`, and list the edge to review after it.
 
 To make the first `accept` count as approval, bind the guard to it:
 
