@@ -1,4 +1,7 @@
+import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
+
 import 'support/planning.dart';
+import 'support/seam_review_host.dart' show host, slot;
 
 /// Declares an editable `roster` at [scope].
 WorkflowModule _press(
@@ -253,8 +256,13 @@ ${' ' * indent}"$key": 5"""),
       '[modules.type] edit.yaml:6',
     ),
     ('level: high', '[modules.missing_field] edit.yaml:6'),
+    ('kind: 5, level: high', '[modules.type] edit.yaml:6'),
+    (
+      'kind: pathSegment, level: high, segments: [5]',
+      '[modules.type] edit.yaml:6',
+    ),
   ])
-    test('a bad raise rule reports $error', () async {
+    test('a raise rule with "$fields" reports $error', () async {
       await expectLater(
         loadWorkflow(
           patches: [
@@ -266,4 +274,26 @@ ${' ' * indent}"$key": 5"""),
         diagnosed(error),
       );
     });
+
+  test(
+    'a bad raise rule supplied only in the scoped slot is refused',
+    () async {
+      final runner = await loadWorkflow() as ConfiguredWorkflowRunner;
+      final w = runner.codec.workflow;
+      final supplied = host(
+        w,
+        globals: {
+          ...w.extensions,
+          'default': {...?w.extensions['default']}..remove('raiseRules'),
+        },
+        slots: slot(w, 'raiseRules', [
+          {'id': 'extra', 'kind': 'pluginBinding', 'level': 'absent'},
+        ]),
+      );
+      expect(
+        () => runner.registry.validateWorkflow(supplied),
+        diagnosed('[review.invalid_raise_rule]'),
+      );
+    },
+  );
 }
