@@ -217,13 +217,22 @@ void main() {
   }
 
   // Only a terminal can approve hold, declared before the named step. The edits
-  // let both complete the article unsuggested, make take wait for a check, move
-  // hold to another status, or add a step that starts in the given status.
+  // let both complete the article unsuggested, make take wait for a check or a
+  // gate, move hold to another status, or add a step from the given status.
   const done = (
     'to: editing}]',
     'to: editing}, {id: end, from: queued, to: filed}]\n    suggest: false',
   );
   const waits = ('desk: CITY', 'desk: ARTS');
+  const gated = (
+    'begin, from: checked, to: editing}]',
+    'begin, from: checked, to: editing, gates: [shut]}]',
+  );
+  const shut = (
+    'evidenceFields:',
+    'gates: [{id: shut, checks: [{id: no, name: "!reviewVerdict"}]}]\n'
+        'evidenceFields:',
+  );
   const away = ('held, from: checked', 'held, from: queued');
   String extra(String id, String from, [String to = 'editing']) =>
       '  - id: $id\n    command: $id\n    actor: anyone\n'
@@ -247,6 +256,7 @@ void main() {
     ('assignee', true, 'take', [done, end], 'take', null),
     ('assignee', true, 'take', [away], 'take', null),
     ('assignee', true, 'take', [late, waits], 'late', null),
+    ('assignee', true, 'take', [late, gated, shut], 'late', null),
     ('anyone', true, 'take', [away], 'take', null),
     ('anyone', true, 'take', [], 'hold', 'approval.unavailable'),
     ('assignee', false, 'take', [], null, 'states.actor'),

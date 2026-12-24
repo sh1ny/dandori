@@ -1,5 +1,6 @@
 import 'core/checks.dart';
 import 'codec.dart';
+import 'discovery.dart' show waitsOn;
 import 'integrity.dart';
 import 'release.dart';
 import 'test_lock.dart';
@@ -167,7 +168,7 @@ class GraphSnapshot {
 
   /// The [steps] on [id] that somebody can run, or only the first when there
   /// are none. If nobody can run the first, those from the current status win,
-  /// and one that waits for a check comes after the others.
+  /// and one that waits for a check or gate comes after the others.
   List<TransitionSpec> runnable(String id, List<TransitionSpec> steps) {
     final usable = [
       for (final t in steps)
@@ -176,17 +177,9 @@ class GraphSnapshot {
     if (usable.firstOrNull == steps.firstOrNull) return usable;
     final here = usable.where((t) => t.from.contains(statusOf(id)));
     if (here.isNotEmpty) {
-      bool waits(TransitionSpec t) => t.checks.any(
-        (name) =>
-            runSnapshotForRead(
-              registry.lookup(name),
-              SnapshotCheckContext(graph: this, id: id, action: t.action),
-            ) !=
-            null,
-      );
       return [
         for (final last in [false, true])
-          ...here.where((t) => waits(t) == last),
+          ...here.where((t) => waitsOn(this, id, t) == last),
       ];
     }
     return usable.isEmpty || steps.first.from.contains(statusOf(id))

@@ -818,6 +818,17 @@ typedef _TransitionSnapshotEvaluation = ({
   String? definiteTargetStatus,
 });
 
+/// Whether `show` would call [transition] on [id] not ready yet.
+bool waitsOn(GraphSnapshot graph, String id, TransitionSpec transition) {
+  final counts = countCommittedLoopCrossings(
+    graph.byId[id]!.item,
+    graph.workflow,
+    graph.kindOf(id),
+  );
+  return _evaluateTransitionSnapshot(graph, id, transition, counts).unmet !=
+      null;
+}
+
 /// Evaluates [transition] for [id] read-only from [graph]'s current snapshot
 /// and [loopCounts], following [selectTransitionEdge]'s guard, gate, negation,
 /// crash, unknown-check, and loop-budget rules without invoking handlers.
