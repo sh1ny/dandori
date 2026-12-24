@@ -24,9 +24,6 @@ final RegExp validEvidenceFieldIdPattern = RegExp(
   r'^[a-z][A-Za-z0-9]*(?:-[a-z0-9]+)*$',
 );
 final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
-final RegExp _pathSegmentPattern = RegExp(
-  r'^([^\[]+)(?:\[(?:id=([^\]]+)|([0-9]+))\])?$',
-);
 final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
 const Set<String> _reservedMetadataFields = {
@@ -4138,31 +4135,43 @@ class _WorkflowCompiler {
     return found && node is YamlMapNode ? node : null;
   }
 
-  /// Follows [path] down from [start], selecting list members by ID or by
-  /// position, and returns the deepest node it reaches.
+  /// Follows [path] down from [start] and returns the deepest node it reaches.
+  /// Keys and IDs may contain dots or brackets, so each step takes the longest
+  /// name in the tree that the rest of the path starts with.
   ({YamlNode node, bool found}) _walk(YamlMapNode start, String path) {
     YamlNode node = start;
-    for (final segment in path.split('.')) {
-      final match = _pathSegmentPattern.firstMatch(segment);
-      final child = match != null && node is YamlMapNode
-          ? node[match[1]!]
-          : null;
-      if (child == null) return (node: node, found: false);
-      node = child;
-      final id = match![2];
-      final position = match[3];
-      if (id == null && position == null) continue;
-      final items = child is YamlListNode ? child.items : const <YamlNode>[];
-      final member = id != null
-          ? items.whereType<YamlMapNode>().where((item) {
-              final itemId = item['id'];
-              return itemId is YamlScalarNode && itemId.value == id;
-            }).firstOrNull
-          : items.elementAtOrNull(int.parse(position!));
-      if (member == null) return (node: node, found: false);
-      node = member;
+    var rest = path;
+    while (true) {
+      final children = switch (node) {
+        YamlMapNode(:final entries) => [
+          for (final entry in entries.entries) (entry.key, entry.value),
+        ],
+        YamlListNode(:final items) => [
+          for (final (index, item) in items.indexed) ...[
+            ('[$index]', item),
+            if (item case YamlMapNode(
+              entries: {'id': YamlScalarNode(:final value)},
+            ))
+              ('[id=$value]', item),
+          ],
+        ],
+        _ => const <(String, YamlNode)>[],
+      };
+      (String, YamlNode)? next;
+      for (final child in children) {
+        final name = child.$1;
+        if (rest.startsWith(name) &&
+            (rest.length == name.length || '.['.contains(rest[name.length])) &&
+            (next == null || name.length > next.$1.length)) {
+          next = child;
+        }
+      }
+      if (next == null) return (node: node, found: false);
+      node = next.$2;
+      rest = rest.substring(next.$1.length);
+      if (rest.isEmpty) return (node: node, found: true);
+      if (rest.startsWith('.')) rest = rest.substring(1);
     }
-    return (node: node, found: true);
   }
 
   void validateHandlersAndContracts(

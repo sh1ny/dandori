@@ -16,6 +16,10 @@ WorkflowModule _press(
   ],
 );
 
+Matcher diagnosed(String text) => throwsA(
+  isA<FormatException>().having((e) => e.message, 'message', contains(text)),
+);
+
 void main() {
   const format = 'kinds[id=chapter].formats[id=chapter-v1]';
   for (final (scope, path) in [
@@ -48,10 +52,22 @@ void main() {
     });
   }
 
-  // The step, its list and the patched value all start on different lines.
-  for (final (field, location) in [
-    ('steps[id=checking].roster[1].desk', 'team.yaml:8:'),
-    ('steps[id=checking].rosterTotal', 'fiction.yaml:25:'),
+  // The step, its roster and each named value start on different lines.
+  const list = """
+      - {id: a, desk: city}
+      - id: b.c
+        desk: 5
+      - id: "d[0]"
+        desk: 5""";
+  const map = """
+      city: Rome
+      desk: 5""";
+  for (final (roster, field, location) in [
+    (list, 'roster[3].desk', 'team.yaml:8:'),
+    (list, 'roster[id=b.c].desk', 'fiction.yaml:27:'),
+    (list, 'roster[id=d[0]].desk', 'fiction.yaml:29:'),
+    (list, 'rosterTotal', 'fiction.yaml:25:'),
+    (map, 'roster.desk', 'fiction.yaml:26:'),
   ])
     test('a decoder that reports $field points at $location', () async {
       const step =
@@ -62,7 +78,7 @@ void main() {
           project: source(
             '${chapter.replaceFirst(step, """  - id: checking
     roster:
-      - {id: a, desk: city}
+$roster
     formatRef: chapter-v1
     status: checking""")}modules: [press]\n',
           ),
@@ -71,7 +87,7 @@ void main() {
               ModuleScope.step,
               decode: (node) => Diagnostic(
                 location: node.location,
-                field: field,
+                field: 'steps[id=checking].$field',
                 rule: 'press.bad',
                 reason: 'Bad.',
                 repair: 'Fix it.',
@@ -79,20 +95,50 @@ void main() {
             ),
           ],
           patches: [
-            layer("""  - op: append
+            if (roster == list)
+              layer("""  - op: append
     path: "steps[id=checking].roster"
     value:
       id: b
       desk: 5"""),
           ],
         ),
-        throwsA(
-          isA<FormatException>().having(
-            (e) => e.message,
-            'message',
-            contains('[press.bad] $location'),
-          ),
-        ),
+        diagnosed('[press.bad] $location'),
       );
     });
+
+  // The bad key is on line 13, after every valid setting it could be taken for.
+  for (final key in [
+    'skill.typo',
+    'step.typo',
+    'attachments[0]',
+    'attachments[0].id',
+    'attachments[99999999999999999999999999999999]',
+    '[0]',
+    '.typo',
+    '',
+  ])
+    for (final (owner, indent) in [('reviewer', 6), ('attachment', 10)])
+      test(
+        'an unknown $owner key "$key" is reported on its own line',
+        () async {
+          await expectLater(
+            loadWorkflow(
+              patches: [
+                layer("""  - op: append
+    path: reviewers
+    value:
+      id: spare
+      skill: dandori-security
+      attachments:
+        - id: main
+          step: story-review
+          when: always
+${' ' * indent}"$key": 5"""),
+              ],
+            ),
+            diagnosed('[modules.unknown_field] team.yaml:13:'),
+          );
+        },
+      );
 }
