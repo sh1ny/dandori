@@ -312,17 +312,24 @@ void main() {
     expect(advice, isNot(other));
     await s.write('take', given, person: 'sam');
 
-    // An assignee does not help a step with approvals, so the advice is the
-    // same with and without one.
-    final approved = [
-      for (final assignee in [null, 'sam'])
-        await _sealed(
-          approvedYaml('assignee', owned: false),
-          assignee: assignee,
-        ).then((r) => r.$1.run(['approval-request', r.$2], code: 1)),
-    ].map(repair).toSet();
-    expect(approved, hasLength(1));
-    expect(approved, isNot(contains(advice)));
+    // An assignee does not help a step with approvals or one for the root
+    // owner. Both give the same advice, whoever runs them.
+    final o = Project(await _bind('root-owner', own, owned: false));
+    final item = await makeItem(o, 'article', parent: await create(o, 'CITY'));
+    final ownerless = {
+      repair(await o.write('take', item, person: 'sam', code: 1)),
+    };
+    for (final assignee in [null, 'sam']) {
+      final (t, id, _) = await _sealed(
+        approvedYaml('assignee', owned: false),
+        assignee: assignee,
+      );
+      ownerless
+        ..add(repair(await t.run(['approval-request', id], code: 1)))
+        ..add(repair(await t.write('take', id, person: 'sam', code: 1)));
+    }
+    expect(ownerless, hasLength(1));
+    expect(ownerless.intersection({advice, other}), isEmpty);
   });
 
   for (final (identity, agent, person, who, by, typed) in [

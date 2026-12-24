@@ -4186,9 +4186,9 @@ class DandoriEngine {
           field: 'person',
           rule: 'states.actor',
           reason: 'Unauthorized "${transition.action}": $actorError',
-          repair: nobody != null && graph.lacksAssignee(id, transition)
-              ? nobody.repair
-              : 'Run "${transition.action}" as an authorized actor.',
+          repair:
+              nobody?.repair ??
+              'Run "${transition.action}" as an authorized actor.',
         ),
       ]);
     }
