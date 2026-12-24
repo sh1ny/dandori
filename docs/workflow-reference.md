@@ -20,13 +20,15 @@ A patch has `schema`, `type` and `operations`. Each operation has `op` and `path
 
 | `op` | Target and `value` |
 | --- | --- |
-| `set` | Replace an existing scalar with one of the same type. `id`, `type` and `schema` are immutable. |
+| `set` | Replace an existing scalar with one of the same type. `id`, `type` and `schema` are immutable. The text below the table lists module settings where it can do more. |
 | `append` | Add a mapping with a new `id` to a supported ID list. The list can be omitted in the base. |
 | `remove` | Select one existing list member by ID. Omit `value`. |
 
 A patch cannot change `roles` or `modules`. Declare them in the complete workflow.
 
 A patch can append to the ID lists that schema 1 defines and to module fields declared with [`patchableIdList`](#patchable-id-lists), such as `reviewers`, each reviewer's `attachments`, `raiseRules` and a step's `choices`. Inside a `workflowFields` value or a `params` mapping, `append` works only if the list has the name of a schema 1 ID list, such as `checks`.
+
+For the single values that the shipped modules own, `set` can also add an omitted value or replace a scalar of the wrong type, including `null`. These are the step settings `selection`, `release`, `cycle` and `roundLimit`, a cycle's `rounds` and `legacyRounds`, `verdictRole`, `acceptanceMinimum` and the keys of `testLock`. The new value must have the type that the setting requires. `set` cannot replace a list or map, and it cannot create the step, cycle or other mapping that holds the value.
 
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
@@ -235,7 +237,11 @@ The shipped `default` module owns `reviewers`, `raiseRules`, the step settings `
 
 A value of another type, including `null`, fails with `modules.type`. A choice without `id` fails with `modules.missing_field`, and another key in it fails with `modules.unknown_field`. Each error gives the file and line of the bad value. For an unknown choice or release step, the line where the step is defined follows.
 
-A patch can `set` an omitted `selection` or `release`. The new value must be a string. Any other type fails at that operation, even if a later operation corrects it.
+A patch can `set` the `selection` or `release` of an existing step, also when the step omits it or holds a single value of the wrong type, including `null`. For example, it can change `selection: null` to `auto` or `release: false` to a valid step ID. It cannot replace a list or map. `append` and `remove` on these two settings fail with `modules.immutable`.
+
+The new value must be a string. Any other type fails at that operation, even if a later operation corrects it or removes the step. Dandori checks the string after all patches, so a later operation can still correct an unknown selection or step ID.
+
+Adding or repairing one of these settings can switch on review for the step. The step then has a review policy, so it needs the `cycles` module, a `cycle`, a `release` step and a reviewer with `when: always`. See [Modules](#modules). With `auto`, a submission can add reviewers. With `explicit`, each submission also gets the reviewers in the step's `choices`. To keep a setting omitted, do not `set` it.
 
 Each raise rule needs a unique workflow ID, a `kind` and a declared `level`. A `trigger` must name an entry of `triageTriggers`. Dandori checks every rule, including rules that no submission uses.
 
@@ -385,13 +391,15 @@ operations:
 
 Changes for existing modules and hosts:
 
-- A patch can no longer append to `reviewers`, `attachments`, `choices` or `raiseRules` inside a `workflowFields` value or another module's parameters. Before, the name alone was enough. Keep the list in the complete workflow, replace the member that contains it, or declare the field as a fragment with `patchableIdList`. `set` and `remove` still work inside `workflowFields` values.
+- A patch can no longer append to `reviewers`, `attachments`, `choices` or `raiseRules` inside a `workflowFields` value or another module's parameters. Before, the name alone was enough. The append fails even if a later operation removes the list. Keep the list in the complete workflow, replace the member that contains it, or declare the field as a fragment with `patchableIdList`. `set` and `remove` still work inside `workflowFields` values.
 - The shipped `default` module now declares `reviewers`, `raiseRules`, `selection`, `choices` and `release` as fragments. A module that copies its registration must copy `fragments` as well as `workflowFields`. Use `append` to add a reviewer. `set` on the whole `reviewers` field no longer works when the field is omitted or has another type.
-- The internal functions `composeEffectiveWorkflow`, when called without `modules`, and `applyPatchLayers`, when called without a fragment index, do not know which module fields are patchable. Pass `modules: []` to `composeEffectiveWorkflow` to use the shipped modules.
+- The internal functions `composeEffectiveWorkflow`, when called without `modules`, and `applyPatchLayers`, when called without a fragment index, do not know which module fields are patchable. Pass `modules: []` to `composeEffectiveWorkflow` to use the shipped modules, or pass the index of the selected modules to `applyPatchLayers`.
 - An invalid reviewer setting now reports the file and line of the bad value first. If the value names an unknown skill, step or rank, the line where the reviewer is defined follows.
-- Another module can now declare a workflow field named `raiseRules`, or step fields named `selection`, `choices` or `release`, if the workflow does not select `default`.
-- A callback that may read `default` settings now gets the `raiseRules`, `selection`, `choices` and `release` that the workflow sets. It got `null` before.
-- A Dart host that builds a `Workflow` sets the raise rules in `extensions['default']['raiseRules']`, as a list of maps with the YAML keys. Copy `levels` and `triageTriggers` too, because Dandori checks the rules against them.
+- Errors in raise rules and in `selection`, `choices` and `release` now have the codes listed in [Review policy](#review-policy). If a workflow has several faults, Dandori may now report a different one first. The operation at the start of a message is the last one applied, not always the cause.
+- Another module can now declare a workflow field named `raiseRules`, or step fields named `selection`, `choices` or `release`, if the workflow does not select `default`. The module decides what the field means. Changing the owner does not change existing records.
+- A callback that may read `default` settings now gets the `raiseRules`, `selection`, `choices` and `release` that the workflow sets, including empty lists. It got `null` before. Do not test these settings for `null` to find out whether `default` is selected. Declare the dependency in `depends` instead.
+- A Dart host that builds a `Workflow` sets the raise rules in `extensions['default']['raiseRules']`, as a list of maps with the YAML keys. A list in `scopedExtensions['default']['raiseRules']['']` takes precedence. Copy `levels` and `triageTriggers` too, because Dandori checks the rules against them, even if no guard uses the rules. A blank `level` or `trigger` fails even if one of those lists has an entry with that blank ID.
+- A host that copies a `Workflow` must copy both `extensions` and `scopedExtensions`.
 - The host sets the step settings in `scopedExtensions['default']`. The first key is the setting name and the second is the path `steps[id=ID]`. `choices` is a list of `{'id': ...}` maps. Dandori checks every supplied value, including `null`, when it validates the workflow. List each step with such a setting in `Workflow.steps` as well as in `KindSpec.stepsByStatus`. A path that names no step in `Workflow.steps` fails with `review.unknown_step`.
 
 ### Moved Dart model members

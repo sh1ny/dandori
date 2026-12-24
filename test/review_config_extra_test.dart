@@ -1,3 +1,4 @@
+import 'package:dandori/src/workflow.dart' show LevelSpec, TriageTriggerSpec;
 import 'package:dandori/src/workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 import 'support/planning.dart';
@@ -296,4 +297,74 @@ ${' ' * indent}"$key": 5"""),
       );
     },
   );
+
+  for (final (field, level, trigger) in [
+    ('level', ' ', 'harm'),
+    ('trigger', 'low', ' '),
+  ])
+    test('a blank $field is refused even if a spec has that ID', () async {
+      final runner = await loadWorkflow() as ConfiguredWorkflowRunner;
+      Workflow supply(String level, String trigger) => Workflow(
+        formatVersion: 1,
+        summaryMaxScalarLength: 240,
+        summaryFieldName: 'summary',
+        fieldOrder: const [],
+        cliChannel: 'cli',
+        bootstrapChannel: 'bootstrap',
+        createAction: 'create',
+        editAction: 'edit',
+        editSectionField: 'section',
+        importAction: 'import',
+        lockExtraFields: const [],
+        identityLockFields: const [],
+        evidenceFields: const {},
+        kinds: const {},
+        levels: const [
+          LevelSpec(id: 'low', rank: 1),
+          LevelSpec(id: ' ', rank: 2),
+        ],
+        triageTriggers: const [
+          TriageTriggerSpec(id: 'harm', minimumLevel: 'low'),
+          TriageTriggerSpec(id: ' ', minimumLevel: 'low'),
+        ],
+        extensions: {
+          'default': {
+            'raiseRules': [
+              {
+                'id': 'extra',
+                'kind': 'pluginBinding',
+                'level': level,
+                'trigger': trigger,
+              },
+            ],
+          },
+        },
+      );
+      runner.registry.validateWorkflow(supply('low', 'harm'));
+      expect(
+        () => runner.registry.validateWorkflow(supply(level, trigger)),
+        diagnosed('[review.invalid_raise_rule] raiseRules[id=extra]:'),
+      );
+    });
+
+  for (final (field, rest) in [
+    ('level', 'trigger: harm'),
+    ('trigger', 'level: high'),
+  ])
+    test('a blank $field in YAML is reported on its own line', () async {
+      await expectLater(
+        loadWorkflow(
+          patches: [
+            layer("""  - op: append
+    path: raiseRules
+    value:
+      id: extra
+      kind: pluginBinding
+      $field: " "
+      $rest""", 'edit.yaml'),
+          ],
+        ),
+        diagnosed('edit.yaml:9: [review.invalid_raise_rule] edit.yaml:7:'),
+      );
+    });
 }

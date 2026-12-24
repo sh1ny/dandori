@@ -855,19 +855,24 @@ Diagnostic? validateRaiseRules(Workflow workflow) {
   final triggers = {for (final t in workflow.triageTriggers) t.id};
   for (final rule in raiseRulesOf(workflow)) {
     final path = '$key[id=${rule.id}]';
-    Diagnostic unknown(String field, String label, String value) => Diagnostic(
+    // A Dart host can declare a level or trigger with a blank ID, so a blank
+    // reference is refused even if it resolves.
+    Diagnostic invalid(String field, String label, String value) => Diagnostic(
       location: path,
       field: '$path.$field',
       rule: 'review.invalid_raise_rule',
-      reason: 'Raise rule "${rule.id}" references unknown $label "$value".',
+      reason: value.trim().isEmpty
+          ? 'Raise rule "${rule.id}" has a blank $field.'
+          : 'Raise rule "${rule.id}" references unknown $label "$value".',
       repair: 'Set "$field" to a declared $label.',
     );
-    if (workflow.levelById(rule.level) == null) {
-      return unknown('level', 'level', rule.level);
+    final RaiseRuleSpec(:level, :trigger) = rule;
+    if (level.trim().isEmpty || workflow.levelById(level) == null) {
+      return invalid('level', 'level', level);
     }
-    final trigger = rule.trigger;
-    if (trigger != null && !triggers.contains(trigger)) {
-      return unknown('trigger', 'triage trigger', trigger);
+    if (trigger != null &&
+        (trigger.trim().isEmpty || !triggers.contains(trigger))) {
+      return invalid('trigger', 'triage trigger', trigger);
     }
   }
   return null;
