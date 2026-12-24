@@ -2,15 +2,16 @@
 format: 2
 id: "t-18e8db2c22422a0539de67f694858ec5"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Select waiting prerequisites and close the remaining lock imports"
 parent: "s-698181072017bef3c15071d999a91f0c"
 depends: ["t-7875a6a0d4bc4c600ca4158fb87055af"]
 design: ["p-b231681eeca32feb60a5f7092b291df2#context","p-b231681eeca32feb60a5f7092b291df2#decisions","p-b231681eeca32feb60a5f7092b291df2#modules","p-b231681eeca32feb60a5f7092b291df2#interactions","p-b231681eeca32feb60a5f7092b291df2#state","p-b231681eeca32feb60a5f7092b291df2#limits","p-b231681eeca32feb60a5f7092b291df2#verification","p-b231681eeca32feb60a5f7092b291df2#graph","p-b231681eeca32feb60a5f7092b291df2#split","p-b231681eeca32feb60a5f7092b291df2#changes"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-23T23:19:12Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-24T01:36:18Z"}
 complexity: "complex"
-seal: {"metadata":"f5920941004dd9df8df2fb001f6eab80886f4a27d52c7c1d26e0b9ceaf3247b3","structure":"fa7d30490f37a10f25296c8824c4edc517ec0629254cc97dc8fa86799b761295","Triage":"69cea933bc5a16c3e4975928e4b01753ec10c4f909866f1dba9b2e6b5ca4923a","Design detail":"83a58c1eb271b0b2eb99102ba85c2aa462d37764801ca51e796d25c568be346e","Work":"468d1781c5a5d64b37fd6f836fb7ce2580aba37a1a4151d4efdc387ae59c3d45","Acceptance":"1068b18ddab94205734be7f131f789ef3d3e2dd63306b332e2b2e25eade35113","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"fef8ffcd04339186ffb4ddeaf27f352e381b436fb76adaa1a9536a4dc4717d57","structure":"fa7d30490f37a10f25296c8824c4edc517ec0629254cc97dc8fa86799b761295","Triage":"69cea933bc5a16c3e4975928e4b01753ec10c4f909866f1dba9b2e6b5ca4923a","Design detail":"83a58c1eb271b0b2eb99102ba85c2aa462d37764801ca51e796d25c568be346e","Work":"468d1781c5a5d64b37fd6f836fb7ce2580aba37a1a4151d4efdc387ae59c3d45","Acceptance":"1068b18ddab94205734be7f131f789ef3d3e2dd63306b332e2b2e25eade35113","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Select waiting prerequisites and close the remaining lock imports
 

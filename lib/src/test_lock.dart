@@ -274,6 +274,23 @@ TransitionSpec? findTestLockTransition(KindSpec kindSpec) {
   return null;
 }
 
+/// Whether [transition], which seals a manifest, comes next for the unsealed
+/// unit [id]: its format locks tests, and the unit is in one of the
+/// transition's source statuses or blocked.
+bool isAwaitingTestLock(
+  GraphSnapshot graph,
+  String id,
+  TransitionSpec transition,
+) {
+  final kindSpec = graph.kindOf(id);
+  if (testLockPolicyOf(graph.workflow, kindSpec) == null ||
+      isTestLocked(graph, id)) {
+    return false;
+  }
+  final status = graph.statusOf(id);
+  return transition.from.contains(status) || status == kindSpec.blockedStatus;
+}
+
 /// Validates a configured test-lock directory (e.g. `test` or `test/unit`).
 String? validateTestLockDirectory(String directory) {
   if (directory.isEmpty) return 'directory must not be empty.';

@@ -1,6 +1,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'package:dandori/src/discovery.dart' show waitingTargetTransitionOf;
 import 'package:dandori/src/modules/default/shipped_modules.dart'
     show shippedDefaultModule;
 import 'package:dandori/src/test_lock.dart' show testLockStateOf;
@@ -14,6 +15,18 @@ GraphSnapshot _graph(Scene c, [Map<String, Fields> changes = const {}]) =>
       for (final row in c.s.store.rows)
         saved(change(row.item, fields: changes[idOf(row.item)] ?? const {})),
     ], c.s.runner.codec);
+
+Future<void> _workflow(Scene c, List<(String, String)> inserts) async {
+  var text = utf8.decode(bundledWorkflowBytes).replaceAll('\r\n', '\n');
+  for (final (anchor, added) in inserts) {
+    expect(anchor.allMatches(text), hasLength(1), reason: anchor);
+    text = text.replaceFirst(anchor, '$anchor$added');
+  }
+  c.s.runner = await loadWorkflow(
+    project: source(text, 'default.yaml'),
+    comparison: c.git,
+  );
+}
 
 void main() {
   test('a grant with a purpose still needs the lock setting', () async {
@@ -100,6 +113,59 @@ void main() {
         ),
       ),
     );
+  });
+
+  test(
+    'an unsealed unit outside the lock sources is not told to lock',
+    () async {
+      final c = await lockScene(child: false);
+      await _workflow(c, [
+        (
+          '\nsteps:\n',
+          '  - {id: story-v3-parked, formatRef: story-v3, status: parked}\n',
+        ),
+        (
+          '\ntransitions:\n',
+          '''
+  - id: story-v3-park
+    command: park
+    actor: author
+    suggest: false
+    edges: [{id: park-open, from: story-v3-open, to: story-v3-parked}]
+''',
+        ),
+      ]);
+      String? target() => waitingTargetTransitionOf(_graph(c), storyId)?.action;
+      expect(target(), 'lock-tests');
+      await c.s.write('park', storyId, agent: author);
+      expect(c.status, 'parked');
+      expect(target(), isNull);
+    },
+  );
+
+  test('a leaf whose own format locks tests is no waiting parent', () async {
+    final c = await lockScene();
+    await _workflow(c, [
+      (
+        '\n        initial: task-v2-open',
+        '\n        testLock: {directory: test, marker: PENDING}',
+      ),
+      (
+        '\ntransitions:\n',
+        '''
+  - id: task-v2-lock
+    command: lock-task
+    actor: author
+    suggest: false
+    requiredFields: [report]
+    guards: [{id: seal, name: testLockManifest}]
+    edges: [{id: seal-open, from: task-v2-open, to: task-v2-open, loop: test-locks}]
+''',
+      ),
+    ]);
+    expect(waitingTargetTransitionOf(_graph(c), first), isNull);
+    final next = data(await c.s.run(['next']));
+    expect(rows(next, 'parents').map((p) => p['id']), [storyId]);
   });
 
   test(
