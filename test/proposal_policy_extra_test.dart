@@ -76,6 +76,7 @@ Matcher _refuses(String path) => throwsA(
 
 const _hold = 'awaiting-code-acceptance';
 const _needs = 'needs-code-acceptance';
+const _restored = 'the status before the block';
 const _negatedFirst = [
   ('open', 'code-review', 'no-need'),
   ('open', _hold, null),
@@ -97,7 +98,7 @@ Future<Scene> _raised(
           '  - {op: remove, path: "transitions[id=change-v1-accept].guards[id=proposal-acceptance-policy]"}',
           '  - {op: append, path: gates, value: {id: no-need, checks: [{id: none, name: "!needsCodeAcceptance"}]}}',
           for (final (i, (from, to, gate)) in edges.indexed)
-            '  - {op: append, path: "$submit", value: {id: new-$i, from: change-v1-$from, to: change-v1-$to${gate == null ? '' : ', gates: [$gate]'}}}',
+            '  - {op: append, path: "$submit", value: {id: new-$i, from: change-v1-$from, ${to == _restored ? 'restoreBeforeBlock: true, loop: work-blocks' : 'to: change-v1-$to'}${gate == null ? '' : ', gates: [$gate]'}}}',
           for (final id in ['open-accept', 'open', 'fixing-accept', 'fixing'])
             '  - {op: remove, path: "$submit[id=from-$id]"}',
         ].join('\n'),
@@ -212,6 +213,39 @@ void main() {
       refused(await _checkMovedTo(c, wrong), 'code_review.acceptance_required');
     });
   }
+
+  test('a submission can restore the status before a block', () async {
+    final c = await _raised([
+      ('blocked', 'code-review', 'no-need'),
+      ('blocked', 'decision', 'no-need'),
+      ('blocked', _restored, null),
+      ('open', _hold, _needs),
+      ('open', 'code-review', null),
+    ], accepted: true);
+    await c.s.write('block', c.id, agent: c.implementer, reason: 'Waiting');
+    expect(c.status, 'blocked');
+    await c.submit();
+    expect(c.status, 'open');
+    await c.s.run(['check']);
+    refused(
+      await _checkMovedTo(c, 'decision'),
+      'code_review.acceptance_required',
+    );
+  });
+
+  test('check ignores the other checks on an edge', () async {
+    // The live gate never reaches the last edge. The record does not say so.
+    const other = 'below-acceptance-minimum';
+    final c = await _raised([
+      ('open', _hold, 'no-need'),
+      ('open', 'code-review', other),
+      ('open', 'decision', other),
+    ], accepted: false);
+    await c.submit();
+    expect(c.status, 'code-review');
+    final edited = await _checkMovedTo(c, 'decision');
+    expect(edited.code, 0, reason: edited.out);
+  });
 
   test('a withdrawn record may take an ungated edge to the old step', () async {
     final c = await _raised([

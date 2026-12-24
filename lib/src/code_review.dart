@@ -10,6 +10,7 @@ import 'checks.dart';
 import 'codec.dart';
 import 'comparison_scope.dart';
 import 'graph.dart';
+import 'graph_eval.dart' show matchEdgeForHistoryEvent;
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'release.dart';
@@ -1275,26 +1276,33 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
           .firstOrNull
           ?.toStatus;
       final events = (ctx.item.fields['history'] as List).cast<Fields>();
-      final from = events[ctx.position - 2]['to'];
+      final from = events[ctx.position - 2]['to'] as String;
+      final to = ctx.event['to'] as String;
+      final matched = matchEdgeForHistoryEvent(
+        transition: ctx.transition,
+        fromStatus: from,
+        toStatus: to,
+      );
       final open = <String>[];
       var skipped = false;
       for (final edge in ctx.transition.edges) {
-        final target = edge.toStatus;
-        if (target == null || edge.fromStatus != from) continue;
+        if (edge.fromStatus != from) continue;
+        // Integrity has checked where the restore edge it matched leads.
+        final target = edge.toStatus ?? (identical(edge, matched) ? to : null);
         final checks = checksOf(edge);
         if (checks.any((c) => isOwn(c) && c.negated)) {
           skipped = true;
           continue;
         }
         // The check chose this edge, directly or by closing a negated one.
-        if (skipped || checks.any(isOwn) || target == oldTarget) {
+        if (target != null &&
+            (skipped || checks.any(isOwn) || target == oldTarget)) {
           open.add(target);
         }
         // The record does not store what other checks said, so a later edge
         // stays open even if the live gate would never reach it.
         if (checks.every(isOwn)) break;
       }
-      final to = ctx.event['to'];
       final old = to == oldTarget && !st.leftOldTarget;
       if (oldTarget != null && !old && !open.contains(to)) {
         return Diagnostic(
