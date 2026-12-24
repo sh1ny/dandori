@@ -40,7 +40,8 @@ class ModuleField {
 /// - [fields] for a closed mapping directly under [key], or
 /// - [entryFields] for an open map whose entries are closed mappings with those
 ///   fields (e.g. `<key>.<entryId>.<field>`).
-/// Leave all three unset for an opaque non-patchable fragment.
+/// Leave all three unset for an opaque fragment. Patches cannot edit it unless
+/// it sets [patchableIdList].
 class ModuleFragment {
   const ModuleFragment({
     required this.scope,
@@ -48,6 +49,7 @@ class ModuleFragment {
     this.scalar,
     this.fields = const {},
     this.entryFields = const {},
+    this.patchableIdList = false,
     this.depends = const [],
     required this.decode,
     this.validate,
@@ -58,6 +60,11 @@ class ModuleFragment {
   final ModuleField? scalar;
   final Map<String, ModuleField> fields;
   final Map<String, ModuleField> entryFields;
+
+  /// Lets patches edit this field and everything inside it with the generic
+  /// `set`, `append` and `remove` operations. Cannot be combined with [scalar],
+  /// [fields] or [entryFields]. [decode] checks the patched result.
+  final bool patchableIdList;
 
   /// IDs of the modules this field needs when a workflow supplies it.
   final List<String> depends;
@@ -323,6 +330,12 @@ Map<ModuleScope, Map<String, ModuleFragmentBinding>> buildModuleFragmentIndex(
       final prefix = locationPrefix == null ? '' : '$locationPrefix: ';
       throw FormatException(
         '$prefix[modules.invalid_fragment] Fragment "${fragment.key}" in module "$moduleId" may declare at most one of scalar, fields, or entryFields.',
+      );
+    }
+    if (fragment.patchableIdList && shapeCount > 0) {
+      final prefix = locationPrefix == null ? '' : '$locationPrefix: ';
+      throw FormatException(
+        '$prefix[modules.invalid_fragment] Fragment "${fragment.key}" in module "$moduleId" cannot combine patchableIdList with scalar, fields, or entryFields.',
       );
     }
     final coreKeys = coreKeysByScope[fragment.scope] ?? const <String>{};

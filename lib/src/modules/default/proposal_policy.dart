@@ -8,8 +8,8 @@ import '../../core/modules.dart';
 import '../../core/workflow.dart';
 import '../../graph.dart';
 import '../../integrity.dart';
-import '../../triage.dart' show defaultModuleId;
 import '../../types.dart';
+import 'review_config.dart' show defaultModuleId;
 
 const String acceptanceMinimumKey = 'acceptanceMinimum';
 

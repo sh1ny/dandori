@@ -247,7 +247,6 @@ final List<RegisteredPrimeRule> _shippedDefaultPrimeRules = [
 
 final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   id: 'default',
-  workflowFields: const {'reviewers': parseReviewersWorkflowField},
   fragments: [
     ...shippedDefaultFragments,
     testLockFragment,
@@ -256,10 +255,12 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
   internalWorkflowValidators: [
+    (workflow, _) => validateStepSettings(workflow),
     validateReviewersAndPolicy,
     (workflow, _) => validateVerdictRoleUniqueness(workflow),
     (workflow, _) => validateTestLockBindings(workflow),
     (workflow, _) => validateAcceptanceMinimums(workflow),
+    (workflow, _) => validateRaiseRules(workflow),
   ],
   internalDescriptions: _shippedDefaultDescriptions,
   internalPrimeRules: _shippedDefaultPrimeRules,

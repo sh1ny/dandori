@@ -12,6 +12,7 @@ import 'store.dart'
     show storeDirName, storeIndexFileName, storeLockFileName, storePlansDirName;
 import 'types.dart';
 import 'core/workflow.dart';
+import 'modules/default/review_config.dart';
 
 const int _maxDiffEditDistance = 4000;
 const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';
@@ -478,7 +479,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> _compareCodeTrees({
     int rankOfLevel(String levelId) =>
         effectiveLevelRanks[levelId] ?? maxRuleRank;
 
-    for (final rule in raiseRules ?? workflow.raiseRules) {
+    for (final rule in raiseRules ?? raiseRulesOf(workflow)) {
       final ruleRank = rankOfLevel(rule.level);
       switch (rule.kind) {
         case 'changedLines':

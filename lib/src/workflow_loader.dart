@@ -115,7 +115,6 @@ const Set<String> _workflowTopLevelKeys = {
   'triageTriggers',
   'designProfiles',
   'ratingScales',
-  'raiseRules',
   'kinds',
   'steps',
   'gates',
@@ -168,9 +167,6 @@ const Set<String> _stepKeys = {
   'terminal',
   'role',
   'skill',
-  'selection',
-  'choices',
-  'release',
   'triggers',
 };
 
@@ -259,17 +255,6 @@ const Set<String> _readCommandKeys = {
   'step',
   'options',
   'actorRole',
-};
-const Set<String> _stepChoiceKeys = {'id'};
-const Set<String> _raiseRuleKeys = {
-  'id',
-  'kind',
-  'level',
-  'threshold',
-  'segments',
-  'paths',
-  'literal',
-  'trigger',
 };
 const Set<String> _importKeys = {'steps', 'actor', 'requiredFields'};
 const Set<String> _editRuleKeys = {
@@ -1365,6 +1350,11 @@ class _WorkflowCompiler {
             .firstOrNull;
         final badNode = node is YamlMapNode && badKey != null
             ? node[badKey]
+            : binding.fragment.patchableIdList &&
+                  node != null &&
+                  named != null &&
+                  named.startsWith(fullPath)
+            ? _deepestNode(node, named.substring(fullPath.length))
             : null;
         final at = badNode?.location ?? location;
         final diagLoc = decoded.location == location
@@ -2713,31 +2703,6 @@ class _WorkflowCompiler {
           'Step "$id" references unknown skill "$skillId".',
         );
       }
-      final selection = _optString(smap, 'selection');
-      if (selection != null &&
-          selection != 'default' &&
-          selection != 'explicit' &&
-          selection != 'auto') {
-        _fail(
-          smap['selection']!,
-          'Step "$id" selection "$selection" must be "default", "explicit", or "auto".',
-        );
-      }
-      final choices = <String>[];
-      final seenChoices = <String>{};
-      final choicesNode = _optList(smap, 'choices');
-      if (choicesNode != null) {
-        for (final cItem in choicesNode.items) {
-          final cmap = _asMap(cItem, 'step "$id" choice');
-          _checkClosedKeys(cmap, _stepChoiceKeys, 'step "$id" choice');
-          final cid = _reqId(cmap, 'id', 'step "$id" choice');
-          if (!seenChoices.add(cid)) {
-            _fail(cmap, 'Duplicate choice "$cid" on step "$id".');
-          }
-          choices.add(cid);
-        }
-      }
-      final release = _optString(smap, 'release');
       final parsedTriggers = _parseTriggers(
         smap,
         allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
@@ -2750,9 +2715,6 @@ class _WorkflowCompiler {
         terminal: terminal,
         role: role,
         skill: skillId,
-        selection: selection,
-        choices: List<String>.unmodifiable(choices),
-        release: release,
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
@@ -2764,137 +2726,6 @@ class _WorkflowCompiler {
       );
       stepsById[id] = ps;
       stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
-    }
-
-    // Validate step release references and parse reviewers + raiseRules.
-    for (final ps in stepsById.values) {
-      final releaseId = ps.spec.release;
-      if (releaseId != null) {
-        final target = stepsById[releaseId];
-        if (target == null || target.spec.formatRef != ps.spec.formatRef) {
-          _fail(
-            ps.node['release']!,
-            'Step "${ps.spec.id}" release "$releaseId" must reference a step in format "${ps.spec.formatRef}".',
-          );
-        }
-      }
-    }
-
-    final raiseRules = <RaiseRuleSpec>[];
-    final seenRaiseRuleIds = <String>{};
-    final raiseRulesNode = _optList(root, 'raiseRules');
-    if (raiseRulesNode != null) {
-      for (final item in raiseRulesNode.items) {
-        final rmap = _asMap(item, 'raiseRule');
-        _checkClosedKeys(rmap, _raiseRuleKeys, 'raiseRule');
-        final id = _reqId(rmap, 'id', 'raiseRule');
-        if (!seenRaiseRuleIds.add(id)) {
-          _fail(rmap, 'Duplicate raiseRule ID "$id".');
-        }
-        final kindNode = rmap['kind'];
-        final kind = _reqString(rmap, 'kind');
-        if (kind != 'changedLines' &&
-            kind != 'pathSegment' &&
-            kind != 'exactPath' &&
-            kind != 'addedText' &&
-            kind != 'pluginBinding') {
-          _fail(kindNode!, 'raiseRule "$id" has unsupported kind "$kind".');
-        }
-        final levelNode = rmap['level'];
-        final level = _reqString(rmap, 'level');
-        if (!levelsById.containsKey(level)) {
-          _fail(
-            levelNode!,
-            'raiseRule "$id" references unknown level "$level".',
-          );
-        }
-        final thresholdNode = rmap['threshold'];
-        final threshold = _optInt(rmap, 'threshold');
-        if (kind == 'changedLines') {
-          if (threshold == null || threshold <= 0) {
-            _fail(
-              thresholdNode ?? rmap,
-              'raiseRule "$id" of kind "changedLines" requires a positive integer threshold.',
-            );
-          }
-        } else if (threshold != null) {
-          _fail(
-            thresholdNode!,
-            'raiseRule "$id" of kind "$kind" cannot declare threshold.',
-          );
-        }
-        final segmentsNode = _optList(rmap, 'segments');
-        var segments = const <String>[];
-        if (kind == 'pathSegment') {
-          if (segmentsNode == null || segmentsNode.items.isEmpty) {
-            _fail(
-              segmentsNode ?? rmap,
-              'raiseRule "$id" of kind "pathSegment" requires a non-empty segments list.',
-            );
-          }
-          segments = List<String>.unmodifiable(
-            _stringList(segmentsNode, 'raiseRule "$id" segments', unique: true),
-          );
-        } else if (segmentsNode != null) {
-          _fail(
-            segmentsNode,
-            'raiseRule "$id" of kind "$kind" cannot declare segments.',
-          );
-        }
-        final pathsNode = _optList(rmap, 'paths');
-        var paths = const <String>[];
-        if (kind == 'exactPath') {
-          if (pathsNode == null || pathsNode.items.isEmpty) {
-            _fail(
-              pathsNode ?? rmap,
-              'raiseRule "$id" of kind "exactPath" requires a non-empty paths list.',
-            );
-          }
-          paths = List<String>.unmodifiable(
-            _stringList(pathsNode, 'raiseRule "$id" paths', unique: true),
-          );
-        } else if (pathsNode != null) {
-          _fail(
-            pathsNode,
-            'raiseRule "$id" of kind "$kind" cannot declare paths.',
-          );
-        }
-        final literalNode = rmap['literal'];
-        final literal = _optString(rmap, 'literal');
-        if (kind == 'addedText') {
-          if (literal == null) {
-            _fail(
-              rmap,
-              'raiseRule "$id" of kind "addedText" requires a literal.',
-            );
-          }
-        } else if (literal != null) {
-          _fail(
-            literalNode!,
-            'raiseRule "$id" of kind "$kind" cannot declare literal.',
-          );
-        }
-        final triggerNode = rmap['trigger'];
-        final trigger = _optString(rmap, 'trigger');
-        if (trigger != null && !seenTriageTriggers.contains(trigger)) {
-          _fail(
-            triggerNode!,
-            'raiseRule "$id" references unknown triageTrigger "$trigger".',
-          );
-        }
-        raiseRules.add(
-          RaiseRuleSpec(
-            id: id,
-            kind: kind,
-            threshold: threshold,
-            segments: segments,
-            paths: paths,
-            literal: literal,
-            trigger: trigger,
-            level: level,
-          ),
-        );
-      }
     }
 
     // Validate format step references (initial, bootstrapInitials, canHaveChildrenIn, import, editRules, readSteps).
@@ -3930,7 +3761,6 @@ class _WorkflowCompiler {
       triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
       designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
-      raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
       policySources: List<({String name, String sha256})>.unmodifiable(
         policySources,
       ),
@@ -4099,6 +3929,15 @@ class _WorkflowCompiler {
           final message =
               '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}';
           final field = diag.field;
+          // A full path names a bad value, which leads its definition.
+          if (field != null && field.startsWith('${diag.location}.')) {
+            final end = field.lastIndexOf('.');
+            final holder = _definitionNode(field.substring(0, end));
+            _fail(
+              holder?[field.substring(end + 1)] ?? holder ?? node,
+              '[${diag.rule}] ${node.location}: field "$field": ${diag.reason} Repair: ${diag.repair}',
+            );
+          }
           // A format spans many lines, so point at the setting inside it.
           if (diag.location.contains('.') &&
               field != null &&
@@ -4132,6 +3971,43 @@ class _WorkflowCompiler {
       node = found;
     }
     return node;
+  }
+
+  /// Returns the deepest node that [path], such as `[1].desk`, reaches inside
+  /// [value]. Keys and IDs may contain dots or brackets, so each step takes the
+  /// longest name in the document that the rest of the path starts with.
+  YamlNode _deepestNode(YamlNode value, String path) {
+    var node = value;
+    var rest = path;
+    while (true) {
+      final children = switch (node) {
+        YamlMapNode(:final entries) => [
+          for (final entry in entries.entries) ('.${entry.key}', entry.value),
+        ],
+        YamlListNode(:final items) => [
+          for (final (index, item) in items.indexed) ...[
+            ('[$index]', item),
+            if (item case YamlMapNode(
+              entries: {'id': YamlScalarNode(value: final String id)},
+            ))
+              ('[id=$id]', item),
+          ],
+        ],
+        _ => const <(String, YamlNode)>[],
+      };
+      (String, YamlNode)? next;
+      for (final child in children) {
+        final name = child.$1;
+        if (rest.startsWith(name) &&
+            (rest.length == name.length || '.['.contains(rest[name.length])) &&
+            (next == null || name.length > next.$1.length)) {
+          next = child;
+        }
+      }
+      if (next == null) return node;
+      node = next.$2;
+      rest = rest.substring(next.$1.length);
+    }
   }
 
   void validateHandlersAndContracts(

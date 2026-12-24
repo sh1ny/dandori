@@ -13,8 +13,11 @@ import '../../json_strict.dart';
 import '../../triage.dart';
 import '../../types.dart';
 import '../../core/workflow.dart';
+import 'cycles.dart';
 import 'open_questions.dart';
 import 'proposal_policy.dart';
+import 'review_config.dart' show transitionVerdictRoleOf;
+import 'verdict_role.dart' show VerdictRole;
 
 const String reviewStateKey = 'review';
 const String reviewCycleStateKey = 'reviewCycle';

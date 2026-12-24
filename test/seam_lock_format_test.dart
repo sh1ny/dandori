@@ -195,7 +195,6 @@ void main() {
         gates: w.gates,
         skills: w.skills,
         levels: w.levels,
-        raiseRules: w.raiseRules,
         extensions: w.extensions,
         scopedExtensions: {
           ...w.scopedExtensions,
