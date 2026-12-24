@@ -12,6 +12,9 @@ import 'types.dart';
 import 'core/workflow.dart';
 
 final RegExp _idPrefixPattern = RegExp(r'^(?:([a-z])-)?([0-9a-f]{8,32})$');
+
+/// Matches a value that a shell reads as one word without quotes.
+final RegExp safeShellTokenPattern = RegExp(r'^[A-Za-z0-9_./:@=+-]+$');
 final RegExp _wordSplitPattern = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
 
 class ResolutionFailure {
@@ -397,6 +400,7 @@ bool isTaskReady(GraphSnapshot graph, String id) {
     final ancKind = graph.kindOf(ancestorId);
     if (!ancKind.isLive(graph.statusOf(ancestorId))) return false;
   }
+  if (graph.refusalForEveryone(id, transition) != null) return false;
 
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
@@ -813,6 +817,17 @@ typedef _TransitionSnapshotEvaluation = ({
   String? definiteTargetStatus,
 });
 
+/// Whether `show` would call [transition] on [id] not ready yet.
+bool waitsOn(GraphSnapshot graph, String id, TransitionSpec transition) {
+  final counts = countCommittedLoopCrossings(
+    graph.byId[id]!.item,
+    graph.workflow,
+    graph.kindOf(id),
+  );
+  return _evaluateTransitionSnapshot(graph, id, transition, counts).unmet !=
+      null;
+}
+
 /// Evaluates [transition] for [id] read-only from [graph]'s current snapshot
 /// and [loopCounts], following [selectTransitionEdge]'s guard, gate, negation,
 /// crash, unknown-check, and loop-budget rules without invoking handlers.
@@ -825,9 +840,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
   final kindSpec = graph.kindOf(id);
   final status = graph.statusOf(id);
   final replay = graph.replays[id];
-  var needsTerminal = transition.approvals.any(
-    (a) => a.provider == graph.workflow.terminalApprovalProvider,
-  );
+  // A write on an external channel skips every terminal prompt.
+  final usesTerminal = graph.hintedChannelFor(id, transition) == null;
+  var needsTerminal =
+      usesTerminal &&
+      transition.approvals.any(
+        (a) => a.provider == graph.workflow.terminalApprovalProvider,
+      );
   var conditional = false;
   Diagnostic? undeclaredRead;
   _TransitionSnapshotEvaluation result(
@@ -843,10 +862,13 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
     definiteTargetStatus: target,
   );
 
+  final nobody = graph.refusalForEveryone(id, transition);
+  if (nobody != null) return result(nobody, guardFailed: true);
+
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.requiresInteractiveTerminal) {
-      needsTerminal = true;
+      needsTerminal = usesTerminal;
       continue;
     }
     if (reg.snapshot != null) {
@@ -923,7 +945,7 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
         }
         final reg = graph.registry.lookup(checkRef.name);
         if (reg.requiresInteractiveTerminal) {
-          needsTerminal = true;
+          needsTerminal = usesTerminal;
           continue;
         }
         if (reg.snapshot == null) {
@@ -1096,13 +1118,7 @@ NextGuidanceChoice selectNextGuidanceChoice(GraphSnapshot graph, String id) {
     graph.workflow,
     kindSpec,
   );
-  final rawCandidates = [
-    for (final t in kindSpec.effectiveTransitions)
-      if (t.from.contains(status) &&
-          t.suggest &&
-          !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
-        t,
-  ];
+  final rawCandidates = _suggestedFrom(graph, id, status, loopCounts);
 
   final candidates = <NextTransitionCandidate>[];
   for (final transition in rawCandidates) {
@@ -1189,9 +1205,9 @@ bool _isBlockedForMissingChildren({
   return true;
 }
 
-/// Computes the suggested next guidance text and runnable direct-person
-/// command purely from the workflow's transition table, actor roles, evidence
-/// field options, and check registry.
+/// Computes the suggested next guidance text and runnable command purely from
+/// the workflow's transition table, actor roles, evidence field options, and
+/// check registry. The command is null when nobody can run the next step.
 ({String text, String? command, Diagnostic? warning})
 computeNextGuidanceDetails(GraphSnapshot graph, String id) {
   final stored = graph.byId[id]!;
@@ -1215,16 +1231,16 @@ computeNextGuidanceDetails(GraphSnapshot graph, String id) {
   final viable = choice.firstViable;
   if (viable != null) {
     final transition = viable.transition;
-    final person = suggestedPersonForRole(graph, id, transition.actor);
     final command = formatTransitionCommand(
       graph: graph,
       id: id,
       transition: transition,
       revision: stored.revision,
-    );
+    )!;
     final formatted = _formatTransitionGuidance(
       role: transition.actor,
-      person: person,
+      person: _suggestedPersonFor(graph, id, transition),
+      creator: graph.exactCreatorFor(id, transition),
       command: command,
       needsTerminal: viable.needsTerminal,
     );
@@ -1235,16 +1251,19 @@ computeNextGuidanceDetails(GraphSnapshot graph, String id) {
 
   final blocked = choice.firstBlocked!;
   final transition = blocked.transition;
-  final person = suggestedPersonForRole(graph, id, transition.actor);
   final command = formatTransitionCommand(
     graph: graph,
     id: id,
     transition: transition,
     revision: stored.revision,
   );
+  if (command == null) {
+    return (text: blocked.unmet!.reason, command: null, warning: null);
+  }
   final formatted = _formatTransitionGuidance(
     role: transition.actor,
-    person: person,
+    person: _suggestedPersonFor(graph, id, transition),
+    creator: graph.exactCreatorFor(id, transition),
     command: command,
     needsTerminal: blocked.needsTerminal,
   );
@@ -1286,10 +1305,14 @@ String computeNextGuidance(GraphSnapshot graph, String id) =>
 String _formatTransitionGuidance({
   required ActingRole role,
   required String person,
+  required ActorPair? creator,
   required String command,
   required bool needsTerminal,
 }) {
   final terminalNote = needsTerminal ? '; must confirm at a terminal' : '';
+  if (creator != null) {
+    return '${role.label} only (${describeCreator(creator)}$terminalNote): $command';
+  }
   return switch (role.identity) {
     ActorIdentity.rootOwner =>
       '${role.title}-only ($person; --agent is forbidden$terminalNote): $command',
@@ -1308,32 +1331,65 @@ String _formatTransitionGuidance({
   };
 }
 
-String suggestedPersonForRole(
+/// The arguments a hinted command needs to approve on external [channel].
+List<String> approvalChannelArguments(String channel) => [
+  '--approval-channel',
+  channel,
+  '--approval-ref',
+  approvalRefPlaceholder,
+];
+
+const String approvalRefPlaceholder = '<reference>';
+
+/// How a hint names the only [creator] who may act.
+String describeCreator(ActorPair creator) => creator.agent == null
+    ? '${creator.person}; --agent is forbidden'
+    : '${creator.person} through agent ${jsonEncode(creator.agent)}';
+
+/// The person a hint for [transition] on [id] can name, or null when it has to
+/// print a placeholder.
+String? _namedPersonFor(
   GraphSnapshot graph,
   String id,
-  ActingRole role,
-) => switch (role.identity) {
-  ActorIdentity.any || ActorIdentity.directPerson => role.placeholder,
-  ActorIdentity.creatorPair =>
-    graph.replays[id]?.createAuthor?.person ?? role.placeholder,
-  ActorIdentity.rootOwner ||
-  ActorIdentity.creatorOrOwner => graph.effectiveOwnerOf(id),
+  TransitionSpec transition,
+) => switch (transition.actor.identity) {
+  ActorIdentity.any ||
+  ActorIdentity.directPerson => graph.terminalApproverFor(id, transition),
+  ActorIdentity.creatorPair => graph.replays[id]?.createAuthor?.person,
+  ActorIdentity.rootOwner => graph.effectiveOwnerOf(id),
+  ActorIdentity.creatorOrOwner =>
+    graph.effectiveOwnerOf(id) ?? graph.exactCreatorFor(id, transition)?.person,
   ActorIdentity.effectiveAssignee => graph.effectiveAssigneeOf(id),
 };
 
-String formatTransitionCommand({
+String _suggestedPersonFor(
+  GraphSnapshot graph,
+  String id,
+  TransitionSpec transition,
+) => _namedPersonFor(graph, id, transition) ?? transition.actor.placeholder;
+
+/// The command that runs [transition] on [id], or null when nobody can run it.
+String? formatTransitionCommand({
   required GraphSnapshot graph,
   required String id,
   required TransitionSpec transition,
   required String revision,
 }) {
-  final person = suggestedPersonForRole(graph, id, transition.actor);
+  if (graph.refusalForEveryone(id, transition) != null) return null;
+  final person = _namedPersonFor(graph, id, transition);
+  final quoted =
+      person != null &&
+      graph.quotesNamesFor(id, transition) &&
+      !safeShellTokenPattern.hasMatch(person);
+  final creator = graph.exactCreatorFor(id, transition);
+  final channel = graph.hintedChannelFor(id, transition);
   final parts = <String>[
     'dandori',
     transition.action,
     id,
     '--person',
-    person,
+    quoted ? jsonEncode(person) : person ?? transition.actor.placeholder,
+    if (creator?.agent case final agent?) ...['--agent', jsonEncode(agent)],
     '--revision',
     revision,
   ];
@@ -1344,6 +1400,7 @@ String formatTransitionCommand({
       parts.add(spec.placeholder ?? fieldName.toUpperCase());
     }
   }
+  if (channel != null) parts.addAll(approvalChannelArguments(channel));
   return parts.join(' ');
 }
 
@@ -1418,7 +1475,7 @@ String renderItemPlain(
   buffer.writeln('ID: $id');
   buffer.writeln('Kind: ${item.fields['kind']}');
   buffer.writeln('Status: ${item.fields['status']}');
-  buffer.writeln('Assignee: ${context['assignee']}');
+  buffer.writeln('Assignee: ${context['assignee'] ?? 'none'}');
   buffer.writeln('Revision: ${payload['revision']}');
   appendPlainModuleDescriptions(
     buffer: buffer,
@@ -1603,7 +1660,7 @@ class _NoReadyAccumulator {
     TaskReadinessResult res,
   ) {
     final kindSpec = graph.kindOf(id);
-    final act = kindSpec.activationTransition;
+    final act = graph.activationOf(id);
     if (act == null) return;
     hasAnyExecutable = true;
     final status = graph.statusOf(id);
@@ -1655,7 +1712,7 @@ class _NoReadyAccumulator {
     String? person,
   }) {
     final kindSpec = graph.kindOf(id);
-    final act = kindSpec.activationTransition;
+    final act = graph.activationOf(id);
     if (act == null) return;
     hasAnyExecutable = true;
     final status = graph.statusOf(id);
@@ -1684,7 +1741,7 @@ class _NoReadyAccumulator {
         if (eval.definiteTargetStatus != null &&
             eval.definiteTargetStatus != kindSpec.activeStatus) {
           _recordRefusal(index, 'Open item "$id" is not ready.');
-        } else if (person != null && graph.effectiveAssigneeOf(id) != person) {
+        } else if (graph.isAssignedToOther(id, person)) {
           readyForOther = true;
         }
         return;
@@ -1768,7 +1825,7 @@ selectNextReadyTaskAsync(
   for (var index = 0; index < graph.orderedIds.length; index++) {
     final id = graph.orderedIds[index];
     if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-    if (person != null && graph.effectiveAssigneeOf(id) != person) continue;
+    if (graph.isAssignedToOther(id, person)) continue;
     final res = await evaluateTaskReadiness(graph, id);
     if (res.error != null) {
       return (id: null, error: res.error, noReadySummary: null);
@@ -1784,6 +1841,7 @@ selectNextReadyTaskAsync(
 typedef ParentGuidance = ({
   Map<String, Object?> data,
   ActingRole actorRole,
+  ActorPair? creator,
   Diagnostic? warning,
 });
 
@@ -1835,19 +1893,14 @@ TransitionSpec? waitingTargetTransitionOf(GraphSnapshot graph, String id) {
     kindSpec,
   );
   return status == kindSpec.blockedStatus
-      ? _completionTransitionOf(kindSpec)
-      : (_nextSuggestedTransitionFrom(
-              graph.workflow,
-              kindSpec,
-              status,
-              loopCounts,
-            ) ??
-            _completionTransitionOf(kindSpec));
+      ? _completionTransitionOf(graph, id)
+      : (_suggestedFrom(graph, id, status, loopCounts).firstOrNull ??
+            _completionTransitionOf(graph, id));
 }
 
 /// Builds completion guidance and its bound [ActingRole] for [id] if it is a
 /// live parent whose children are all closed and that declares a completion
-/// transition; otherwise returns null.
+/// transition somebody can run; otherwise returns null.
 ParentGuidance? buildWaitingParentGuidanceDetails(
   GraphSnapshot graph,
   String id,
@@ -1859,13 +1912,14 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
   final status = graph.statusOf(id);
   final stored = graph.byId[id]!;
 
-  final responsible = suggestedPersonForRole(graph, id, targetTransition.actor);
+  final responsible = _suggestedPersonFor(graph, id, targetTransition);
   final command = formatTransitionCommand(
     graph: graph,
     id: id,
     transition: targetTransition,
     revision: stored.revision,
   );
+  if (command == null) return null;
 
   String? prerequisite;
   Diagnostic? warning;
@@ -1907,7 +1961,12 @@ ParentGuidance? buildWaitingParentGuidanceDetails(
     id: id,
     target: ModuleTarget.waiting,
   );
-  return (data: data, actorRole: targetTransition.actor, warning: warning);
+  return (
+    data: data,
+    actorRole: targetTransition.actor,
+    creator: graph.exactCreatorFor(id, targetTransition),
+    warning: warning,
+  );
 }
 
 /// Builds completion guidance for [id] if it is a live parent whose children
@@ -1991,7 +2050,10 @@ String renderParentGuidancePlain(
   final person = parent['person'] as String;
   final command = parent['command'] as String;
   final prereq = parent['prerequisite'] as String?;
-  final roleNote = _formatActorRoleSummary(guidance.actorRole, person);
+  final creator = guidance.creator;
+  final roleNote = creator == null
+      ? _formatActorRoleSummary(guidance.actorRole, person)
+      : '${guidance.actorRole.label} only (${describeCreator(creator)})';
   buffer.writeln(
     '$indent- ${parent['title']} (${parent['id']}, ${parent['kind']}, revision: ${parent['revision']}), $roleNote',
   );
@@ -2063,29 +2125,25 @@ bool _isTransitionLoopExhausted(
   return true;
 }
 
-TransitionSpec? _nextSuggestedTransitionFrom(
-  Workflow workflow,
-  KindSpec kindSpec,
+List<TransitionSpec> _suggestedFrom(
+  GraphSnapshot graph,
+  String id,
   String status,
   Map<String, int> loopCounts,
-) {
-  for (final transition in kindSpec.effectiveTransitions) {
-    if (transition.suggest &&
-        transition.from.contains(status) &&
-        !_isTransitionLoopExhausted(workflow, transition, status, loopCounts)) {
-      return transition;
-    }
-  }
-  return null;
-}
+) => graph.runnable(id, [
+  for (final t in graph.kindOf(id).effectiveTransitions)
+    if (t.from.contains(status) &&
+        t.suggest &&
+        !_isTransitionLoopExhausted(graph.workflow, t, status, loopCounts))
+      t,
+]);
 
-TransitionSpec? _completionTransitionOf(KindSpec kindSpec) {
-  final done = kindSpec.doneStatus;
-  if (done == null) return null;
-  for (final transition in kindSpec.effectiveTransitions) {
-    if (transition.targetStatuses.contains(done)) return transition;
-  }
-  return null;
+TransitionSpec? _completionTransitionOf(GraphSnapshot graph, String id) {
+  final kindSpec = graph.kindOf(id);
+  return graph.runnable(id, [
+    for (final t in kindSpec.effectiveTransitions)
+      if (t.targetStatuses.contains(kindSpec.doneStatus)) t,
+  ]).firstOrNull;
 }
 
 String _explainNoReadyTask(
@@ -2100,9 +2158,7 @@ String _explainNoReadyTask(
     for (var index = 0; index < graph.orderedIds.length; index++) {
       final id = graph.orderedIds[index];
       if (planId != null && !graph.isInPlanSubtree(id, planId)) continue;
-      if (previewSummary != null &&
-          person != null &&
-          graph.effectiveAssigneeOf(id) == person) {
+      if (previewSummary != null && !graph.isAssignedToOther(id, person)) {
         continue;
       }
       acc.recordSnapshot(graph, index, id, person: person);

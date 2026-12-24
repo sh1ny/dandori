@@ -1048,10 +1048,10 @@ class DandoriEngine {
 
     final kindSpec = graph.kindOf(id);
     final status = graph.statusOf(id);
-    final matching = [
+    final matching = graph.runnable(id, [
       for (final t in kindSpec.effectiveTransitions)
         if (t.from.contains(status) && t.approvals.isNotEmpty) t,
-    ];
+    ]);
     if (matching.length != 1) {
       return _errorResult(
         code: 1,
@@ -1069,6 +1069,10 @@ class DandoriEngine {
     }
 
     final transition = matching.single;
+    final nobody = graph.refusalForEveryone(id, transition);
+    if (nobody != null) {
+      return _errorResult(code: 1, json: args.json, diagnostics: [nobody]);
+    }
     final requestedChannel = args.options['approval-channel'];
     final binding = requestedChannel != null
         ? transition.approvalById(requestedChannel)
@@ -4167,6 +4171,7 @@ class DandoriEngine {
       ]);
     }
 
+    final nobody = graph.refusalForEveryone(id, transition);
     final actorError = checkActorRole(
       role: transition.actor,
       actor: actor,
@@ -4181,10 +4186,34 @@ class DandoriEngine {
           field: 'person',
           rule: 'states.actor',
           reason: 'Unauthorized "${transition.action}": $actorError',
-          repair: 'Run "${transition.action}" as an authorized actor.',
+          repair:
+              nobody?.repair ??
+              'Run "${transition.action}" as an authorized actor.',
         ),
       ]);
     }
+
+    final approver = skipTerminalConfirm
+        ? null
+        : graph.terminalApproverFor(id, transition);
+    if (approver != null && actor.person != approver) {
+      final channel = graph.hintedChannelFor(id, transition);
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'person',
+          rule: 'approval.rejected',
+          reason:
+              'Only the root owner "$approver" may approve "${transition.action}" at a terminal, not "${actor.person}".',
+          repair:
+              nobody?.repair ??
+              (channel == null
+                  ? 'Ask "$approver" to run "${transition.action}".'
+                  : 'Use the external approval channel "$channel".'),
+        ),
+      ]);
+    }
+    if (nobody != null) return fail(1, [nobody]);
 
     String? structuredInputOption;
     for (final fieldName in transition.requiredFields) {
