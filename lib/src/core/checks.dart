@@ -282,11 +282,17 @@ class RegisteredCheck {
   /// Checks the whole graph once per validation while a transition of any
   /// format version names this check. It sees every item in every status, and
   /// its diagnostics keep the order it returns.
+  ///
+  /// Internal: only for checks that ship with Dandori, and not part of the
+  /// module contract.
   final List<Diagnostic> Function(GraphSnapshot graph)? graphInvariant;
 
   /// Whether [transition], which names this check, is what the waiting parent
   /// [id] needs before its children are complete. A yes only selects the action
   /// to show. The action's own checks still decide whether it may run.
+  ///
+  /// Internal: only for checks that ship with Dandori, and not part of the
+  /// module contract.
   final bool Function(
     GraphSnapshot graph,
     String id,
