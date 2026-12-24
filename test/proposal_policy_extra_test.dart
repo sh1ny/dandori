@@ -1,8 +1,9 @@
 import 'dart:io';
 
 import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:dandori/src/modules/default/proposal_policy.dart';
 
-import 'support/planning.dart';
+import 'support/guard.dart';
 import 'support/seam_internal.dart';
 
 const _threshold = 'kinds[id=change].formats[id=change-v1].acceptanceMinimum';
@@ -73,7 +74,141 @@ Matcher _refuses(String path) => throwsA(
   ),
 );
 
+const _hold = 'awaiting-code-acceptance';
+const _negatedFirst = [
+  ('open', 'code-review', 'no-need'),
+  ('open', _hold, null),
+];
+
+/// A change with its tasks done and code at the pinned level. The owner
+/// accepted the proposal without the policy guard if [accepted] is true, or
+/// its review alone released it.
+Future<Scene> _raised(
+  List<(String, String, String?)> edges, {
+  required bool accepted,
+}) async {
+  final submit = 'transitions[id=change-v1-submit-code].edges';
+  final c = await proposalScene(
+    input: brief(hit: accepted ? 'components' : ''),
+    patches: [
+      layer(
+        [
+          '  - {op: remove, path: "transitions[id=change-v1-accept].guards[id=proposal-acceptance-policy]"}',
+          '  - {op: append, path: gates, value: {id: no-need, checks: [{id: none, name: "!needsCodeAcceptance"}]}}',
+          for (final (i, (from, to, gate)) in edges.indexed)
+            '  - {op: append, path: "$submit", value: {id: new-$i, from: change-v1-$from, to: change-v1-$to${gate == null ? '' : ', gates: [$gate]'}}}',
+          for (final id in ['open-accept', 'open', 'fixing-accept', 'fixing'])
+            '  - {op: remove, path: "$submit[id=from-$id]"}',
+        ].join('\n'),
+      ),
+    ],
+  );
+  await releaseWork(c);
+  if (accepted) {
+    c.s.answer = 'accept ${c.id}';
+    await releaseWork(c, accept: true);
+  }
+  checkout(c, other, {spec: assertion});
+  await lockFiles(c);
+  await completeGenerated(c);
+  checkout(c, candidate, {
+    spec: assertion,
+    'lib/count.dart': 'print();\n' * 100,
+  });
+  return c;
+}
+
+/// Checks the submitted record as if the submission had moved it to [status].
+Future<Result> _checkMovedTo(Scene c, String status) => command(
+  c.s.runner,
+  Memory([
+    for (final row in c.s.store.rows)
+      if (idOf(row.item) != c.id)
+        row.item
+      else
+        change(
+          row.item,
+          fields: {
+            'status': status,
+            'history': [
+              ...c.events.take(c.events.length - 1),
+              {...c.events.last, 'to': status},
+            ],
+          },
+        ),
+  ]),
+  c.s,
+  ['check'],
+);
+
 void main() {
+  for (final accepted in [true, false]) {
+    for (final (name, edges) in [
+      ('a negated edge', _negatedFirst),
+      (
+        "another status's gate",
+        [
+          ('fixing', 'decision', 'needs-code-acceptance'),
+          ('open', _hold, 'needs-code-acceptance'),
+          ('open', 'code-review', null),
+        ],
+      ),
+    ]) {
+      test('$name listed first keeps the hold, accepted=$accepted', () async {
+        final c = await _raised(edges, accepted: accepted);
+        await c.submit();
+        expect(c.status, _hold);
+        await c.s.run(['check']);
+      });
+    }
+  }
+
+  test('a submission held behind negated edges fits only two steps', () async {
+    final c = await _raised([
+      _negatedFirst.first,
+      ('open', 'decision', 'no-need'),
+      _negatedFirst.last,
+    ], accepted: true);
+    await c.submit();
+    expect(c.status, _hold);
+    // Earlier versions sent such a record through the first negated edge.
+    final old = await _checkMovedTo(c, 'code-review');
+    expect(old.code, 0, reason: old.out);
+    refused(
+      await _checkMovedTo(c, 'decision'),
+      'code_review.acceptance_required',
+    );
+  });
+
+  test('a held record cannot take the old route later', () async {
+    final c = await _raised([
+      ..._negatedFirst,
+      ('fixing', 'code-review', 'no-need'),
+      ('fixing', _hold, null),
+    ], accepted: true);
+    await c.submit();
+    await c.withdraw();
+    await c.submit();
+    expect(c.status, _hold);
+    refused(
+      await _checkMovedTo(c, 'code-review'),
+      'code_review.acceptance_required',
+    );
+  });
+
+  test('pinned sources skip maps that were not read from a record', () {
+    final state = ProposalPolicyReplayState()
+      ..pinnedPolicy = {
+        'sources': [
+          <Object?, Object?>{'name': 'a.yaml', 'sha256': 'a'},
+          null,
+          {'name': 1, 'sha256': 'b'},
+          {'name': 'c.yaml', 'sha256': 'c'},
+        ],
+      };
+    expect(state.pinnedWorkflowSources, [(name: 'c.yaml', sha256: 'c')]);
+  });
+
   test('a Dart host cannot supply a null threshold', () async {
     await expectLater(_validateHost({_v2: null}), _refuses(_v2));
   });
@@ -127,7 +262,6 @@ void main() {
   test('only the shipped policy reads proposal state', () {
     // Code review and the default module are the shipped policy. Every other
     // file under lib/src is engine code.
-    const policy = ['lib/src/code_review.dart', 'lib/src/modules/default/'];
     final private = RegExp(
       r'proposalPolicy|proposalAcceptance|proposalAccepted|ownerAccepted|codeAccepted|pinnedPolicy|acceptanceMinimum|needsCodeAcceptance|acceptancePolicy|proposal\.',
       caseSensitive: false,
@@ -138,7 +272,11 @@ void main() {
       'lib/src',
     ).listSync(recursive: true).whereType<File>()) {
       final path = file.path.replaceAll(r'\', '/');
-      if (!path.endsWith('.dart') || policy.any(path.startsWith)) continue;
+      if (!path.endsWith('.dart') ||
+          path == 'lib/src/code_review.dart' ||
+          path.startsWith('lib/src/modules/default/')) {
+        continue;
+      }
       scanned.add(path);
       final unit = parseString(
         content: file.readAsStringSync(),

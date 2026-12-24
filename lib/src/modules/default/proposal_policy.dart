@@ -80,7 +80,7 @@ class ProposalPolicyReplayState implements PinnedWorkflowSources {
     return List.unmodifiable([
       if (sources is List)
         for (final source in sources)
-          if (source case {
+          if (source case <String, Object?>{
             'name': final String name,
             'sha256': final String sha256,
           })

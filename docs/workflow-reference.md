@@ -122,7 +122,9 @@ This matters for every action with an edge whose gate has the `needsCodeAcceptan
 
 - The gated edge is now taken. In the shipped layout, `submit-code` moves the record to `awaiting-code-acceptance` until the owner accepts the code. Earlier versions skipped that step and refused the submission with `code_review.acceptance_required`.
 - Any other action, such as `block`, now succeeds through its gated edge. Earlier versions used a later edge, or refused the action with `workflow.gate_unmet` if there was none.
-- An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken.
+- An edge behind the negated check `"!needsCodeAcceptance"` is no longer taken. The action uses the next edge from the same step that applies.
+
+`submit-code` also works in two layouts where earlier versions refused it with `code_review.acceptance_required`. In one, an edge behind the negated check comes before the edge to the waiting step. In the other, the first edge with the check starts from a different step than the record's. In both, a submission at or above the sealed level now moves to the waiting step. This includes a proposal that review alone released and whose code later reaches the sealed level. Records that earlier versions accepted stay valid.
 
 To make the first `accept` count as approval, bind the guard to it:
 
