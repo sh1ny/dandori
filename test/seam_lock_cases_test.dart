@@ -69,4 +69,24 @@ void main() {
       );
     });
   }
+
+  test('an error that names no declared key keeps the setting line', () async {
+    final text =
+        '${chapter}modules: [cycles, default]\n'
+        'reviewCycles:\n'
+        '  plan: {rounds: 0}\n'
+        '  "": {rounds: 2}\n';
+    final line =
+        text.split('\n').indexWhere((l) => l.contains('rounds: 0')) + 1;
+    await expectLater(
+      loadWorkflow(project: source(text)),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'refusal',
+          startsWith('[cycles.invalid_rounds] fiction.yaml:$line: '),
+        ),
+      ),
+    );
+  });
 }

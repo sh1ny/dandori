@@ -82,12 +82,12 @@ A format with `testLock` needs exactly one transition with the `testLockManifest
 
 Without the `default` module these three guard names carry no pairing rules, and a custom module can use them for its own checks. To use real test locks, select `default` and its guards.
 
-A patch can `set` each of the six keys, including one that the map omits or that holds a value of the wrong type. It cannot create, replace or remove the map. Dandori checks each operation, so remove a bad one even if a later operation removes the format.
+A patch can `set` each of the six keys, including one that the map omits or that holds a single value of the wrong type. It cannot replace a list or map under a key. It also cannot create, replace or remove the `testLock` map itself. Dandori checks each operation, so remove a bad one even if a later operation removes the format.
 
 | Error | Cause |
 | --- | --- |
 | `modules.missing_field`, `modules.unknown_field`, `modules.type` | A required key is missing, a key is unknown, or a value has the wrong type. |
-| `modules.immutable` | A patch tries to replace the map, append to it or remove one of its keys. |
+| `modules.immutable` | A patch tries to replace or remove the map, append to it or remove one of its keys. |
 | `test_lock.invalid_policy` | A value has the right type but is not allowed, such as a blank marker or a limit below 1. |
 | `test_lock.invalid_binding` | The setting and its guards do not match. The error names the format or the transition. |
 

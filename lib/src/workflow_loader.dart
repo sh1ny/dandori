@@ -1366,7 +1366,9 @@ class _WorkflowCompiler {
         final badKey = binding.fragment.fields.keys
             .where((name) => named == '$fullPath.$name')
             .firstOrNull;
-        final badNode = node is YamlMapNode ? node[badKey ?? ''] : null;
+        final badNode = node is YamlMapNode && badKey != null
+            ? node[badKey]
+            : null;
         final at = badNode?.location ?? location;
         final diagLoc = decoded.location == location
             ? at
