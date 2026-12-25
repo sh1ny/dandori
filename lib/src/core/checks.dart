@@ -426,6 +426,31 @@ typedef RegisteredPrimeRule = ({
   bool Function(Workflow workflow) applies,
 });
 
+/// Internal policy for a resolved format. Limits are keyed by section ID.
+typedef FormatPolicy = ({
+  Map<String, ({int? min, int? max})> limits,
+  ChildProduction? production,
+});
+
+typedef ChildProduction = ({
+  String targetKind,
+  int targetFormat,
+  String evidenceKey,
+  bool Function(String from, String to) requiresEvidence,
+  ({Diagnostic? error, List<Item> drafts}) Function(
+    Item source,
+    ActorPair actor,
+    DocumentCodec codec,
+  )
+  derive,
+  Fields Function(
+    ActorPair? sourceAuthor,
+    String timestamp,
+    List<({String id, String digest})> entries,
+  )
+  seal,
+});
+
 /// Internal [WorkflowModule] subclass used by shipped modules to register
 /// engine-level checks, read steps, and section shapes without exposing
 /// internal engine types on the public [WorkflowModule] API.
@@ -445,6 +470,7 @@ class InternalWorkflowModule extends WorkflowModule {
     this.internalSectionShapes = const {},
     this.internalLockedRecordChecks = const [],
     this.internalWorkflowValidators = const [],
+    this.internalFormatPolicy,
     this.internalDescriptions = const [],
     this.internalPrimeRules = const [],
   });
@@ -457,6 +483,8 @@ class InternalWorkflowModule extends WorkflowModule {
   /// Each also receives the IDs of the selected modules.
   final List<Diagnostic? Function(Workflow workflow, Set<String> modules)>
   internalWorkflowValidators;
+  final FormatPolicy Function(ModuleWorkflowView, KindSpec, int version)?
+  internalFormatPolicy;
   final List<RegisteredDescription> internalDescriptions;
   final List<RegisteredPrimeRule> internalPrimeRules;
 }
@@ -471,6 +499,7 @@ class CheckRegistry {
         const {},
     List<LockedRecordCheckFn> lockedRecordChecks = const [],
     List<Diagnostic? Function(Workflow workflow)> workflowValidators = const [],
+    this.formatPolicyOwner,
     List<RegisteredDescription> descriptions = const [],
     List<RegisteredPrimeRule> primeRules = const [],
   }) : _readSteps = readSteps,
@@ -489,6 +518,7 @@ class CheckRegistry {
   final Map<String, Object? Function(ModuleSectionContext)> _sectionValidators;
   final List<LockedRecordCheckFn> _lockedRecordChecks;
   final List<Diagnostic? Function(Workflow workflow)> _workflowValidators;
+  final InternalWorkflowModule? formatPolicyOwner;
   final List<RegisteredDescription> _descriptions;
   final List<RegisteredPrimeRule> _primeRules;
 
