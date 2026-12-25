@@ -1,0 +1,46 @@
+---
+format: 2
+id: "t-db024af50f626b414fbb42425471c15a"
+kind: "task"
+status: "open"
+summary: "Use one task producer for release and repair"
+parent: "s-5df65c2fa3ebf818a39be6f6879fab6b"
+depends: ["t-049be3470362a7cf55d70ec84dc796dd"]
+design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230b04f2ad39#decisions","p-a732f2166ec53a5d400c230b04f2ad39#modules","p-a732f2166ec53a5d400c230b04f2ad39#interactions","p-a732f2166ec53a5d400c230b04f2ad39#state","p-a732f2166ec53a5d400c230b04f2ad39#changes","p-a732f2166ec53a5d400c230b04f2ad39#locks","p-a732f2166ec53a5d400c230b04f2ad39#limits","p-a732f2166ec53a5d400c230b04f2ad39#verification"]
+history:
+  - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:56Z"}
+complexity: "complex"
+seal: {"metadata":"448c22a9c83a5d333989ddd7ce0c030b5f37759893a882902a82ce90d5c128b0","structure":"f1b6e426a561aa935c130e10f833e8c26e3256d1cbc614af0de2e4e9142e3dd5","Triage":"ca25adbbb5fc1177c0740576510af8fc7ca52613dbbc26f7cbf946b53deab830","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"7e696f548b2604b0f03822ab0d7f123768cc92bcd9f66fd3a676b53afebe8261","Acceptance":"82d5204a3b8a6ebd848dc2d306e026cc7301bcf7a38d988477b2d9c84bed8637","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+---
+# Use one task producer for release and repair
+
+## Triage
+
+components: yes | lib/src/release.dart:48 | Writer and repair share the producer.
+state: yes | lib/src/release.dart:163 | Receipt bytes fix the recovery contract.
+concurrency: yes | lib/src/guarded_commit.dart:630 | A later writer may repair a prefix.
+boundary: yes | lib/src/codec.dart:1055 | Long scopes can fail child encoding.
+volume: no | lib/src/release.dart:101 | Only the current batch is derived.
+harm: yes | lib/src/release.dart:546 | Wrong content strands a missing child.
+
+## Design detail
+
+context: p-a732f2166ec53a5d400c230b04f2ad39#context
+decisions: p-a732f2166ec53a5d400c230b04f2ad39#decisions
+interactions: p-a732f2166ec53a5d400c230b04f2ad39#interactions
+state: p-a732f2166ec53a5d400c230b04f2ad39#state
+limits: p-a732f2166ec53a5d400c230b04f2ad39#limits
+verification: p-a732f2166ec53a5d400c230b04f2ad39#verification
+
+## Work
+
+Extract shipped derive and seal and core child assembly. Keep direct engine counting until the final task. At use, name missing settings or sections rather than reporting a bare null assertion. Keep one catch around derivation and encoding. Use the generation setting as the diagnostic field if no rated section is usable. Preserve both repair encoding failures and drift behavior.
+
+## Acceptance
+
+- For both release routes, preserve parent, task and receipt bytes, order, digests and names. Recover the main fixture after the parent or first child. A retained input or draft cannot alter stored data.
+- Reject empty or dropped work, unusable mappings and oversize scopes with located diagnostics before publication. Keep the count check in the module, not a second mapping. Document the relevant Design#changes 5-6 cases.
+
+## Notes
+
+None.
