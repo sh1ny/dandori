@@ -1179,13 +1179,20 @@ bool _isBlockedForMissingChildren({
 }) {
   if (kindSpec.allowedChildren.isEmpty) return false;
   if (!kindSpec.canHaveChildrenIn.contains(status)) return false;
-  if (kindSpec.generatedChildKind != null) return false;
   if (kindSpec.doneStatus == null ||
       !transition.targetStatuses.contains(kindSpec.doneStatus)) {
     return false;
   }
   final stored = graph.byId[id];
   if (stored != null) {
+    if (graph.registry.childProductionFor(
+          graph.workflow,
+          kindSpec,
+          stored.item.fields,
+        ) !=
+        null) {
+      return false;
+    }
     final released = releasedChildIdsOf(stored.item);
     if (released != null &&
         released.any((cid) => !graph.byId.containsKey(cid))) {

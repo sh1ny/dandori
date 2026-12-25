@@ -694,7 +694,14 @@ GraphSnapshot analyzeGraph(
     final kindSpec =
         workflow.resolveKindForItem(stored.item.fields) ??
         workflow.kinds[kindName]!;
-    if (kindSpec.generatedChildKind == null) continue;
+    if (effectiveRegistry.childProductionFor(
+          workflow,
+          kindSpec,
+          stored.item.fields,
+        ) ==
+        null) {
+      continue;
+    }
     final releasedIds = releasedChildIdsOf(stored.item);
     final actualChildren = childrenByParent[id];
     final status = stored.item.fields['status'];

@@ -42,7 +42,6 @@ final _allowed = <_Pair>{
   ('src/graph.dart', _release),
   ('src/guarded_commit.dart', _release),
   ('src/codec.dart', _triage),
-  ('src/engine.dart', _triage),
   (_release, _triage),
 };
 
@@ -101,7 +100,7 @@ Iterable<String> _targets(String from, String content) sync* {
 // imports from the allowlist. Both deferred targets lead to further files.
 Map<String, String> _fixture() => {
   for (final root in _roots) root: '',
-  'src/engine.dart': "import 'release.dart'; export 'triage.dart'; import 'guarded_commit.dart';",
+  'src/engine.dart': "import 'release.dart'; import 'guarded_commit.dart';",
   'src/core/checks.dart': "import '../release.dart';",
   'src/graph.dart': "export 'package:dandori/src/release.dart';",
   'src/discovery.dart': "import 'release.dart';",
@@ -116,7 +115,7 @@ Map<String, String> _fixture() => {
 };
 
 void main() {
-  test('core uses exactly the eight remaining direct exceptions', () {
+  test('core uses exactly the seven remaining direct exceptions', () {
     final audit = _audit((path) => File('lib/$path').readAsStringSync());
     expect(audit.forbidden, isEmpty);
     expect(audit.stale, isEmpty);

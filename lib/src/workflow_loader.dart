@@ -149,10 +149,6 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
-  'minWork',
-  'maxWork',
-  'generatedChildKind',
-  'generatedChildFormat',
   'fields',
   'sections',
   'import',
@@ -622,10 +618,6 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
-    required this.minWork,
-    required this.maxWork,
-    required this.generatedChildKind,
-    required this.generatedChildFormat,
     required this.customFields,
     required this.sections,
     required this.sectionById,
@@ -650,10 +642,6 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
-  final int? minWork;
-  final int? maxWork;
-  final String? generatedChildKind;
-  final int? generatedChildFormat;
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
@@ -2468,53 +2456,6 @@ class _WorkflowCompiler {
           }
         }
 
-        final minWork = _optInt(fmap, 'minWork');
-        final maxWork = _optInt(fmap, 'maxWork');
-        if (minWork != null && minWork < 1) {
-          _fail(fmap['minWork']!, 'Format "$fid" minWork must be >= 1.');
-        }
-        if (maxWork != null && maxWork < 1) {
-          _fail(fmap['maxWork']!, 'Format "$fid" maxWork must be >= 1.');
-        }
-        if (minWork != null && maxWork != null && minWork > maxWork) {
-          _fail(
-            fmap['minWork']!,
-            'Format "$fid" minWork ($minWork) cannot exceed maxWork ($maxWork).',
-          );
-        }
-        final hasRatedWork = sections.any(
-          (s) => s.shape == SectionShape.ratedBulletList,
-        );
-        if ((minWork != null || maxWork != null) && !hasRatedWork) {
-          _fail(
-            fmap['minWork'] ?? fmap['maxWork']!,
-            'Format "$fid" declares minWork/maxWork without a ratedBulletList section.',
-          );
-        }
-
-        final generatedChildKind = _optString(fmap, 'generatedChildKind');
-        final generatedChildFormat = _optInt(fmap, 'generatedChildFormat');
-        if ((generatedChildKind == null) != (generatedChildFormat == null)) {
-          _fail(
-            fmap['generatedChildKind'] ?? fmap['generatedChildFormat']!,
-            'Format "$fid" must declare both generatedChildKind and generatedChildFormat together.',
-          );
-        }
-        if (generatedChildKind != null) {
-          if (!children.contains(generatedChildKind)) {
-            _fail(
-              fmap['generatedChildKind']!,
-              'Format "$fid" generatedChildKind "$generatedChildKind" is not in kind "$id" children.',
-            );
-          }
-          if (!hasRatedWork) {
-            _fail(
-              fmap['generatedChildKind']!,
-              'Format "$fid" declares generatedChildKind without a ratedBulletList section.',
-            );
-          }
-        }
-
         final pf = _ParsedFormat(
           id: fid,
           kindId: id,
@@ -2532,10 +2473,6 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
-          minWork: minWork,
-          maxWork: maxWork,
-          generatedChildKind: generatedChildKind,
-          generatedChildFormat: generatedChildFormat,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
           sections: List<SectionSpec>.unmodifiable(sections),
           sectionById: Map<String, SectionSpec>.unmodifiable(sectionById),
@@ -2589,46 +2526,6 @@ class _WorkflowCompiler {
             pk.node['children']!,
             'Kind "${pk.id}" cannot declare root kind "$childId" as a child.',
           );
-        }
-      }
-      for (final pf in pk.formats) {
-        if (pf.generatedChildKind != null && pf.generatedChildFormat != null) {
-          final targetKind = kindsById[pf.generatedChildKind!];
-          _ParsedFormat? targetFormat;
-          if (targetKind != null) {
-            for (final f in targetKind.formats) {
-              if (f.formatNumber == pf.generatedChildFormat) {
-                targetFormat = f;
-                break;
-              }
-            }
-          }
-          if (targetFormat == null) {
-            _fail(
-              pf.node['generatedChildFormat']!,
-              'Format "${pf.id}" generatedChildFormat ${pf.generatedChildFormat} is not declared on kind "${pf.generatedChildKind}".',
-            );
-          }
-          final childDescName = targetFormat.descriptionSectionId == null
-              ? null
-              : targetFormat
-                    .sectionById[targetFormat.descriptionSectionId!]
-                    ?.name;
-          final rootHasCriteria = pf.sections.any((s) => s.role == 'criteria');
-          for (final sec in targetFormat.sections) {
-            final isKnownSource =
-                sec.shape == SectionShape.triageChecklist ||
-                sec.shape == SectionShape.designDetail ||
-                sec.name == childDescName ||
-                (sec.role == 'criteria' && rootHasCriteria) ||
-                sec.defaultText != null;
-            if (!isKnownSource) {
-              _fail(
-                pf.node['generatedChildFormat']!,
-                'Format "${pf.id}" generated child "${targetFormat.id}" section "${sec.name}" has no generation source or defaultText.',
-              );
-            }
-          }
         }
       }
     }
@@ -3642,10 +3539,6 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
-          minWork: pf.minWork,
-          maxWork: pf.maxWork,
-          generatedChildKind: pf.generatedChildKind,
-          generatedChildFormat: pf.generatedChildFormat,
         );
       }
 
@@ -3693,10 +3586,6 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
-        minWork: primary.minWork,
-        maxWork: primary.maxWork,
-        generatedChildKind: primary.generatedChildKind,
-        generatedChildFormat: primary.generatedChildFormat,
       );
     }
 

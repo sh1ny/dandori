@@ -28,7 +28,7 @@ A patch cannot change `roles` or `modules`. Declare them in the complete workflo
 
 A patch can append to the ID lists that schema 1 defines and to module fields declared with [`patchableIdList`](#patchable-id-lists), such as `reviewers`, each reviewer's `attachments`, `raiseRules` and a step's `choices`. Inside a `workflowFields` value or a `params` mapping, `append` works only if the list has the name of a schema 1 ID list, such as `checks`.
 
-For the single values that the shipped modules own, `set` can also add an omitted value or replace a scalar of the wrong type, including `null`. These are the step settings `selection`, `release`, `cycle` and `roundLimit`, a cycle's `rounds` and `legacyRounds`, `verdictRole`, `acceptanceMinimum` and the keys of `testLock`. The new value must have the type that the setting requires. `set` cannot replace a list or map, and it cannot create the step, cycle or other mapping that holds the value.
+For the single values that the shipped modules own, `set` can also add an omitted value or replace a scalar of the wrong type, including `null`. These are the step settings `selection`, `release`, `cycle` and `roundLimit`, a cycle's `rounds` and `legacyRounds`, `verdictRole`, `acceptanceMinimum`, `minWork`, `maxWork`, `generatedChildKind`, `generatedChildFormat` and the keys of `testLock`. The new value must have the type that the setting requires. `set` cannot replace a list or map, and it cannot create the step, cycle or other mapping that holds the value.
 
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
@@ -156,6 +156,88 @@ Dandori checks every format version when it loads the workflow, even if no trans
 A module callback that may read `default` settings gets the level ID at the format path, or `null` when the format has none. Do not use `null` to detect whether `default` is selected.
 
 A Dart host that builds its own `Workflow` must supply the level ID in `scopedExtensions` under `default`, `acceptanceMinimum` and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs on every format version. If the IDs differ, Dandori still checks the value but no format uses it. To set no threshold, leave the path out. Do not supply `null`.
+
+### Rated work limits
+
+The shipped `default` module owns the optional `minWork` and `maxWork` values on a format. They limit how many bullets its `ratedBulletList` section may hold.
+
+```yaml
+formats:
+  - id: change-v1
+    minWork: 1
+    maxWork: 3
+```
+
+Each value is an integer of at least 1, and `minWork` cannot exceed `maxWork`. Without `minWork` the section needs one bullet. Without `maxWork` it has no upper limit. A limit does not need a format that generates records.
+
+Each format version has its own limits. They apply when a record is created, edited, imported, read or checked, and when Dandori works out its risk. A tighter limit therefore also makes stored records with too many or too few bullets fail. Saved review rounds are not counted again.
+
+A patch can `set` either value on an existing format, also when the format omits it or holds a single value of the wrong type, including `null`. The last valid value wins. A patch cannot create the format, replace a list or map, append to the value or remove it.
+
+| Error | Cause |
+| --- | --- |
+| `modules.type` | The value is not an integer. This includes `null`. |
+| `modules.immutable` | A patch tries to append to the value or remove it. |
+| `modules.unknown_field` | No selected module declares the key. |
+| `modules.duplicate_owner` | Two selected modules declare the key, or two shipped or internal modules supply format limits. |
+| `modules.invalid_value` | The value is below 1, the limits are reversed, or the format has no `ratedBulletList` section. In a Dart host the value can also be `null` or another type, or its path can name no format version or more than one. |
+
+Dandori checks every format version when it loads the workflow, before it reads skill files or starts a provider. The errors name the format path and the key.
+
+Two kinds of workflow that loaded in earlier versions now stop:
+
+- A workflow sets `minWork` or `maxWork` but does not select `default`, for example with `modules: []`. It fails with `modules.unknown_field` at the key. Select `default` to keep the limit. If you do not need the limit, remove the key and every patch that targets it, but then a record can hold any number of bullets. Workflows that omit `modules` still select `default`. Another selected module can declare the key with its own rules, and then the shipped limits do not apply.
+- A patch sets a value of the wrong type and a later operation corrects the value or removes the format. Dandori checks the type in every operation, so it fails with `modules.type` at the bad one. Delete that operation or give it a valid value.
+
+A `set` that failed before because the format omitted the limit or held a wrong type now takes effect. It can make stored records fail, so review your patches before you upgrade.
+
+A module callback that may read `default` settings gets the integer at the format path, or `null` when the format has none. It got `null` before.
+
+A Dart host that builds its own `Workflow` must supply each limit in `scopedExtensions` under `default`, the key and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and give each format version of a kind its own ID. The kind itself counts as a version when a record can resolve to it, so then it needs its own ID to have settings, and it cannot share the ID of a version that has some. A limit on an ID that two versions share fails with `modules.invalid_value`. A version with a missing or blank ID has no settings. To set no limit, leave the path out. Do not supply `null`.
+
+Give the codec and the runner of a Dart host the same registry, and include `default` in it. `MarkdownCodec` uses the shipped registry when it has no other. The codec applies its own limits when it reads or writes a record, and the runner applies the limits of its registry. If they differ, the stricter limit wins and Dandori refuses the command before it writes the refused change. A host that copies a registered internal module must copy `internalFormatPolicy` as well as its fragments and validators.
+
+### Generated records
+
+The `default` module also owns `generatedChildKind` and `generatedChildFormat`. Together they make a format create one child record for each bullet in its `ratedBulletList` section.
+
+```yaml
+formats:
+  - id: change-v1
+    generatedChildKind: task
+    generatedChildFormat: 3
+```
+
+Set both values or neither. `generatedChildKind` names one of the kind's `children`. `generatedChildFormat` is the number of a declared format of that kind. It does not have to be the kind's `createFormat`.
+
+Dandori creates the children when a transition moves the record into a status in `canHaveChildrenIn` from a status outside it. It lists them in a receipt under `release` in the same history event. `check` requires the receipt on those events and refuses it on every other event, unless the transition declares `release` as optional evidence. A move from one status in the list to another creates nothing. Nobody can create a child of such a record by hand.
+
+A check or trigger cannot supply `release` when the transition needs a receipt. Dandori then refuses the transition with `workflow.conflicting_output` and writes nothing. Earlier versions replaced the value. Remove `release` from the output. You can still list it as optional evidence.
+
+A trigger can return a `release` value that its transition does not list. On a format that generates records, the transition then fails with `evidence.fields` when it needs no receipt. On any other format Dandori ignores the value, as it ignores any other evidence from a trigger that the transition does not list. Earlier versions refused it there too.
+
+Dandori must be able to fill every section of the generated format. A section needs the shape `triageChecklist` or `designDetail`, the `descriptionSection` name, the `criteria` role with a `criteria` section on the source format, or a `defaultText`. Dandori does not check the rest of the mapping when it loads the workflow, for example that the source has a design profile.
+
+The transition fails with `record.format` and writes nothing in these cases:
+
+- The mapping is incomplete. The source format needs `designProfile` and a `designBlocks` section. It also needs a section with the `criteria` role if the generated format has one, even when that one has a `defaultText`. The generated format needs `ratingField`, `descriptionSection`, a `triageChecklist` section and a `designDetail` section. The error gives the name of the absent part under `missing`. Add it to the format.
+- A bullet is longer than `summaryMaxScalarLength`. The reason gives the number of the bullet. Shorten the bullet.
+- The format generates no records. A `triageChecklist` section on the source format causes this, because Dandori then reads the ratings from the checklist and not from the bullets. Earlier versions made the transition and created nothing. Remove the checklist from the source format.
+- Dandori cannot write one of the generated records. The reason gives its number. If a section validator of a module refuses the record, the error has the rule and field of the validator instead.
+
+The error names the source record and its `ratedBulletList` section. In every case but the third, earlier versions failed with `cli.internal_error`.
+
+Dandori writes the source record first and then each generated record. If it stops in between, the next command that writes creates the missing records from the source record and the receipt. Before the first write, and in a preview, Dandori therefore checks that it could repair the change. If not, the transition fails with `record.format` at `release`. This happens when a trigger or check edits a section that the generated records copy, in the same transition. Edit the section in an earlier transition. Earlier versions made such a transition and could not repair it. A module or codec that returns different output each time also causes it.
+
+The receipt also records who created the source record. Repair does not use that name, so it does not notice a wrong one.
+
+The errors at load are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
+
+The two kinds of workflow that now stop loading also stop for these settings. Before you remove the pair instead of selecting `default`, check that no stored record has a `release` receipt. Without the pair Dandori refuses those receipts and cannot restore a missing child.
+
+A patch can add both values to a format that omits them. Records that already passed through such a transition then have no receipt, so `check` fails on them.
+
+A Dart host supplies both values as described for the limits.
 
 ## Steps and transitions
 
@@ -420,6 +502,8 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `TransitionSpec.verdictRole` on a transition of a loaded workflow | `workflow.extension('default', 'verdictRole', path: 'transitions[id=<id>]')` (`'pass'` or `'request'`) |
 | `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
 | `KindSpec.acceptanceMinimum` (and constructor param) | `workflow.extension('default', 'acceptanceMinimum', path: 'kinds[id=<kind>].formats[id=<format>]')` (level ID, see [Proposal acceptance](#proposal-acceptance)) |
+| `KindSpec.minWork`, `KindSpec.maxWork` (and constructor params) | `workflow.extension('default', 'minWork', path: 'kinds[id=<kind>].formats[id=<format>]')` and `'maxWork'` (integers, see [Rated work limits](#rated-work-limits)) |
+| `KindSpec.generatedChildKind`, `KindSpec.generatedChildFormat` (and constructor params) | `workflow.extension('default', 'generatedChildKind', path: 'kinds[id=<kind>].formats[id=<format>]')` (kind ID) and `'generatedChildFormat'` (integer, see [Generated records](#generated-records)) |
 | `ReplayResult.hasProposalAcceptance` | For approval, `proposalPolicyStateOf(graph, id)?.ownerAccepted` from `modules/default/proposal_policy.dart`. For permission to create child records, `ReplayResult.hasGrantedChildren` |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 
@@ -431,6 +515,8 @@ These internal names moved to `lib/src/modules/default/`, so change the import:
 - To `review_config.dart` from `triage.dart`: `defaultModuleId`, `reviewersOf`, `reviewersForStepOf` and `transitionVerdictRoleOf`.
 - To `review_config.dart` from `core/workflow.dart`: `ReviewerSpec`, `ReviewerAttachmentSpec` and `RaiseRuleSpec`.
 - To `verdict_role.dart` from `core/workflow.dart`: `VerdictRole`. `src/workflow.dart` still exports it.
+
+`release.dart` no longer has `deriveGeneratedChildren`. Get the bound production from `registry.childProductionFor(workflow, kind, fields)` and pass it to `buildGeneratedChildren` in the same file. It returns the children and the receipt, or an `error` where the old function threw. `validateCandidateInGraph` now also checks that `extraCreated` can be repaired from the candidate.
 
 `src/workflow.dart` now exports its own `TransitionSpec`, a subclass of the core type that adds the optional `verdictRole`. Constructor calls through that import work as before. A variable that receives transitions from a loaded workflow needs an inferred type, or the type from `core/workflow.dart`.
 

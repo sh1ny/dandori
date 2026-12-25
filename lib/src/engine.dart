@@ -15,7 +15,6 @@ import 'json_strict.dart';
 import 'prime.dart' show runPrime;
 import 'release.dart';
 import 'store.dart';
-import 'triage.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 
@@ -1739,7 +1738,12 @@ class DandoriEngine {
               ),
             );
           }
-          if (parentKind.generatedChildKind != null) {
+          if (registry.childProductionFor(
+                workflow,
+                parentKind,
+                graph.byId[resolvedParent]!.item.fields,
+              ) !=
+              null) {
             return GuardedDone(
               _errorResult(
                 code: 1,
@@ -2361,8 +2365,10 @@ class DandoriEngine {
               replacement,
               codec,
               kindSpec: kindSpec,
+              formatVersion: stored.item.fields['format'] as int,
               location: id,
               sectionValidators: registry.sectionValidators,
+              registry: registry,
             );
             newSections[section] = replacement;
           }
@@ -3211,7 +3217,7 @@ class DandoriEngine {
             (transition.restoreBeforeBlock
                 ? replay.statusBeforeLatestBlock!
                 : transition.to!);
-        final generatedChildren = _prepareReleaseIfNeeded(
+        final prepared = _prepareReleaseIfNeeded(
           graph: graph,
           id: id,
           kindSpec: kindSpec,
@@ -3221,6 +3227,15 @@ class DandoriEngine {
           eventFields: extraEventFields,
           reservedIds: view.releaseIndex.reservedMissingIds,
         );
+        if (prepared.error != null) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [prepared.error!],
+            ),
+          );
+        }
         final candidate = _buildTransitionCandidate(
           graph: graph,
           id: id,
@@ -3229,6 +3244,7 @@ class DandoriEngine {
           cliOptions: args.options,
           timestamp: timestamp,
           extraEventFields: extraEventFields,
+          evidenceKey: prepared.evidenceKey,
           sectionEdits: sectionEdits,
           overrideTargetStatus: selectedTargetStatus,
         );
@@ -3243,7 +3259,7 @@ class DandoriEngine {
           candidate: candidate.item,
           replaceId: id,
           expectedRevision: expectedRevision,
-          generatedChildren: generatedChildren,
+          generatedChildren: prepared.children,
           needAfterGraph: needAfterGraph,
           onCommitted: (committed) {
             final hint = committed.preview || committed.afterGraph == null
@@ -3764,7 +3780,7 @@ class DandoriEngine {
                     ? replay.statusBeforeLatestBlock!
                     : transition.to!);
             final previewEventFields = Map<String, Object?>.from(eventFields);
-            final previewChildren = _prepareReleaseIfNeeded(
+            final prepared = _prepareReleaseIfNeeded(
               graph: initialView.graph,
               id: id,
               kindSpec: kindSpec,
@@ -3774,6 +3790,15 @@ class DandoriEngine {
               eventFields: previewEventFields,
               reservedIds: initialView.releaseIndex.reservedMissingIds,
             );
+            if (prepared.error != null) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [prepared.error!],
+                ),
+              );
+            }
             final candidate = _buildTransitionCandidate(
               graph: initialView.graph,
               id: id,
@@ -3782,6 +3807,7 @@ class DandoriEngine {
               cliOptions: args.options,
               timestamp: previewTimestamp,
               extraEventFields: previewEventFields,
+              evidenceKey: prepared.evidenceKey,
               sectionEdits: sectionEdits,
               overrideTargetStatus: selectedTargetStatus,
               overrideChannel: previewReceipt != null
@@ -3794,7 +3820,7 @@ class DandoriEngine {
               candidate: candidate.item,
               replaceId: id,
               expectedRevision: expectedRevision,
-              generatedChildren: previewChildren,
+              generatedChildren: prepared.children,
               onCommitted: (committed) => _writeSuccessResult(
                 json: args.json,
                 id: id,
@@ -3930,7 +3956,7 @@ class DandoriEngine {
             final mutableEventFields = Map<String, Object?>.from(
               finalEventFields,
             );
-            final generatedChildren = _prepareReleaseIfNeeded(
+            final prepared = _prepareReleaseIfNeeded(
               graph: graph,
               id: id,
               kindSpec: freshKindSpec,
@@ -3940,6 +3966,15 @@ class DandoriEngine {
               eventFields: mutableEventFields,
               reservedIds: freshView.releaseIndex.reservedMissingIds,
             );
+            if (prepared.error != null) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [prepared.error!],
+                ),
+              );
+            }
 
             final candidate = _buildTransitionCandidate(
               graph: graph,
@@ -3949,6 +3984,7 @@ class DandoriEngine {
               cliOptions: args.options,
               timestamp: timestamp,
               extraEventFields: mutableEventFields,
+              evidenceKey: prepared.evidenceKey,
               sectionEdits: finalSectionEdits,
               overrideTargetStatus: selectedTargetStatus,
               overrideChannel: approvalBinding?.id,
@@ -3966,7 +4002,7 @@ class DandoriEngine {
               candidate: candidate.item,
               replaceId: id,
               expectedRevision: expectedRevision,
-              generatedChildren: generatedChildren,
+              generatedChildren: prepared.children,
               needAfterGraph: needAfterGraph,
               onCommitted: (committed) {
                 final hint = committed.afterGraph == null
@@ -4339,6 +4375,7 @@ class DandoriEngine {
     required Map<String, String> cliOptions,
     required String timestamp,
     Map<String, Object?> extraEventFields = const {},
+    String? evidenceKey,
     Map<String, String> sectionEdits = const {},
     String? overrideTargetStatus,
     String? overrideChannel,
@@ -4396,8 +4433,8 @@ class DandoriEngine {
         event[fieldName] = extraEventFields[fieldName];
       }
     }
-    if (extraEventFields.containsKey(releaseReceiptKey)) {
-      event[releaseReceiptKey] = extraEventFields[releaseReceiptKey];
+    if (evidenceKey != null && extraEventFields.containsKey(evidenceKey)) {
+      event[evidenceKey] = extraEventFields[evidenceKey];
     }
 
     switch (transition.lockEffect) {
@@ -4439,7 +4476,13 @@ class DandoriEngine {
     return (item: candidate, targetStatus: targetStatus);
   }
 
-  List<Item> _prepareReleaseIfNeeded({
+  /// Prepares the children that the move of [id] to [targetStatus] creates, and
+  /// puts the evidence for them in [eventFields] under the returned key.
+  ///
+  /// A generating format returns its key on every move, so that a value another
+  /// check or trigger supplies reaches the event and replay judges it.
+  ({List<Item> children, String? evidenceKey, Diagnostic? error})
+  _prepareReleaseIfNeeded({
     required GraphSnapshot graph,
     required String id,
     required KindSpec kindSpec,
@@ -4449,36 +4492,66 @@ class DandoriEngine {
     required Map<String, Object?> eventFields,
     Set<String> reservedIds = const {},
   }) {
-    if (kindSpec.generatedChildKind == null) return const [];
-    if (!kindSpec.canHaveChildrenIn.contains(targetStatus)) return const [];
     final stored = graph.byId[id]!;
-    if (findReleaseReceipt(stored.item) != null) return const [];
-
-    final childKind = workflow.resolveKind(
-      kindSpec.generatedChildKind!,
-      kindSpec.generatedChildFormat!,
-    )!;
-    final triageEval = evaluateItemTriage(stored.item, codec)!;
-    final existingIds = {...graph.byId.keys, ...reservedIds};
-    final childIds = <String>[];
-    for (var i = 0; i < triageEval.ratedBullets.length; i++) {
-      final cid = _generateUniqueId(childKind.prefix, existingIds);
-      existingIds.add(cid);
-      childIds.add(cid);
+    final production = registry.childProductionFor(
+      workflow,
+      kindSpec,
+      stored.item.fields,
+    );
+    if (production == null ||
+        !production.requiresEvidence(graph.statusOf(id), targetStatus) ||
+        findReleaseReceipt(stored.item) != null) {
+      return (
+        children: const [],
+        evidenceKey: production?.evidenceKey,
+        error: null,
+      );
     }
-    final derived = deriveGeneratedChildren(
+
+    if (eventFields.containsKey(production.evidenceKey)) {
+      return (
+        children: const [],
+        evidenceKey: production.evidenceKey,
+        error: Diagnostic(
+          location: id,
+          field: production.evidenceKey,
+          rule: 'workflow.conflicting_output',
+          reason:
+              'A check or trigger supplied "${production.evidenceKey}", but Dandori writes that evidence itself when "$id" moves to "$targetStatus".',
+          repair:
+              'Remove "${production.evidenceKey}" from the output of the check or trigger.',
+        ),
+      );
+    }
+
+    final derived = buildGeneratedChildren(
       workflow: workflow,
       codec: codec,
-      rootKind: kindSpec,
-      rootItem: stored.item,
-      rootId: id,
-      releasingActor: actor,
+      sourceKind: kindSpec,
+      production: production,
+      source: stored.item,
+      sourceId: id,
+      actor: actor,
       sourceAuthor: graph.replays[id]?.createAuthor,
       timestamp: timestamp,
-      childIds: childIds,
+      childIds: (target, count) {
+        final taken = {...graph.byId.keys, ...reservedIds};
+        final ids = <String>[];
+        for (var i = 0; i < count; i++) {
+          ids.add(_generateUniqueId(target.prefix, taken));
+          taken.add(ids.last);
+        }
+        return ids;
+      },
     );
-    eventFields[releaseReceiptKey] = derived.receipt;
-    return derived.children;
+    if (derived.error == null) {
+      eventFields[production.evidenceKey] = derived.receipt;
+    }
+    return (
+      children: derived.children,
+      evidenceKey: production.evidenceKey,
+      error: derived.error,
+    );
   }
 
   Future<({String? text, Diagnostic? error})> _readUtf8Text(

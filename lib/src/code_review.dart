@@ -180,7 +180,11 @@ _analyzeCompletedChildTasks(GraphSnapshot graph, String storyId) {
     }
 
     // Evaluate task triage + rating via evaluateItemTriage.
-    final eval = evaluateItemTriage(stored.item, graph.codec);
+    final eval = evaluateItemTriage(
+      stored.item,
+      graph.codec,
+      registry: graph.registry,
+    );
     if (eval != null) {
       if (eval.effectiveLevel.rank > floorRank) {
         floorRank = eval.effectiveLevel.rank;

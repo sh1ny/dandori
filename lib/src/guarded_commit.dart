@@ -336,10 +336,12 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   );
 
   final extraStored = <Stored>[];
-  for (final child in extraCreated) {
-    final String childEncoded;
+  final extraEncoded = <String>[];
+  for (final (i, child) in extraCreated.indexed) {
+    final String childEncoded, childRevision;
     try {
       childEncoded = codec.encode(child);
+      childRevision = codec.sha256Hex(childEncoded);
     } on SectionDiagnosticException catch (error) {
       return (revision: null, diagnostics: [error.diagnostic]);
     } on FormatException catch (error) {
@@ -354,12 +356,25 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
           ),
         ],
       );
+    } catch (error) {
+      return (
+        revision: null,
+        diagnostics: [
+          Diagnostic(
+            location: candidate.fields['id']?.toString() ?? '<candidate>',
+            field: workflow
+                .resolveKindForItem(candidate.fields)
+                ?.ratedWorkSection
+                ?.name,
+            rule: 'record.format',
+            reason: 'Generated record ${i + 1}: $error',
+            repair: 'Fix the generated child content and retry.',
+          ),
+        ],
+      );
     }
-    extraStored.add((
-      item: child,
-      revision: codec.sha256Hex(childEncoded),
-      changed: const [],
-    ));
+    extraEncoded.add(childEncoded);
+    extraStored.add((item: child, revision: childRevision, changed: const []));
   }
 
   final nextRecords = <Stored>[
@@ -375,7 +390,65 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
           isolatedEditedPendingRoots.contains(d.location)))
         d,
   ];
+  if (diagnostics.isEmpty && extraEncoded.isNotEmpty) {
+    final error = _checkRepairable(
+      codec: codec,
+      registry: registry,
+      parent: candidateStored,
+      children: extraStored,
+      encoded: extraEncoded,
+    );
+    if (error != null) diagnostics.add(error);
+  }
   return (revision: revision, diagnostics: diagnostics);
+}
+
+/// Repairs [parent] as if the process had stopped right after writing it.
+/// Returns an error unless that gives exactly [children], with the text in
+/// [encoded] and the digests in the receipt.
+Diagnostic? _checkRepairable({
+  required DocumentCodec codec,
+  required CheckRegistry registry,
+  required Stored parent,
+  required List<Stored> children,
+  required List<String> encoded,
+}) {
+  final fields = parent.item.fields;
+  final id = fields['id'] as String;
+  String? key, cause;
+  try {
+    final kind = codec.workflow.resolveKindForItem(fields)!;
+    key = registry
+        .childProductionFor(codec.workflow, kind, fields)
+        ?.evidenceKey;
+    final graph = analyzeGraph([parent], codec, registry: registry);
+    final index = indexReleaseReceipts(graph);
+    final repaired = reconstructPendingRelease(graph, id, index: index);
+    if (repaired.errors.isNotEmpty) {
+      cause = repaired.errors.first.reason;
+    } else {
+      final digests = {
+        for (final e in index.byRoot[id]?.entries ?? const []) e.id: e.digest,
+      };
+      final again = [for (final c in repaired.missingChildren) codec.encode(c)];
+      if (again.length != encoded.length ||
+          again.indexed.any((e) => e.$2 != encoded[e.$1]) ||
+          children.any((c) => c.revision != digests[c.item.fields['id']])) {
+        cause = 'Repair would create other records.';
+      }
+    }
+  } catch (error) {
+    cause = '$error';
+  }
+  if (cause == null) return null;
+  return Diagnostic(
+    location: id,
+    field: key,
+    rule: 'record.format',
+    reason:
+        'Dandori could not repair this change after an interruption: $cause',
+    repair: 'Do not change content that the generated records copy in the same transition, and check that the module and the codec return the same output each time.',
+  );
 }
 
 class GuardedCommitSession {
@@ -1316,7 +1389,7 @@ class GuardedCommit {
               location: childId,
               rule: 'store.write_uncertain',
               reason:
-                  'Release child write for "$childId" failed or acknowledgement was lost: ${error.message}',
+                  'Child write for "$childId" failed or acknowledgement was lost: ${error.message}',
               repair: 'Re-read the store to inspect persisted state before acting again.',
             ),
           ],

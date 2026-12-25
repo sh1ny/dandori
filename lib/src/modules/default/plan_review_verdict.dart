@@ -1630,7 +1630,11 @@ TransitionPrepareResult prepareProposalPolicy(TransitionPrepareContext ctx) {
   final stored = graph.byId[ctx.id]!;
   final prev = proposalPolicyStateOf(graph, ctx.id);
 
-  final triage = evaluateItemTriage(stored.item, graph.codec);
+  final triage = evaluateItemTriage(
+    stored.item,
+    graph.codec,
+    registry: graph.registry,
+  );
   if (triage == null) {
     return fail(
       'proposal.triage_missing',
