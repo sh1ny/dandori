@@ -490,7 +490,11 @@ reconstructPendingRelease(
     );
   }
 
-  final triageEval = evaluateItemTriage(stored.item, graph.codec);
+  final triageEval = evaluateItemTriage(
+    stored.item,
+    graph.codec,
+    registry: graph.registry,
+  );
   if (triageEval == null) {
     final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
     return (

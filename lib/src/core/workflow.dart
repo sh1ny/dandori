@@ -521,8 +521,6 @@ class KindSpec {
     this.createFormat,
     this.designProfile,
     this.ratingField,
-    this.minWork,
-    this.maxWork,
     this.generatedChildKind,
     this.generatedChildFormat,
   });
@@ -564,8 +562,6 @@ class KindSpec {
   final int? createFormat;
   final String? designProfile;
   final String? ratingField;
-  final int? minWork;
-  final int? maxWork;
   final String? generatedChildKind;
   final int? generatedChildFormat;
 

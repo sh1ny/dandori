@@ -16,6 +16,7 @@ import '../../triage.dart';
 import '../../types.dart';
 import '../../core/workflow.dart';
 import 'cycles.dart';
+import 'format_policy.dart';
 import 'lock_config.dart';
 import 'open_questions.dart';
 import 'plan_review_packet.dart';
@@ -50,7 +51,11 @@ ModuleDescriptionOutput _describeDefaultItemTriage(
   String id,
   ModuleTarget target,
 ) {
-  final triage = evaluateItemTriage(item, graph.codec);
+  final triage = evaluateItemTriage(
+    item,
+    graph.codec,
+    registry: graph.registry,
+  );
   if (triage == null) {
     return (
       topLevel: const <String, Object?>{},
@@ -251,6 +256,7 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     ...shippedDefaultFragments,
     testLockFragment,
     acceptanceMinimumFragment,
+    ...formatPolicyFragments,
   ],
   sectionValidators: const {openQuestionsShapeId: validateOpenQuestionsSection},
   internalLockedRecordChecks: const [checkLockedOpenQuestions],
@@ -261,7 +267,9 @@ final InternalWorkflowModule shippedDefaultModule = InternalWorkflowModule(
     (workflow, _) => validateTestLockBindings(workflow),
     (workflow, _) => validateAcceptanceMinimums(workflow),
     (workflow, _) => validateRaiseRules(workflow),
+    (workflow, _) => validateFormatPolicySettings(workflow),
   ],
+  internalFormatPolicy: defaultFormatPolicy,
   internalDescriptions: _shippedDefaultDescriptions,
   internalPrimeRules: _shippedDefaultPrimeRules,
   internalChecks: {

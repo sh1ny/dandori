@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'core/checks.dart' show CheckRegistry;
+import 'core/checks.dart' show CheckRegistry, resolveRegistryForCodec;
 import 'core/modules.dart' show ModuleSectionContext;
 import 'integrity.dart' show Diagnostic;
 import 'json_strict.dart';
@@ -1004,6 +1004,7 @@ void validateRecordFieldsAndShapes(
   Item item,
   DocumentCodec codec, {
   Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
+  CheckRegistry? registry,
 }) {
   final workflow = codec.workflow;
   final fields = item.fields;
@@ -1212,8 +1213,10 @@ void validateRecordFieldsAndShapes(
       body,
       codec,
       kindSpec: kindSpec,
+      formatVersion: format,
       location: recordLocation,
       sectionValidators: sectionValidators,
+      registry: registry,
     );
   }
 
@@ -1269,13 +1272,19 @@ void validateRecordFieldsAndShapes(
   }
 }
 
+/// Validates [body] against the shape of [spec].
+///
+/// Count limits apply only when [kindSpec] is given. They come from [registry],
+/// or from the codec's registry when it is omitted.
 void validateSectionBody(
   SectionSpec spec,
   String body,
   DocumentCodec codec, {
   KindSpec? kindSpec,
+  int? formatVersion,
   String? location,
   Map<String, Object? Function(ModuleSectionContext)>? sectionValidators,
+  CheckRegistry? registry,
 }) {
   if (body.trim().isEmpty) {
     throw FormatException('Section "${spec.name}" must be nonblank.');
@@ -1344,13 +1353,24 @@ void validateSectionBody(
       _validateBulletList(body, spec.name);
     case 'ratedBulletList':
       _validateFencesAndNoStructuralHeadings(body, spec.name);
+      final limits = kindSpec == null
+          ? null
+          : resolveRegistryForCodec(codec, registry)
+                .formatPolicyFor(
+                  codec.workflow,
+                  kindSpec,
+                  formatVersion ??
+                      kindSpec.formatNumber ??
+                      codec.workflow.formatVersion,
+                )
+                ?.limits[spec.id ?? spec.name];
       parseRatedBulletList(
         body,
         codec.workflow,
         spec.ratingScale!,
         sectionName: spec.name,
-        minWork: kindSpec?.minWork,
-        maxWork: kindSpec?.maxWork,
+        min: limits?.min,
+        max: limits?.max,
       );
     case 'labeledFields':
       _validateFencesAndNoStructuralHeadings(body, spec.name);

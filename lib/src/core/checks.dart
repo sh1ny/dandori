@@ -532,6 +532,18 @@ class CheckRegistry {
   List<Diagnostic? Function(Workflow workflow)> get workflowValidators =>
       _workflowValidators;
 
+  /// The policy that the selected owner gives [kind] at format [version], or
+  /// null when no selected module supplies one.
+  FormatPolicy? formatPolicyFor(Workflow workflow, KindSpec kind, int version) {
+    final owner = formatPolicyOwner;
+    if (owner == null) return null;
+    return owner.internalFormatPolicy?.call(
+      workflowViewForModule(workflow, ModuleInputs(owner)),
+      kind,
+      version,
+    );
+  }
+
   bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
 
   Object? Function(ModuleSectionContext)? sectionValidator(String shape) =>
@@ -577,6 +589,7 @@ class CheckRegistry {
       sectionValidators: _sectionValidators,
       lockedRecordChecks: _lockedRecordChecks,
       workflowValidators: _workflowValidators,
+      formatPolicyOwner: formatPolicyOwner,
       descriptions: _descriptions,
       primeRules: _primeRules,
     );
@@ -1731,6 +1744,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
 
   final lockedChecks = <LockedRecordCheckFn>[];
   final workflowValidators = <Diagnostic? Function(Workflow workflow)>[];
+  InternalWorkflowModule? formatPolicyOwner;
   final selectedIds = {for (final module in selected) module.id};
 
   for (final module in selected) {
@@ -1744,6 +1758,14 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         for (final validate in module.internalWorkflowValidators)
           (workflow) => validate(workflow, selectedIds),
       ]);
+      if (module.internalFormatPolicy != null) {
+        if (formatPolicyOwner != null) {
+          throw FormatException(
+            '[modules.duplicate_owner] Duplicate format policy registered by module "${module.id}"; module "${formatPolicyOwner.id}" already supplies one.',
+          );
+        }
+        formatPolicyOwner = module;
+      }
       for (final desc in module.internalDescriptions) {
         addDescription(desc);
       }
@@ -1842,6 +1864,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
         List<Diagnostic? Function(Workflow workflow)>.unmodifiable(
           workflowValidators,
         ),
+    formatPolicyOwner: formatPolicyOwner,
     descriptions: List<RegisteredDescription>.unmodifiable(descriptions),
     primeRules: List<RegisteredPrimeRule>.unmodifiable(primeRules),
   );

@@ -91,6 +91,7 @@ class Counts {
       internalDescriptions: m.internalDescriptions,
       internalPrimeRules: m.internalPrimeRules,
       internalWorkflowValidators: m.internalWorkflowValidators,
+      internalFormatPolicy: m.internalFormatPolicy,
       internalLockedRecordChecks: m.internalLockedRecordChecks,
       internalReadSteps: m.internalReadSteps,
       internalChecks: {

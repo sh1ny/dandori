@@ -1,4 +1,5 @@
 import 'codec.dart';
+import 'core/checks.dart' show CheckRegistry, resolveRegistryForCodec;
 import 'integrity.dart';
 import 'types.dart';
 import 'core/workflow.dart';
@@ -56,14 +57,14 @@ typedef RatedWorkBullet = ({
 
 /// Parses and validates a `ratedBulletList` section (`- <rating> | <scope>`),
 /// checking rating scale membership, nonblank unique single-line scopes, and
-/// optional `[minWork, maxWork]` count bounds.
+/// optional inclusive [min] and [max] counts.
 List<RatedWorkBullet> parseRatedBulletList(
   String body,
   Workflow workflow,
   String ratingScaleId, {
   String sectionName = 'Work',
-  int? minWork,
-  int? maxWork,
+  int? min,
+  int? max,
 }) {
   final scale = workflow.ratingScaleById(ratingScaleId);
   if (scale == null) {
@@ -74,7 +75,7 @@ List<RatedWorkBullet> parseRatedBulletList(
   final trimmed = body.trim();
   if (trimmed.isEmpty) {
     throw FormatException(
-      'Section "$sectionName" must contain at least ${minWork ?? 1} rated bullet(s).',
+      'Section "$sectionName" must contain at least ${min ?? 1} rated bullet(s).',
     );
   }
   final lines = body.split('\n');
@@ -128,15 +129,15 @@ List<RatedWorkBullet> parseRatedBulletList(
     ));
   }
 
-  final effectiveMin = minWork ?? 1;
+  final effectiveMin = min ?? 1;
   if (bullets.length < effectiveMin) {
     throw FormatException(
       'Section "$sectionName" must contain at least $effectiveMin bullet(s) (found ${bullets.length}).',
     );
   }
-  if (maxWork != null && bullets.length > maxWork) {
+  if (max != null && bullets.length > max) {
     throw FormatException(
-      'Section "$sectionName" allows at most $maxWork bullet(s) (found ${bullets.length}).',
+      'Section "$sectionName" allows at most $max bullet(s) (found ${bullets.length}).',
     );
   }
   return List<RatedWorkBullet>.unmodifiable(bullets);
@@ -367,8 +368,13 @@ Map<String, String> parseDesignDetail(
 }
 
 /// Evaluates triage for [item] if its format declares a `designProfile`.
-/// Returns null for legacy formats or workflows without a design profile.
-TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
+/// Returns null for legacy formats or workflows without a design profile. Count
+/// limits come from [registry], or from the codec's registry when omitted.
+TriageEvaluation? evaluateItemTriage(
+  Item item,
+  DocumentCodec codec, {
+  CheckRegistry? registry,
+}) {
   final workflow = codec.workflow;
   final kindSpec = workflow.resolveKindForItem(item.fields);
   if (kindSpec == null || kindSpec.designProfile == null) return null;
@@ -426,13 +432,16 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
     if (ratedSection != null && ratedSection.ratingScale != null) {
       final workBody = item.sections[ratedSection.name];
       if (workBody != null) {
+        final limits = resolveRegistryForCodec(codec, registry)
+            .formatPolicyFor(workflow, kindSpec, item.fields['format'] as int)
+            ?.limits[ratedSection.id ?? ratedSection.name];
         final bullets = parseRatedBulletList(
           workBody,
           workflow,
           ratedSection.ratingScale!,
           sectionName: ratedSection.name,
-          minWork: kindSpec.minWork,
-          maxWork: kindSpec.maxWork,
+          min: limits?.min,
+          max: limits?.max,
         );
         var effectiveLevel = baseEval.effectiveLevel;
         for (final b in bullets) {

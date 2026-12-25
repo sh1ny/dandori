@@ -2,7 +2,7 @@
 format: 2
 id: "t-63d91d5b754230e9650a08e7d506da61"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Bind rated section limits by format"
 parent: "s-4a22569fc4609a62477f5974486a4af0"
 depends: []
@@ -10,8 +10,9 @@ design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:48Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:15:02Z","section":"Work"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T15:34:19Z"}
 complexity: "complex"
-seal: {"metadata":"8487e0e066ab89fc991841b823e6162afd43fdab04f9fe8b4bb5fd74a4e1e310","structure":"6e2866256eefce653f535a47edd073b71871a8904dcc4d07514e7e08d4a17e78","Triage":"7d198cd3264549d0b7f91ea131e66a27e6d6d40c982b9c3a69d1098e65c22040","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"97a962cf11590ab900720f78e637ae82086bf9ac4f0b5da24ebcd97edcf601d7","Acceptance":"bdc27e31ad3fb21e2c237fc7e2b99fcebb1ede21c6e760cc680c5f9c22416188","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"caadcf706cd539e217c2b9d719b6fe8666f4d8d1afaf14bbd5aa05cf59db74ac","structure":"6e2866256eefce653f535a47edd073b71871a8904dcc4d07514e7e08d4a17e78","Triage":"7d198cd3264549d0b7f91ea131e66a27e6d6d40c982b9c3a69d1098e65c22040","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"97a962cf11590ab900720f78e637ae82086bf9ac4f0b5da24ebcd97edcf601d7","Acceptance":"bdc27e31ad3fb21e2c237fc7e2b99fcebb1ede21c6e760cc680c5f9c22416188","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind rated section limits by format
 

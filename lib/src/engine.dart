@@ -2361,8 +2361,10 @@ class DandoriEngine {
               replacement,
               codec,
               kindSpec: kindSpec,
+              formatVersion: stored.item.fields['format'] as int,
               location: id,
               sectionValidators: registry.sectionValidators,
+              registry: registry,
             );
             newSections[section] = replacement;
           }
@@ -4458,7 +4460,11 @@ class DandoriEngine {
       kindSpec.generatedChildKind!,
       kindSpec.generatedChildFormat!,
     )!;
-    final triageEval = evaluateItemTriage(stored.item, codec)!;
+    final triageEval = evaluateItemTriage(
+      stored.item,
+      codec,
+      registry: registry,
+    )!;
     final existingIds = {...graph.byId.keys, ...reservedIds};
     final childIds = <String>[];
     for (var i = 0; i < triageEval.ratedBullets.length; i++) {

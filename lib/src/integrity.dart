@@ -108,6 +108,7 @@ void assertRecordIntegrity(
     item,
     codec,
     sectionValidators: effectiveRegistry.sectionValidators,
+    registry: effectiveRegistry,
   );
   final result = replayRecordHistory(
     item,
@@ -140,6 +141,7 @@ ReplayResult inspectRecordIntegrity(
       item,
       codec,
       sectionValidators: effectiveRegistry.sectionValidators,
+      registry: effectiveRegistry,
     );
   } on SectionDiagnosticException catch (error) {
     return ReplayResult(

@@ -149,8 +149,6 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
-  'minWork',
-  'maxWork',
   'generatedChildKind',
   'generatedChildFormat',
   'fields',
@@ -622,8 +620,6 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
-    required this.minWork,
-    required this.maxWork,
     required this.generatedChildKind,
     required this.generatedChildFormat,
     required this.customFields,
@@ -650,8 +646,6 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
-  final int? minWork;
-  final int? maxWork;
   final String? generatedChildKind;
   final int? generatedChildFormat;
   final List<CustomFieldSpec> customFields;
@@ -2468,30 +2462,9 @@ class _WorkflowCompiler {
           }
         }
 
-        final minWork = _optInt(fmap, 'minWork');
-        final maxWork = _optInt(fmap, 'maxWork');
-        if (minWork != null && minWork < 1) {
-          _fail(fmap['minWork']!, 'Format "$fid" minWork must be >= 1.');
-        }
-        if (maxWork != null && maxWork < 1) {
-          _fail(fmap['maxWork']!, 'Format "$fid" maxWork must be >= 1.');
-        }
-        if (minWork != null && maxWork != null && minWork > maxWork) {
-          _fail(
-            fmap['minWork']!,
-            'Format "$fid" minWork ($minWork) cannot exceed maxWork ($maxWork).',
-          );
-        }
         final hasRatedWork = sections.any(
           (s) => s.shape == SectionShape.ratedBulletList,
         );
-        if ((minWork != null || maxWork != null) && !hasRatedWork) {
-          _fail(
-            fmap['minWork'] ?? fmap['maxWork']!,
-            'Format "$fid" declares minWork/maxWork without a ratedBulletList section.',
-          );
-        }
-
         final generatedChildKind = _optString(fmap, 'generatedChildKind');
         final generatedChildFormat = _optInt(fmap, 'generatedChildFormat');
         if ((generatedChildKind == null) != (generatedChildFormat == null)) {
@@ -2532,8 +2505,6 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
-          minWork: minWork,
-          maxWork: maxWork,
           generatedChildKind: generatedChildKind,
           generatedChildFormat: generatedChildFormat,
           customFields: List<CustomFieldSpec>.unmodifiable(customFields),
@@ -3642,8 +3613,6 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
-          minWork: pf.minWork,
-          maxWork: pf.maxWork,
           generatedChildKind: pf.generatedChildKind,
           generatedChildFormat: pf.generatedChildFormat,
         );
@@ -3693,8 +3662,6 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
-        minWork: primary.minWork,
-        maxWork: primary.maxWork,
         generatedChildKind: primary.generatedChildKind,
         generatedChildFormat: primary.generatedChildFormat,
       );
