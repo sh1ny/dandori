@@ -3314,6 +3314,7 @@ class DandoriEngine {
         );
         final promptSections = List<String>.from(initialPromptSections);
         var approvalSubject = initialApprovalSubject;
+        Future<Diagnostic?> Function()? approvalRecheck;
         var promptText = initialPromptText;
         final inputEvidence = _collectCliInputEvidence(
           transition,
@@ -3357,6 +3358,7 @@ class DandoriEngine {
               prepDiagnostics = prepared.diagnostics;
               if (prepared.approvalSubject != null) {
                 approvalSubject = prepared.approvalSubject;
+                approvalRecheck = prepared.recheck;
               }
               if (prepared.promptSection != null &&
                   prepared.promptSection!.isNotEmpty) {
@@ -3723,50 +3725,17 @@ class DandoriEngine {
             }
           }
 
-          // Recheck bound Git candidate HEAD after interactive confirmation or
-          // external approval so a commit move during the wait cannot be accepted.
-          final activeComparison = comparison;
-          if (activeComparison != null &&
-              approvalSubject != null &&
-              approvalSubject['candidate'] is String) {
-            final boundCandidate = approvalSubject['candidate'] as String;
-            try {
-              final headAfterConfirm = await activeComparison.head();
-              if (headAfterConfirm != boundCandidate) {
-                return GuardedStageContinuation.done(
-                  _errorResult(
-                    code: 1,
-                    json: args.json,
-                    diagnostics: [
-                      Diagnostic(
-                        location: id,
-                        field: 'candidate',
-                        rule: 'code_review.head_mismatch',
-                        reason:
-                            'Repository HEAD "$headAfterConfirm" does not match candidate "$boundCandidate".',
-                        repair: 'Keep HEAD at the submitted candidate or withdraw and resubmit.',
-                      ),
-                    ],
-                  ),
-                );
-              }
-            } on FormatException catch (error) {
-              return GuardedStageContinuation.done(
-                _errorResult(
-                  code: 1,
-                  json: args.json,
-                  diagnostics: [
-                    Diagnostic(
-                      location: id,
-                      field: 'candidate',
-                      rule: 'code_review.git_error',
-                      reason: error.message,
-                      repair: 'Ensure repository HEAD is readable and retry.',
-                    ),
-                  ],
-                ),
-              );
-            }
+          // The preparer may recheck its own subject now that the wait for the
+          // approval is over.
+          final recheckError = await approvalRecheck?.call();
+          if (recheckError != null) {
+            return GuardedStageContinuation.done(
+              _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [recheckError],
+              ),
+            );
           }
         }
 

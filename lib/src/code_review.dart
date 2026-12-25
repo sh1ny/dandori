@@ -1350,7 +1350,7 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     return fail(
       'code_review.unavailable',
       '"${ctx.command}" is not available for "${kindSpec.name}" "${ctx.id}" in status "$status".',
-      'Submit the story for code review before requesting a packet.',
+      'Submit the item for code review before requesting a packet.',
     );
   }
 
@@ -1838,7 +1838,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       return fail(
         'code_review.excluded_actor',
         'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "${ctx.id}".',
-        'Use an independent reviewer who did not implement or submit the story.',
+        'Use an independent reviewer who did not implement or submit the item.',
       );
     }
 
@@ -2163,7 +2163,7 @@ applyCodeReviewVerdict({
       return fail(
         'code_review.excluded_actor',
         'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "$id".',
-        'Use an independent reviewer who did not implement or submit the story.',
+        'Use an independent reviewer who did not implement or submit the item.',
       );
     }
     if (reportActor == lead) {
@@ -3042,7 +3042,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     return fail(
       'code_review.no_pass',
       'Item "${ctx.id}" has no active passing code review to finish.',
-      'Pass code review before finishing the story.',
+      'Pass code review before finishing the item.',
     );
   }
 
@@ -3516,6 +3516,7 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
         repair: repair,
       ),
     ],
+    recheck: null,
   );
 
   final comparison = ctx.comparison;
@@ -3549,9 +3550,10 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     );
   }
 
+  final id = ctx.id;
   final headErr = await verifyExactCheckout(
     comparison: comparison,
-    id: ctx.id,
+    id: id,
     candidate: candidate,
   );
   if (headErr != null) {
@@ -3562,6 +3564,7 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
       approvalSubject: null,
       promptSection: null,
       diagnostics: [headErr],
+      recheck: null,
     );
   }
 
@@ -3680,6 +3683,14 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     approvalSubject: subject,
     promptSection: prompt.toString(),
     diagnostics: const <Diagnostic>[],
+    recheck: () => verifyExactCheckout(
+      comparison: comparison,
+      id: id,
+      candidate: candidate,
+      field: 'candidate',
+      mismatchRepair:
+          'Keep HEAD at the submitted candidate or withdraw and resubmit.',
+    ),
   );
 }
 

@@ -1001,22 +1001,26 @@ Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
 }
 
 /// Verifies that live repository HEAD equals [candidate] exactly without
-/// reviewed-tree fallback.
+/// reviewed-tree fallback. Errors name [field], and a mismatch uses
+/// [mismatchRepair] when given.
 Future<Diagnostic?> verifyExactCheckout({
   required ComparisonSource comparison,
   required String id,
   required String candidate,
+  String field = 'report',
+  String? mismatchRepair,
 }) async {
   try {
     final currentHead = await comparison.head();
     if (currentHead != candidate) {
       return Diagnostic(
         location: id,
-        field: 'report',
+        field: field,
         rule: 'code_review.head_mismatch',
         reason:
             'Repository HEAD "$currentHead" does not match candidate "$candidate".',
         repair:
+            mismatchRepair ??
             'Check out "$candidate" or withdraw and resubmit before accepting.',
       );
     }
@@ -1024,7 +1028,7 @@ Future<Diagnostic?> verifyExactCheckout({
   } on FormatException catch (error) {
     return Diagnostic(
       location: id,
-      field: 'report',
+      field: field,
       rule: 'code_review.git_error',
       reason: error.message,
       repair: 'Ensure repository HEAD is readable and retry.',

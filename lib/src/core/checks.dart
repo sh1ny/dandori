@@ -156,6 +156,11 @@ typedef TransitionAsyncPrepareFn = Future<TransitionPrepareResult> Function(
   TransitionAsyncPrepareContext ctx,
 );
 
+/// Internal: what an approval preparer returns to the guarded writer.
+///
+/// [recheck] belongs to [approvalSubject]. The writer awaits it once after the
+/// approval is given, outside the store lock, and refuses the action with the
+/// diagnostic it returns. Null means there is nothing to recheck.
 typedef ApprovalPrepareResult = ({
   Map<String, Object?> eventFields,
   Map<String, String> sectionEdits,
@@ -163,6 +168,7 @@ typedef ApprovalPrepareResult = ({
   Fields? approvalSubject,
   String? promptSection,
   List<Diagnostic> diagnostics,
+  Future<Diagnostic?> Function()? recheck,
 });
 
 typedef TransitionApprovalPrepareFn = Future<ApprovalPrepareResult> Function(

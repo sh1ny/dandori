@@ -1899,6 +1899,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
             'Fix the replacement grant input and re-run "${ctx.transition.action}".',
       ),
     ],
+    recheck: null,
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
@@ -2281,6 +2282,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
     approvalSubject: subject,
     promptSection: promptBuf.toString(),
     diagnostics: const <Diagnostic>[],
+    recheck: null,
   );
 }
 

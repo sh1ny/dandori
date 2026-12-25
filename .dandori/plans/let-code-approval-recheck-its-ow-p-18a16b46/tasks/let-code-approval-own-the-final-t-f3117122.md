@@ -2,7 +2,7 @@
 format: 2
 id: "t-f3117122469aa77f4e864c3f04e5b221"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Bind the recheck to the current subject, correct four repairs and enforce exact imports."
 assignee: "sh1ny"
 parent: "s-29ebb1c9b39a6d88ee2e5c1eb5194733"
@@ -10,8 +10,9 @@ depends: []
 design: ["p-18a16b46693eacdc26662604722a1a42#context","p-18a16b46693eacdc26662604722a1a42#decisions","p-18a16b46693eacdc26662604722a1a42#modules","p-18a16b46693eacdc26662604722a1a42#approval","p-18a16b46693eacdc26662604722a1a42#interactions","p-18a16b46693eacdc26662604722a1a42#state","p-18a16b46693eacdc26662604722a1a42#limits","p-18a16b46693eacdc26662604722a1a42#changes","p-18a16b46693eacdc26662604722a1a42#imports","p-18a16b46693eacdc26662604722a1a42#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T01:57:28Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T02:59:55Z"}
 complexity: "complex"
-seal: {"metadata":"20371d3199034a576069bb38a4c323b8699a60b26b46461e6bcc65e7a66a67a4","structure":"c3646ef779c5ec099bce1ed96d6d535ab5e0832d6014e08e541a1d398d22df75","Triage":"db835e28f84003877c5a9200bec89eb2edb1154475049922fefa7bcf6752d7cf","Design detail":"5510c01d5c434d5684fdba16d9e31c08c7c3c4a32fa1df8787bec156ad3ddb8a","Work":"7a4d6ea6e25fee345b05a625580776ef5ba4413f3ae36acd24d6667569000ed4","Acceptance":"b8741c6ead32113a735ed704f682c6d686655190297efc4480006b33c38417d6","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"3678dc4e86dd5199bb02f48615ca1ed5684854ef6d9ae2a72cb918c9c46b91fd","structure":"c3646ef779c5ec099bce1ed96d6d535ab5e0832d6014e08e541a1d398d22df75","Triage":"db835e28f84003877c5a9200bec89eb2edb1154475049922fefa7bcf6752d7cf","Design detail":"5510c01d5c434d5684fdba16d9e31c08c7c3c4a32fa1df8787bec156ad3ddb8a","Work":"7a4d6ea6e25fee345b05a625580776ef5ba4413f3ae36acd24d6667569000ed4","Acceptance":"b8741c6ead32113a735ed704f682c6d686655190297efc4480006b33c38417d6","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Let code approval own the final HEAD read
 
