@@ -3607,7 +3607,8 @@ class DandoriEngine {
               rawReply = await handler.invoke({
                 'channel': approvalBinding.id,
                 'reference': approvalRef!,
-                'subject': approvalSubject!,
+                // A copy, so a handler cannot edit the subject checked below.
+                'subject': <String, Object?>{...approvalSubject!},
               }, const {});
             } on PluginCallException catch (error) {
               return GuardedStageContinuation.done(
