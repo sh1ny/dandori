@@ -9,8 +9,9 @@ depends: ["t-049be3470362a7cf55d70ec84dc796dd"]
 design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230b04f2ad39#decisions","p-a732f2166ec53a5d400c230b04f2ad39#modules","p-a732f2166ec53a5d400c230b04f2ad39#interactions","p-a732f2166ec53a5d400c230b04f2ad39#state","p-a732f2166ec53a5d400c230b04f2ad39#changes","p-a732f2166ec53a5d400c230b04f2ad39#locks","p-a732f2166ec53a5d400c230b04f2ad39#limits","p-a732f2166ec53a5d400c230b04f2ad39#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:56Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:23:58Z","section":"Work"}
 complexity: "complex"
-seal: {"metadata":"448c22a9c83a5d333989ddd7ce0c030b5f37759893a882902a82ce90d5c128b0","structure":"f1b6e426a561aa935c130e10f833e8c26e3256d1cbc614af0de2e4e9142e3dd5","Triage":"ca25adbbb5fc1177c0740576510af8fc7ca52613dbbc26f7cbf946b53deab830","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"7e696f548b2604b0f03822ab0d7f123768cc92bcd9f66fd3a676b53afebe8261","Acceptance":"82d5204a3b8a6ebd848dc2d306e026cc7301bcf7a38d988477b2d9c84bed8637","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"11c8e191125be9873e17f029dc69f2b7f11a09ac713cbe42a812d538ed3af7ab","structure":"f1b6e426a561aa935c130e10f833e8c26e3256d1cbc614af0de2e4e9142e3dd5","Triage":"ca25adbbb5fc1177c0740576510af8fc7ca52613dbbc26f7cbf946b53deab830","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"0ae73c1c596c2a4262739058b8248bc6333b1c3fa6061652e3d4dcf5153953cc","Acceptance":"82d5204a3b8a6ebd848dc2d306e026cc7301bcf7a38d988477b2d9c84bed8637","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Use one task producer for release and repair
 
@@ -34,7 +35,7 @@ verification: p-a732f2166ec53a5d400c230b04f2ad39#verification
 
 ## Work
 
-Extract shipped derive and seal and core child assembly. Keep direct engine counting until the final task. At use, name missing settings or sections rather than reporting a bare null assertion. Keep one catch around derivation and encoding. Use the generation setting as the diagnostic field if no rated section is usable. Preserve both repair encoding failures and drift behavior.
+Extract shipped derive and seal and core child assembly. Keep direct engine counting until the final task. At use, name the missing setting or section in the field or structured error data, not only in the reason. Keep the resolved rated field when available. Keep one catch around derivation and encoding. Use the generation setting as the diagnostic field if no rated section is usable. Preserve both repair encoding failures and drift behavior.
 
 ## Acceptance
 

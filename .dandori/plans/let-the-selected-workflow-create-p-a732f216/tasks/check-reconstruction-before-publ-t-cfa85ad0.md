@@ -9,8 +9,9 @@ depends: ["t-db024af50f626b414fbb42425471c15a"]
 design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230b04f2ad39#decisions","p-a732f2166ec53a5d400c230b04f2ad39#modules","p-a732f2166ec53a5d400c230b04f2ad39#interactions","p-a732f2166ec53a5d400c230b04f2ad39#state","p-a732f2166ec53a5d400c230b04f2ad39#changes","p-a732f2166ec53a5d400c230b04f2ad39#locks","p-a732f2166ec53a5d400c230b04f2ad39#limits","p-a732f2166ec53a5d400c230b04f2ad39#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:59Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:24:02Z","section":"Work"}
 complexity: "complex"
-seal: {"metadata":"489f0aed568619dd678293240f928d7f7c313bd3aa22412acce51be64bdfa3af","structure":"e93c21421740379d50587e9b2a8fcd06b9c332755e5004a129eb60daaeda5938","Triage":"c8d0be730afb352b7f011db12ef207cac934a22b29e95a66f2f8667f2466297e","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"e70382dfc3a874c47b6766a239352de42d21df20370b4c4974d9283c12312bcf","Acceptance":"4aa960405c74def63dae99c3402cdcd5197fe99a6287760b966846a77db45683","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"027e9989be0bccb75e25ee6c1294f5a6889e677d4aac4ee7cecdf700aaf01163","structure":"e93c21421740379d50587e9b2a8fcd06b9c332755e5004a129eb60daaeda5938","Triage":"c8d0be730afb352b7f011db12ef207cac934a22b29e95a66f2f8667f2466297e","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"1b8e0ac3dd5499131f798c9016e90479704a18f7dca48caea74c52aacb1d1ffb","Acceptance":"4aa960405c74def63dae99c3402cdcd5197fe99a6287760b966846a77db45683","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Check reconstruction before publishing the parent
 
@@ -34,7 +35,15 @@ verification: p-a732f2166ec53a5d400c230b04f2ad39#verification
 
 ## Work
 
-Replace engine counting in fast, preview and fresh paths. Check the bound key once after merging outputs. Run normal candidate validation first, then reconstruct without proposed children before any write. Convert throws building that view or reconstructing to record.format at the bound key. Before first code review of this story repeat the 392 pairs and store fixes outside tests with real keys. In test/seam_review_imports_test.dart only, delete line 45 `  ('src/engine.dart', _triage),` and remove `export 'triage.dart'; ` at 104, change `eight` to `seven` at 119 as in Design#locks.
+Replace engine counting in fast, preview and fresh paths. Check the bound key once after merging outputs. Run normal candidate validation first, then reconstruct without proposed children before any write. Convert throws building that view or reconstructing to record.format at the bound key. Before first code review of this story repeat the 392 pairs and the store fixes outside the test tree with the real keys. In test/seam_review_imports_test.dart only, apply Design#locks lines 45, 104 and 119:
+
+```diff
+-  ('src/engine.dart', _triage),
+-  'src/engine.dart': "import 'release.dart'; export 'triage.dart'; import 'guarded_commit.dart';",
++  'src/engine.dart': "import 'release.dart'; import 'guarded_commit.dart';",
+-  test('core uses exactly the eight remaining direct exceptions', () {
++  test('core uses exactly the seven remaining direct exceptions', () {
+```
 
 ## Acceptance
 
