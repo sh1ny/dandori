@@ -336,6 +336,7 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   );
 
   final extraStored = <Stored>[];
+  final extraEncoded = <String>[];
   for (final child in extraCreated) {
     final String childEncoded;
     try {
@@ -355,6 +356,7 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
         ],
       );
     }
+    extraEncoded.add(childEncoded);
     extraStored.add((
       item: child,
       revision: codec.sha256Hex(childEncoded),
@@ -375,7 +377,60 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
           isolatedEditedPendingRoots.contains(d.location)))
         d,
   ];
+  if (diagnostics.isEmpty && extraEncoded.isNotEmpty) {
+    final error = _checkRepairable(
+      codec: codec,
+      registry: registry,
+      parent: candidateStored,
+      children: extraEncoded,
+    );
+    if (error != null) diagnostics.add(error);
+  }
   return (revision: revision, diagnostics: diagnostics);
+}
+
+/// Repairs [parent] as if the process had stopped right after writing it.
+/// Returns an error unless that gives exactly [children].
+Diagnostic? _checkRepairable({
+  required DocumentCodec codec,
+  required CheckRegistry registry,
+  required Stored parent,
+  required List<String> children,
+}) {
+  final fields = parent.item.fields;
+  final id = fields['id'] as String;
+  String? cause;
+  try {
+    final repaired = reconstructPendingRelease(
+      analyzeGraph([parent], codec, registry: registry),
+      id,
+    );
+    if (repaired.errors.isNotEmpty) {
+      cause = repaired.errors.first.reason;
+    } else {
+      final encoded = [
+        for (final c in repaired.missingChildren) codec.encode(c),
+      ];
+      if (encoded.length != children.length ||
+          encoded.indexed.any((e) => e.$2 != children[e.$1])) {
+        cause = 'Repair would create other records.';
+      }
+    }
+  } catch (error) {
+    cause = '$error';
+  }
+  if (cause == null) return null;
+  final kind = codec.workflow.resolveKindForItem(fields)!;
+  return Diagnostic(
+    location: id,
+    field: registry
+        .childProductionFor(codec.workflow, kind, fields)
+        ?.evidenceKey,
+    rule: 'record.format',
+    reason:
+        'Dandori could not repair this change after an interruption: $cause',
+    repair: 'Do not change content that the generated records copy in the same transition, and check that the module and the codec return the same output each time.',
+  );
 }
 
 class GuardedCommitSession {
@@ -1316,7 +1371,7 @@ class GuardedCommit {
               location: childId,
               rule: 'store.write_uncertain',
               reason:
-                  'Release child write for "$childId" failed or acknowledgement was lost: ${error.message}',
+                  'Child write for "$childId" failed or acknowledgement was lost: ${error.message}',
               repair: 'Re-read the store to inspect persisted state before acting again.',
             ),
           ],

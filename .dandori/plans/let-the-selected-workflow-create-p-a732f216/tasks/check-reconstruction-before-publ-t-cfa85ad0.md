@@ -2,7 +2,7 @@
 format: 2
 id: "t-cfa85ad0f2d6bac791dd9a366274894b"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Check reconstruction before publishing the parent"
 parent: "s-5df65c2fa3ebf818a39be6f6879fab6b"
 depends: ["t-db024af50f626b414fbb42425471c15a"]
@@ -10,8 +10,9 @@ design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:59Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:24:02Z","section":"Work"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T17:14:08Z"}
 complexity: "complex"
-seal: {"metadata":"027e9989be0bccb75e25ee6c1294f5a6889e677d4aac4ee7cecdf700aaf01163","structure":"e93c21421740379d50587e9b2a8fcd06b9c332755e5004a129eb60daaeda5938","Triage":"c8d0be730afb352b7f011db12ef207cac934a22b29e95a66f2f8667f2466297e","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"1b8e0ac3dd5499131f798c9016e90479704a18f7dca48caea74c52aacb1d1ffb","Acceptance":"4aa960405c74def63dae99c3402cdcd5197fe99a6287760b966846a77db45683","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"7a73e0489bd5849466d1b289e3427529b505ff746fd903e5d7412b7de0593699","structure":"e93c21421740379d50587e9b2a8fcd06b9c332755e5004a129eb60daaeda5938","Triage":"c8d0be730afb352b7f011db12ef207cac934a22b29e95a66f2f8667f2466297e","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"1b8e0ac3dd5499131f798c9016e90479704a18f7dca48caea74c52aacb1d1ffb","Acceptance":"4aa960405c74def63dae99c3402cdcd5197fe99a6287760b966846a77db45683","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Check reconstruction before publishing the parent
 

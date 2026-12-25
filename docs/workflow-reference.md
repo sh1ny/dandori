@@ -212,6 +212,8 @@ Set both values or neither. `generatedChildKind` names one of the kind's `childr
 
 Dandori creates the children when a transition moves the record into a status in `canHaveChildrenIn` from a status outside it. It lists them in a receipt under `release` in the same history event. `check` requires the receipt on those events and refuses it on every other event, unless the transition declares `release` as optional evidence. A move from one status in the list to another creates nothing. Nobody can create a child of such a record by hand.
 
+A check or trigger cannot supply `release` when the transition needs a receipt. Dandori then refuses the transition with `workflow.conflicting_output` and writes nothing. Earlier versions replaced the value. Remove `release` from the output. You can still list it as optional evidence.
+
 A trigger can return a `release` value that its transition does not list. On a format that generates records, the transition then fails with `evidence.fields` when it needs no receipt. On any other format Dandori ignores the value, as it ignores any other evidence from a trigger that the transition does not list. Earlier versions refused it there too.
 
 Dandori must be able to fill every section of the generated format. A section needs the shape `triageChecklist` or `designDetail`, the `descriptionSection` name, the `criteria` role with a `criteria` section on the source format, or a `defaultText`. Dandori does not check the rest of the mapping when it loads the workflow, for example that the source has a design profile.
@@ -221,9 +223,13 @@ The transition fails with `record.format` and writes nothing in these cases:
 - The mapping is incomplete. The source format needs `designProfile` and a `designBlocks` section. It also needs a section with the `criteria` role if the generated format has one, even when that one has a `defaultText`. The generated format needs `ratingField`, `descriptionSection`, a `triageChecklist` section and a `designDetail` section. The error gives the name of the absent part under `missing`. Add it to the format.
 - A bullet is longer than `summaryMaxScalarLength`. The reason gives the number of the bullet. Shorten the bullet.
 - The format generates no records. A `triageChecklist` section on the source format causes this, because Dandori then reads the ratings from the checklist and not from the bullets. Earlier versions made the transition and created nothing. Remove the checklist from the source format.
-- Dandori cannot write one of the generated records. The reason gives its number.
+- Dandori cannot write one of the generated records. The reason gives its number. If a section validator of a module refuses the record, the error has the rule and field of the validator instead.
 
 The error names the source record and its `ratedBulletList` section. In every case but the third, earlier versions failed with `cli.internal_error`.
+
+Dandori writes the source record first and then each generated record. If it stops in between, the next command that writes creates the missing records from the source record and the receipt. Before the first write, and in a preview, Dandori therefore checks that it could repair the change. If not, the transition fails with `record.format` at `release`. This happens when a trigger or check edits a section that the generated records copy, in the same transition. Edit the section in an earlier transition. Earlier versions made such a transition and could not repair it. A module or codec that returns different output each time also causes it.
+
+The receipt also records who created the source record. Repair does not use that name, so it does not notice a wrong one.
 
 The errors at load are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
 
@@ -510,7 +516,7 @@ These internal names moved to `lib/src/modules/default/`, so change the import:
 - To `review_config.dart` from `core/workflow.dart`: `ReviewerSpec`, `ReviewerAttachmentSpec` and `RaiseRuleSpec`.
 - To `verdict_role.dart` from `core/workflow.dart`: `VerdictRole`. `src/workflow.dart` still exports it.
 
-`release.dart` no longer has `deriveGeneratedChildren`. Get the bound production from `registry.childProductionFor(workflow, kind, fields)` and pass it to `buildGeneratedChildren` in the same file. It returns the children and the receipt, or an `error` where the old function threw.
+`release.dart` no longer has `deriveGeneratedChildren`. Get the bound production from `registry.childProductionFor(workflow, kind, fields)` and pass it to `buildGeneratedChildren` in the same file. It returns the children and the receipt, or an `error` where the old function threw. `validateCandidateInGraph` now also checks that `extraCreated` can be repaired from the candidate.
 
 `src/workflow.dart` now exports its own `TransitionSpec`, a subclass of the core type that adds the optional `verdictRole`. Constructor calls through that import work as before. A variable that receives transitions from a loaded workflow needs an inferred type, or the type from `core/workflow.dart`.
 

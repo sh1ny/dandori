@@ -5,6 +5,8 @@ import 'support/guard.dart' show command;
 import 'support/seam_release_codec.dart' show located;
 import 'support/seam_release_press.dart';
 
+const _ticket = {'ticket': 1};
+
 /// A press workflow whose `issue` command prints a ticket as `release`.
 String _press({
   String settings = pair,
@@ -28,7 +30,7 @@ String _press({
           'evidenceFields:\n  - {id: release, kind: structuredJson}\nkinds:\n',
         );
 
-Future<Book> _issuable(String yaml) => manuscript(
+Future<Book> _issuable(String yaml, {Object? value = _ticket}) => manuscript(
   yaml: yaml,
   handlers: [
     (
@@ -39,9 +41,7 @@ Future<Book> _issuable(String yaml) => manuscript(
         'evidence': ['release'],
       },
       invoke: (_, _) => {
-        'evidence': {
-          'release': {'ticket': 1},
-        },
+        'evidence': {'release': value},
       },
     ),
   ],
@@ -62,6 +62,23 @@ void main() {
     );
     expect(b.item, before);
   });
+
+  for (final value in [_ticket, null]) {
+    test('a move that needs a receipt refuses an unlisted $value', () async {
+      final b = await _issuable(
+        _press(openIn: '[ready, paused]'),
+        value: value,
+      );
+      final before = b.s.snapshot();
+      located(
+        await b.move('issue', code: 1),
+        b.id,
+        'workflow.conflicting_output',
+        'release',
+      );
+      expect(b.s.snapshot(), before);
+    });
+  }
 
   for (final settings in [pair, '']) {
     final name = settings.isEmpty ? 'without' : 'with';

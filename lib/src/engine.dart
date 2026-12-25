@@ -15,7 +15,6 @@ import 'json_strict.dart';
 import 'prime.dart' show runPrime;
 import 'release.dart';
 import 'store.dart';
-import 'triage.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 
@@ -4509,6 +4508,22 @@ class DandoriEngine {
       );
     }
 
+    if (eventFields.containsKey(production.evidenceKey)) {
+      return (
+        children: const [],
+        evidenceKey: production.evidenceKey,
+        error: Diagnostic(
+          location: id,
+          field: production.evidenceKey,
+          rule: 'workflow.conflicting_output',
+          reason:
+              'A check or trigger supplied "${production.evidenceKey}", but Dandori writes that evidence itself when "$id" moves to "$targetStatus".',
+          repair:
+              'Remove "${production.evidenceKey}" from the output of the check or trigger.',
+        ),
+      );
+    }
+
     final derived = buildGeneratedChildren(
       workflow: workflow,
       codec: codec,
@@ -4519,15 +4534,10 @@ class DandoriEngine {
       actor: actor,
       sourceAuthor: graph.replays[id]?.createAuthor,
       timestamp: timestamp,
-      childIds: (_) {
+      childIds: (count) {
         final prefix = workflow
             .resolveKind(production.targetKind, production.targetFormat)!
             .prefix;
-        final count = evaluateItemTriage(
-          stored.item,
-          codec,
-          registry: registry,
-        )!.ratedBullets.length;
         final taken = {...graph.byId.keys, ...reservedIds};
         final ids = <String>[];
         for (var i = 0; i < count; i++) {

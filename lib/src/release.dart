@@ -155,17 +155,22 @@ buildGeneratedChildren({
       receipt: freezeModuleValue(receipt) as Fields,
       error: null,
     );
-  } on SectionDiagnosticException catch (error) {
-    return refuse(error.diagnostic);
   } catch (error) {
-    final cause = error is FormatException ? error.message : '$error';
+    final known = error is SectionDiagnosticException ? error.diagnostic : null;
+    if (known != null && current == null) return refuse(known);
+    final cause =
+        known?.reason ?? (error is FormatException ? error.message : '$error');
     return refuse(
       Diagnostic(
+        // A generated record has an ID that is not stored yet.
         location: sourceId,
-        field: field,
-        rule: 'record.format',
+        field: known == null ? field : known.field,
+        rule: known?.rule ?? 'record.format',
         reason: current == null ? cause : 'Generated record $current: $cause',
-        repair: 'Fix the record or the workflow format, then retry.',
+        repair:
+            known?.repair ??
+            'Fix the record or the workflow format, then retry.',
+        extra: known?.extra ?? const {},
       ),
     );
   }

@@ -1,6 +1,7 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'package:dandori/src/codec.dart' show SectionDiagnosticException;
 import 'package:dandori/src/core/checks.dart'
     show
         CheckRegistry,
@@ -16,7 +17,9 @@ import 'package:dandori/src/release.dart'
 import 'package:dandori/src/triage.dart' show evaluateItemTriage;
 import 'package:dandori/src/workflow.dart' show KindSpec, SectionSpec;
 
+import 'support/guard.dart' show command, publish;
 import 'support/seam_release_binding.dart' show limited;
+import 'support/seam_release_codec.dart' show faulty, located;
 import 'support/seam_release_press.dart';
 import 'support/seam_review_host.dart' show host;
 
@@ -81,6 +84,66 @@ CheckRegistry _oneScene(ConfiguredWorkflowRunner bound) =>
         ),
       ),
     ]);
+
+ChildProduction _with(
+  ChildProduction p, {
+  ({Diagnostic? error, List<Item> drafts}) Function(
+    Item,
+    ActorPair,
+    DocumentCodec,
+  )?
+  derive,
+  Fields Function(ActorPair?, String, List<({String id, String digest})>)? seal,
+}) => (
+  targetKind: p.targetKind,
+  targetFormat: p.targetFormat,
+  evidenceKey: p.evidenceKey,
+  requiresEvidence: p.requiresEvidence,
+  derive: derive ?? p.derive,
+  seal: seal ?? p.seal,
+);
+
+/// The registry of [bound] with another producer.
+CheckRegistry _changed(
+  ConfiguredWorkflowRunner bound,
+  ChildProduction Function(ChildProduction) change,
+) => buildRegistryForModules([
+  InternalWorkflowModule(
+    id: 'changed',
+    internalFormatPolicy: (view, kind, version) {
+      final policy = bound.registry.formatPolicyFor(
+        bound.codec.workflow,
+        kind,
+        version,
+      )!;
+      final production = policy.production;
+      return (
+        limits: policy.limits,
+        production: production == null ? null : change(production),
+      );
+    },
+  ),
+]);
+
+Future<void> _refusesRelease(
+  Book b,
+  ConfiguredWorkflow runner, {
+  String? ordinary,
+}) async {
+  final before = b.s.snapshot(), writes = b.s.store.writes;
+  final result = await command(runner, b.s.store, b.s, [
+    'issue', b.id, '--revision', b.s.revision(b.id), //
+    '--person', owner, '--agent', author,
+  ]);
+  if (ordinary == null) {
+    located(result, b.id, 'record.format', 'release');
+  } else {
+    final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+    expect(errors.first['rule'], ordinary, reason: result.out);
+  }
+  expect(b.s.store.writes, writes);
+  expect(b.s.snapshot(), before);
+}
 
 ({List<Item> children, Fields receipt, Diagnostic? error}) _build(
   Item source,
@@ -267,14 +330,7 @@ void main() {
     final built = _build(
       b.item,
       b.runner as ConfiguredWorkflowRunner,
-      change: (p) => (
-        targetKind: p.targetKind,
-        targetFormat: p.targetFormat,
-        evidenceKey: p.evidenceKey,
-        requiresEvidence: p.requiresEvidence,
-        derive: p.derive,
-        seal: (creator, at, entries) => kept,
-      ),
+      change: (p) => _with(p, seal: (creator, at, entries) => kept),
     );
     nested.clear();
     kept.clear();
@@ -282,6 +338,167 @@ void main() {
       'children': ['kept'],
     });
   });
+
+  for (final (label, rule, listed) in [
+    ('no children', 'release.missing_receipt', (List<Fields> all) => null),
+    ('another order', null, (List<Fields> all) => all.reversed.toList()),
+  ]) {
+    test('a receipt with $label stops the release before any write', () async {
+      final bound =
+          await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
+      final runner = ConfiguredWorkflowRunner(
+        codec: _HostCodec(bound.codec.workflow, bound.registry),
+        registry: _changed(
+          bound,
+          (p) => _with(
+            p,
+            seal: (creator, at, entries) => {
+              'at': at,
+              'children': ?listed([
+                for (final e in entries) {'id': e.id, 'digest': e.digest},
+              ]),
+            },
+          ),
+        ),
+      );
+      final b = await manuscript(runner: bound);
+      await _refusesRelease(b, runner, ordinary: rule);
+    });
+  }
+
+  for (final (failing, fault) in [
+    (3, 'throws'),
+    (4, 'throws'),
+    (5, 'throws'),
+    (5, 'changes its output'),
+  ]) {
+    test('a codec that $fault at encode $failing stops the release', () async {
+      final bound = await compileBook(yaml: press());
+      final runner = faulty(bound, (item, n, text) {
+        if (item.fields['kind'] == 'proof' && n == failing) {
+          return fault == 'throws' ? throw StateError('unavailable') : '$text ';
+        }
+        return text;
+      });
+      await _refusesRelease(await manuscript(runner: bound), runner);
+    });
+  }
+
+  test('the registry of the runner checks the repair', () async {
+    final bound = await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
+    final plain = buildRegistryForModules([
+      InternalWorkflowModule(
+        id: 'plain',
+        internalFormatPolicy: (view, kind, version) =>
+            (limits: const {}, production: null),
+      ),
+    ]);
+    final b = await manuscript(
+      runner: ConfiguredWorkflowRunner(
+        codec: _HostCodec(bound.codec.workflow, plain),
+        registry: bound.registry,
+      ),
+    );
+    await b.move('issue');
+    expect(b.s.store.rows, hasLength(3));
+  });
+
+  for (final count in [1, 3]) {
+    test('repair refuses a producer that now drafts $count of two', () async {
+      final bound =
+          await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
+      final b = await manuscript(runner: bound);
+      await b.move('issue');
+      final registry = _changed(
+        bound,
+        (p) => _with(
+          p,
+          derive: (source, actor, codec) {
+            final drafts = p.derive(source, actor, codec).drafts;
+            return (
+              error: null,
+              drafts: [...drafts, ...drafts].take(count).toList(),
+            );
+          },
+        ),
+      );
+      final repaired = reconstructPendingRelease(
+        analyzeGraph(
+          [b.s.store.rows.first],
+          MarkdownCodec(workflow: bound.codec.workflow),
+          registry: registry,
+        ),
+        b.id,
+      );
+      expect(repaired.missingChildren, isEmpty);
+      expect(repaired.errors.map((d) => d.rule), ['release.count_mismatch']);
+    });
+  }
+
+  test(
+    'a refused section names the source and the number of the record',
+    () async {
+      final b = await manuscript(
+        runner: faulty(await compileBook(yaml: press()), (item, n, text) {
+          if (item.title != 'Last.') return text;
+          throw SectionDiagnosticException(
+            Diagnostic(
+              location: idOf(item),
+              field: 'Desk',
+              rule: 'desk.closed',
+              reason: 'The desk is closed.',
+              repair: 'Open the desk.',
+              extra: const {'line': 3},
+            ),
+          );
+        }),
+      );
+      final result = await b.move('issue', code: 1);
+      expect(rows(jsonDecode(result.out) as Fields, 'errors'), [
+        {
+          'location': b.id,
+          'field': 'Desk',
+          'rule': 'desk.closed',
+          'reason': 'Generated record 2: The desk is closed.',
+          'repair': 'Open the desk.',
+          'line': 3,
+        },
+      ]);
+    },
+  );
+
+  for (final preview in [true, false]) {
+    test('an accepted plan reports why a task cannot be encoded, '
+        'preview=$preview', () async {
+      final c = await proposalScene(input: brief(hit: 'components'));
+      await releaseWork(c);
+      expect(c.status, 'passed');
+      var ready = preview;
+      c.s.answer = 'accept ${c.id}';
+      c.s.duringPrompt = () => ready = true;
+      final runner = faulty(c.s.runner, (item, n, text) {
+        if (!ready || item.fields['kind'] != 'task') return text;
+        throw const FormatException('unavailable');
+      });
+      final before = c.s.snapshot();
+      final result = await command(runner, c.s.store, c.s, [
+        ...publish(c, accept: true),
+        if (preview) '--dry-run',
+      ]);
+      expect(ready, isTrue);
+      expect(c.s.snapshot(), before);
+      final errors = rows(jsonDecode(result.out) as Fields, 'errors');
+      expect(errors, hasLength(1), reason: result.out);
+      expect(
+        errors.single,
+        allOf(
+          containsPair('location', c.id),
+          containsPair('rule', 'record.format'),
+          containsPair('reason', 'Generated record 1: unavailable'),
+        ),
+      );
+    });
+  }
 
   // A default text would release tasks that earlier versions cannot repair.
   test('a default text does not replace criteria of the source', () async {
