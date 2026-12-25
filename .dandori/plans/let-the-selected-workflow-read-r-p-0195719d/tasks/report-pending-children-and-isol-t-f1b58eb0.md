@@ -2,7 +2,7 @@
 format: 2
 id: "t-f1b58eb0f22bcb172c63db7fb82919d7"
 kind: "task"
-status: "active"
+status: "done"
 summary: "Report pending children and isolate only missing-child errors"
 parent: "s-1fcdc76646e16263716efa8eb5a3dceb"
 depends: ["t-af6c6c0041db15d0ab2c1a4724088eb1"]
@@ -10,8 +10,9 @@ design: ["p-0195719d0746614dfc56c06e40bff7c4#context","p-0195719d0746614dfc56c06
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T19:44:03Z"}
   - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T21:06:04Z"}
+  - {"action":"finish","to":"done","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T21:36:12Z","reason":"Commits 24aa85d and 05fd05c give pending output, the show slot and prime to the selected producer. seam_receipt_output_test passes 17 of 17 here. CI passes on Ubuntu, Windows and macOS at 24aa85d (run 51848572339). At 05fd05c, which adds tests only, it passes on Ubuntu and Windows (run 51849692761), and macOS got no runner."}
 complexity: "complex"
-seal: {"metadata":"eec08b85375d9b09de02ffc79b3e6a0517d042ad08a7f34ec876c3fd5f1f3126","structure":"93eaf7a260840df345238c530f467c9ce09a8e2d66e9d5fbc2ce381c1cb81f04","Triage":"804f0d4b1aa2f17bc438602d63dc6563d022451f0e3d22ecff642e73507672a0","Design detail":"871a8d4d6f37b09d43ca0fd352e8215961a958991440a04f827f45fbfbbb628c","Work":"a7d60847b21dac9b53d53d547bb0a1a24b77ca25b4b830e005bb2c4b0bf96efe","Acceptance":"0e3a76871a712ea58946636b3099b5661463f5be4b7edec4cb16950714b704f0","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"aa0b675b01e65d86d3d25966a4c7ab6e9006a0eecffc713a8d5551f10b84396d","structure":"93eaf7a260840df345238c530f467c9ce09a8e2d66e9d5fbc2ce381c1cb81f04","Triage":"804f0d4b1aa2f17bc438602d63dc6563d022451f0e3d22ecff642e73507672a0","Design detail":"871a8d4d6f37b09d43ca0fd352e8215961a958991440a04f827f45fbfbbb628c","Work":"a7d60847b21dac9b53d53d547bb0a1a24b77ca25b4b830e005bb2c4b0bf96efe","Acceptance":"0e3a76871a712ea58946636b3099b5661463f5be4b7edec4cb16950714b704f0","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Report pending children and isolate only missing-child errors
 
