@@ -1,45 +1,45 @@
 {
   "captures": {
     "1:false": {
-      "output": "f9608900710b6f9dfb508794a169e767bc844496d834f317521e06c0fe8acc60",
+      "output": "1970949ec2fa82729cf77653f6a99cb7f02d56bab05bdda9e622badda13199de",
       "receipt": "5087f23bdb6e8b7acf4f5d9a865df840cb08565a12aeca7f874020d4bf2aa0d7",
       "files": {
-        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "33ec00933a08fb2a4a3c339b1cb0528763f5d53d1e9c75fda5186a50fba38563",
+        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "a164cf10cfca2fb226a5296d7ec9110486670e23c7f148beb1f8d73e9164ecd2",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/read-label-t-44444444.md": "2bbdf61557e4ffc09a595a108fe4f82afbb7066fb4589aa8ea0e929f8423c69e"
       }
     },
     "1:true": {
-      "output": "f91fd4afaa023ce216d54efec0ea70a669c905a999c9a2a01d885b4815dd6363",
+      "output": "66515b558211fcc6560220a18fc3c9a5644a2b2f0c8d8e75deb006786f78cc9a",
       "receipt": "abc7e7ea37d6e6789d3eafe2ada8ca7039fb0a016cd7f47f7ffb295aa5b1447c",
       "files": {
-        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "53ebd620dc080f9cbf8b64ce4c3ee481b692bb8910f7e2beaba6283a38281fd9",
+        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "70d32e86fcde7636464ad640f9e64695e10ffebde60bacdc685ddfeeff56e8f6",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/read-label-t-44444444.md": "b03680e5c9221448246bffc80ecdd7b620f72a681242af7415626f42c5f50623"
       }
     },
     "2:false": {
-      "output": "e9459a3b07f46a2cd8bfad93399eb2a055d33e69264de212434c1a983ec1b8ab",
+      "output": "1970949ec2fa82729cf77653f6a99cb7f02d56bab05bdda9e622badda13199de",
       "receipt": "bbff786a450f881680fe6929dfdee67c7aa153cbae04b629740633db07091a4f",
       "files": {
-        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "1f5044f6d8b10485dea79cf18f95812148e3de85ca3de70167f32af36c3be849",
+        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "c218d12c81c6f743af2878462cf15904a1a1621000c7619bca7301a4cbd3dca7",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/read-label-t-44444444.md": "2bbdf61557e4ffc09a595a108fe4f82afbb7066fb4589aa8ea0e929f8423c69e",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/sort-parcel-t-55555555.md": "c46cf4d5bca3a7e78b23eb2e19d7ff4c4b29654eb963528d79cfc0b76f315c40"
       }
     },
     "3:false": {
-      "output": "0c0632cf12f9020d89d507996fad4df04199f2dafe9a35cbf24aec9ad808b703",
+      "output": "1970949ec2fa82729cf77653f6a99cb7f02d56bab05bdda9e622badda13199de",
       "receipt": "99f2241d43578cbdcec44d1820cc09eccda6c79039a92c4441a46809189d7e9e",
       "files": {
-        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "999120d895152d9c72fed448110cbca92154d545c4f18fdf0dadd56869b7368c",
+        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "6c4f111ea1592988f6472da43297b7b1317689cf69b9b72773167114b18ba04d",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/read-label-t-44444444.md": "2bbdf61557e4ffc09a595a108fe4f82afbb7066fb4589aa8ea0e929f8423c69e",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/send-receipt-t-66666666.md": "5e4aaa11635a6c1e75ea0db4800e5e5d2fcc02d499782a89820a01a83852ca37",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/sort-parcel-t-55555555.md": "c46cf4d5bca3a7e78b23eb2e19d7ff4c4b29654eb963528d79cfc0b76f315c40"
       }
     },
     "3:true": {
-      "output": "5aef3e71f3616e2f200c0d900038e8c4202d9a7277807d33675ad53e432b9cbe",
+      "output": "11b7f73e5e1b5fba91ac759789ecd2b48e2d42e500e4fbe66ae79974f1f601cc",
       "receipt": "a8fea963395a7ec15f6c32ff709005615ce23d12f0ad1e6b24e4228ab4ae89a9",
       "files": {
-        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "ec7204569b380c03a7b9845d13c6510419b0d3e364e8ee5cd74b5001c4362857",
+        ".dandori/plans/reject-duplicates-c-11111111/reject-duplicates-c-11111111.md": "503387ac8cc113cb74e8af44b1e259ce19ad55a2f427bd7b52c52abb90cd0983",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/read-label-t-44444444.md": "b03680e5c9221448246bffc80ecdd7b620f72a681242af7415626f42c5f50623",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/send-receipt-t-66666666.md": "087a206d1b564e338c799223163594154f4f7626a766bb14f367161ad3138c27",
         ".dandori/plans/reject-duplicates-c-11111111/tasks/sort-parcel-t-55555555.md": "cdd29a58a4b1a2688510d4bbea3528019a4f24d1fe583e92bb48d00c45871a5e"

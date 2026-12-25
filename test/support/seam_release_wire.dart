@@ -2,7 +2,7 @@ import 'readable_store.dart';
 import 'seam_proposal_output.dart' show root;
 
 const scopes = ['Read label.', 'Sort parcel.', 'Send receipt.'];
-Future<Scene> stage(int n, bool raised) async {
+Future<(Scene, String)> stage(int n, bool raised) async {
   final git = Trees();
   final s = Project(await loadWorkflow(comparison: git));
   git.locked = () => s.store.held;
@@ -34,22 +34,22 @@ Future<Scene> stage(int n, bool raised) async {
   expect(created.code, 0, reason: created.out);
   final c = Scene(s, git, root);
   await s.write('submit', root, agent: author);
+  final submitted = s.revision(root);
   if (raised) {
     await releaseWork(c);
     expect(c.status, 'passed');
     s.answer = 'accept $root';
   }
-  return c;
+  return (c, submitted);
 }
 
 Future<Fields> capture(int n, bool raised, Checkout db) async {
-  final c = await stage(n, raised);
+  final (c, submitted) = await stage(n, raised);
   const dir = '$plans/reject-duplicates-c-11111111';
-  db.put(
-    '$dir/reject-duplicates-c-11111111.md',
-    encodeMarkdown(c.s.item(root)),
-  );
-  c.s.store.rows[0] = decodeMarkdown(encodeMarkdown(c.s.item(root)));
+  const path = '$dir/reject-duplicates-c-11111111.md';
+  final input = encodeMarkdown(c.s.item(root));
+  db.put(path, input);
+  c.s.store.rows[0] = decodeMarkdown(input);
   final ids = [first, second, third].take(n).iterator;
   final result = await command(
     c.s.runner,
@@ -70,10 +70,25 @@ Future<Fields> capture(int n, bool raised, Checkout db) async {
       if (e.key.startsWith('$dir/')) e.key: utf8.decode(e.value),
   };
   expect(files, hasLength(n + 1));
-  final parent = decodeMarkdown(files['$dir/reject-duplicates-c-11111111.md']!);
-  final receipt = history(parent.item).last['release'];
+  final raw = files[path]!;
+  final receipt = history(decodeMarkdown(raw).item).last['release'];
+  // A bundle comment changes the recorded source and dependent revisions.
+  // Match the seal computed from the actual parent bytes, not any stored seal.
+  final metadata = digest('${raw.substring(0, raw.indexOf('seal: '))}---\n');
+  final bundle = digest(utf8.decode(bundledWorkflowBytes));
+  final prior = digest(input);
+  final reviewed = raised ? submitted : prior;
+  String project(String text) => text
+      .replaceFirst('"sha256":"$bundle"', '"sha256":"<bundle>"')
+      .replaceFirst('"revision":"$prior"', '"revision":"<input>"');
+
+  files[path] = project(
+    raw.replaceFirst('"revision":"$reviewed"', '"revision":"<reviewed>"'),
+  ).replaceFirst('"metadata":"$metadata"', '"metadata":"<metadata>"');
+  final output = project(result.out)
+      .replaceFirst('"revision":"${digest(raw)}"', '"revision":"<released>"');
   return {
-    'output': digest(result.out),
+    'output': digest(output),
     'receipt': digest(jsonEncode(receipt)),
     'files': {
       for (final p in files.keys.toList()..sort()) p: digest(files[p]!),
