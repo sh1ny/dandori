@@ -2,9 +2,10 @@
 /// deterministic recovery for workflows that release tasks from a locked root.
 library;
 
+import 'dart:convert';
+
 import 'codec.dart';
-import 'core/checks.dart'
-    show ChildProduction, freezeItemForModule, freezeModuleValue;
+import 'core/checks.dart' show ChildProduction, freezeItemForModule;
 import 'graph.dart';
 import 'integrity.dart';
 import 'triage.dart';
@@ -57,9 +58,10 @@ const Set<String> _coreFields = {
 /// Builds the children that [production] drafts from [source] and the evidence
 /// for them, for a new release and for repair alike.
 ///
-/// [childIds] gets the number of drafts and returns one ID for each. Any
-/// failure comes back as [error], located at the source.
-({List<Item> children, Fields receipt, Diagnostic? error})
+/// [childIds] gets the kind and the number of the new records and returns one ID
+/// for each. Any failure comes back as [error], located at the source. [drafted]
+/// is the number of drafts, also after a failure that left it known.
+({List<Item> children, Fields receipt, int? drafted, Diagnostic? error})
 buildGeneratedChildren({
   required Workflow workflow,
   required DocumentCodec codec,
@@ -70,40 +72,49 @@ buildGeneratedChildren({
   required ActorPair actor,
   required ActorPair? sourceAuthor,
   required String timestamp,
-  required List<String> Function(int count) childIds,
+  required List<String> Function(KindSpec target, int count) childIds,
 }) {
   var field = sourceKind.ratedWorkSection?.name ?? production.evidenceKey;
-  int? current;
-  ({List<Item> children, Fields receipt, Diagnostic? error}) refuse(
-    Diagnostic error,
-  ) => (children: const [], receipt: const {}, error: error);
+  int? current, drafted;
+  var sealing = false;
+  ({List<Item> children, Fields receipt, int? drafted, Diagnostic? error})
+  refuse(Diagnostic error) =>
+      (children: const [], receipt: const {}, drafted: drafted, error: error);
 
   try {
+    final kind = workflow.resolveKind(
+      production.targetKind,
+      production.targetFormat,
+    );
+    if (kind == null) {
+      throw FormatException(
+        'The format policy generates "${production.targetKind}" records of format ${production.targetFormat}, which the workflow does not declare.',
+      );
+    }
     final derived = production.derive(
       freezeItemForModule(source),
       actor,
       codec,
     );
+    // The module may keep its list, so read it once.
+    final drafts = [...derived.drafts];
+    if (derived.error == null || drafts.isNotEmpty) drafted = drafts.length;
     if (derived.error != null) return refuse(derived.error!);
-    final ids = childIds(derived.drafts.length);
-    if (derived.drafts.isEmpty) {
+    if (drafts.isEmpty) {
       throw FormatException(
         'Format "${sourceKind.formatId ?? sourceKind.name}" generated no records. Another section may take the place of the one that lists them.',
       );
     }
-    if (ids.length != derived.drafts.length) {
+    final ids = childIds(kind, drafts.length);
+    if (ids.length != drafts.length) {
       throw FormatException(
-        'The format generated ${derived.drafts.length} records for ${ids.length} IDs.',
+        'The format generated ${drafts.length} records for ${ids.length} IDs.',
       );
     }
 
-    final kind = workflow.resolveKind(
-      production.targetKind,
-      production.targetFormat,
-    )!;
     final children = <Item>[];
     final entries = <({String id, String digest})>[];
-    for (final (i, retained) in derived.drafts.indexed) {
+    for (final (i, retained) in drafts.indexed) {
       current = i + 1;
       // The module may keep its draft, so the record needs its own copy.
       final draft = freezeItemForModule(retained);
@@ -144,6 +155,7 @@ buildGeneratedChildren({
     }
 
     current = null;
+    sealing = true;
     field = production.evidenceKey;
     final receipt = production.seal(
       sourceAuthor,
@@ -152,14 +164,17 @@ buildGeneratedChildren({
     );
     return (
       children: children,
-      receipt: freezeModuleValue(receipt) as Fields,
+      // The history stores JSON, and the module may keep its value.
+      receipt: jsonDecode(jsonEncode(receipt)) as Fields,
+      drafted: drafted,
       error: null,
     );
   } catch (error) {
-    final known = error is SectionDiagnosticException ? error.diagnostic : null;
+    final known = error is SectionDiagnosticException && !sealing
+        ? error.diagnostic
+        : null;
     if (known != null && current == null) return refuse(known);
-    final cause =
-        known?.reason ?? (error is FormatException ? error.message : '$error');
+    final cause = error is FormatException ? error.message : '$error';
     return refuse(
       Diagnostic(
         // A generated record has an ID that is not stored yet.
@@ -179,7 +194,9 @@ buildGeneratedChildren({
 /// Drafts one [target] record for each bullet in the [rated] section of
 /// [source]. A missing workflow setting or section is named in the diagnostic.
 ///
-/// [limits] are those of the caller's own policy, not those of [codec].
+/// [limits] are those of the caller's own policy, not those of [codec]. If a
+/// bullet or the target cannot be used, the drafts are empty records, one for
+/// each bullet, because repair reports a wrong count first.
 ({Diagnostic? error, List<Item> drafts}) draftRatedChildren({
   required Item source,
   required ActorPair actor,
@@ -218,7 +235,6 @@ buildGeneratedChildren({
     sourceKind,
     'designProfile',
   );
-  final design = need(sourceKind.designSection, sourceKind, 'designBlocks');
   final triage = need(
     evaluateItemTriage(source, codec, limits: limits),
     sourceKind,
@@ -227,75 +243,94 @@ buildGeneratedChildren({
   final bullets = triage.ratedBullets;
   if (bullets.isEmpty) return (error: null, drafts: const []);
 
-  final target = workflow.resolveKind(targetKind, targetFormat)!;
-  final checklist = need(
-    target.triageChecklistSection,
-    target,
-    'triageChecklist',
-  );
-  final detail = need(target.designDetailSection, target, 'designDetail');
-  final description = need(
-    target.descriptionSection,
-    target,
-    'descriptionSection',
-  );
-  final ratingField = need(target.ratingField, target, 'ratingField');
-  final criteria = sourceKind.sectionByRole('criteria');
-  final triageBody = codec
-      .parseDesignBlocks(source.sections[design.name]!)
-      .firstWhere((block) => block.key == profile.triageBlock)
-      .body;
-  final detailBody = [
-    for (final key in triage.requiredBlocks) '$key: $sourceId#$key',
-  ].join('\n');
-  final assignee =
-      (source.fields['assignee'] as String?) ??
-      (source.fields['owner'] as String?) ??
-      actor.person;
+  try {
+    final design = need(sourceKind.designSection, sourceKind, 'designBlocks');
+    final target = workflow.resolveKind(targetKind, targetFormat)!;
+    final checklist = need(
+      target.triageChecklistSection,
+      target,
+      'triageChecklist',
+    );
+    final detail = need(target.designDetailSection, target, 'designDetail');
+    final description = need(
+      target.descriptionSection,
+      target,
+      'descriptionSection',
+    );
+    final ratingField = need(target.ratingField, target, 'ratingField');
+    final criteria = sourceKind.sectionByRole('criteria');
+    final triageBody = codec
+        .parseDesignBlocks(source.sections[design.name]!)
+        .firstWhere((block) => block.key == profile.triageBlock)
+        .body;
+    final detailBody = [
+      for (final key in triage.requiredBlocks) '$key: $sourceId#$key',
+    ].join('\n');
+    final assignee =
+        (source.fields['assignee'] as String?) ??
+        (source.fields['owner'] as String?) ??
+        actor.person;
 
-  final drafts = <Item>[];
-  for (final (i, bullet) in bullets.indexed) {
-    if (bullet.scope.runes.length > workflow.summaryMaxScalarLength) {
+    final drafts = <Item>[];
+    for (final (i, bullet) in bullets.indexed) {
+      if (bullet.scope.runes.length > workflow.summaryMaxScalarLength) {
+        refuse(
+          'Bullet ${i + 1} exceeds ${workflow.summaryMaxScalarLength} Unicode scalar values.',
+          'Shorten the bullet, then retry.',
+        );
+      }
+      drafts.add((
+        fields: {
+          workflow.summaryFieldName: bullet.scope,
+          if (target.allowsAssignee) 'assignee': assignee,
+          'depends': const <String>[],
+          'design': [for (final key in triage.requiredBlocks) '$sourceId#$key'],
+          ratingField: bullet.rating,
+        },
+        title: bullet.scope,
+        sections: {
+          for (final section in target.sections)
+            section.name: section.name == checklist.name
+                ? triageBody
+                : section.name == detail.name
+                ? detailBody
+                : section.name == description
+                ? bullet.scope
+                : section.role == 'criteria'
+                ? source.sections[need(criteria, sourceKind, 'criteria').name]!
+                : section.defaultText ??
+                      refuse(
+                        'Section "${section.name}" of format "${target.formatId ?? target.name}" has no generation source or defaultText.',
+                        'Give the section a defaultText, then retry.',
+                        missing: section.name,
+                      ),
+        },
+      ));
+    }
+    if (drafts.length != bullets.length) {
       refuse(
-        'Bullet ${i + 1} exceeds ${workflow.summaryMaxScalarLength} Unicode scalar values.',
-        'Shorten the bullet, then retry.',
+        'Section "${rated.name}" has ${bullets.length} bullets, but the format generated ${drafts.length} records.',
+        'Restore the shipped format policy, then retry.',
       );
     }
-    drafts.add((
-      fields: {
-        workflow.summaryFieldName: bullet.scope,
-        if (target.allowsAssignee) 'assignee': assignee,
-        'depends': const <String>[],
-        'design': [for (final key in triage.requiredBlocks) '$sourceId#$key'],
-        ratingField: bullet.rating,
-      },
-      title: bullet.scope,
-      sections: {
-        for (final section in target.sections)
-          section.name: section.name == checklist.name
-              ? triageBody
-              : section.name == detail.name
-              ? detailBody
-              : section.name == description
-              ? bullet.scope
-              : section.role == 'criteria'
-              ? source.sections[need(criteria, sourceKind, 'criteria').name]!
-              : section.defaultText ??
-                    refuse(
-                      'Section "${section.name}" of format "${target.formatId ?? target.name}" has no generation source or defaultText.',
-                      'Give the section a defaultText, then retry.',
-                      missing: section.name,
-                    ),
-      },
-    ));
-  }
-  if (drafts.length != bullets.length) {
-    refuse(
-      'Section "${rated.name}" has ${bullets.length} bullets, but the format generated ${drafts.length} records.',
-      'Restore the shipped format policy, then retry.',
+    return (error: null, drafts: drafts);
+  } catch (error) {
+    return (
+      error: error is SectionDiagnosticException
+          ? error.diagnostic
+          : Diagnostic(
+              location: sourceId,
+              field: rated.name,
+              rule: 'record.format',
+              reason: error is FormatException ? error.message : '$error',
+              repair: 'Fix the record or the workflow format, then retry.',
+            ),
+      drafts: [
+        for (final bullet in bullets)
+          (fields: const {}, title: bullet.scope, sections: const {}),
+      ],
     );
   }
-  return (error: null, drafts: drafts);
 }
 
 /// The receipt for released children, in the order of [entries].
@@ -639,7 +674,6 @@ reconstructPendingRelease(
 
   final childIds = [for (final c in entry.entries) c.id];
   final expectedDigests = {for (final c in entry.entries) c.id: c.digest};
-  int? drafted;
   final derived = buildGeneratedChildren(
     workflow: graph.workflow,
     codec: graph.codec,
@@ -650,13 +684,11 @@ reconstructPendingRelease(
     actor: ActorPair(releasePerson, releaseAgent),
     sourceAuthor: graph.replays[rootId]?.createAuthor,
     timestamp: releaseAt,
-    childIds: (count) {
-      drafted = count;
-      return childIds;
-    },
+    childIds: (_, _) => childIds,
   );
   if (derived.error != null) {
     final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
+    final drafted = derived.drafted;
     final wrongCount = drafted != null && drafted != childIds.length;
     return (
       missingChildren: const <Item>[],

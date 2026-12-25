@@ -1,6 +1,8 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:collection' show ListBase;
+
 import 'package:dandori/src/codec.dart' show SectionDiagnosticException;
 import 'package:dandori/src/core/checks.dart'
     show
@@ -19,7 +21,7 @@ import 'package:dandori/src/workflow.dart' show KindSpec, SectionSpec;
 
 import 'support/guard.dart' show command, publish;
 import 'support/seam_release_binding.dart' show limited;
-import 'support/seam_release_codec.dart' show faulty, located;
+import 'support/seam_release_codec.dart' show FaultCodec, faulty, located;
 import 'support/seam_release_press.dart';
 import 'support/seam_review_host.dart' show host;
 
@@ -71,6 +73,44 @@ class _HostCodec extends MarkdownCodec {
   final CheckRegistry defaultRegistry;
 }
 
+/// Cannot hash a proof the second time.
+class _HashCodec extends FaultCodec {
+  _HashCodec(ConfiguredWorkflowRunner runner)
+    : super(runner, (item, n, text) => text);
+  final _hashed = <String>{};
+
+  @override
+  String sha256Hex(String value) =>
+      value.contains('kind: "proof"') && !_hashed.add(value)
+      ? throw StateError('unavailable')
+      : super.sha256Hex(value);
+}
+
+/// Loses its items when they are read.
+class _ReadOnce extends ListBase<Item> {
+  _ReadOnce(this._items);
+  final List<Item> _items;
+
+  @override
+  int get length => _items.length;
+  @override
+  set length(int value) => _items.length = value;
+  @override
+  Item operator [](int index) => _items[index];
+  @override
+  void operator []=(int index, Item value) => _items[index] = value;
+  @override
+  Iterator<Item> get iterator {
+    _items.clear();
+    return _items.iterator;
+  }
+}
+
+class _Stamp {
+  int value = 1;
+  Object toJson() => value;
+}
+
 /// Allows one scene and otherwise releases like [bound].
 CheckRegistry _oneScene(ConfiguredWorkflowRunner bound) =>
     buildRegistryForModules([
@@ -87,6 +127,7 @@ CheckRegistry _oneScene(ConfiguredWorkflowRunner bound) =>
 
 ChildProduction _with(
   ChildProduction p, {
+  int? targetFormat,
   ({Diagnostic? error, List<Item> drafts}) Function(
     Item,
     ActorPair,
@@ -96,7 +137,7 @@ ChildProduction _with(
   Fields Function(ActorPair?, String, List<({String id, String digest})>)? seal,
 }) => (
   targetKind: p.targetKind,
-  targetFormat: p.targetFormat,
+  targetFormat: targetFormat ?? p.targetFormat,
   evidenceKey: p.evidenceKey,
   requiresEvidence: p.requiresEvidence,
   derive: derive ?? p.derive,
@@ -129,6 +170,8 @@ Future<void> _refusesRelease(
   Book b,
   ConfiguredWorkflow runner, {
   String? ordinary,
+  String field = 'release',
+  String reason = '',
 }) async {
   final before = b.s.snapshot(), writes = b.s.store.writes;
   final result = await command(runner, b.s.store, b.s, [
@@ -136,16 +179,17 @@ Future<void> _refusesRelease(
     '--person', owner, '--agent', author,
   ]);
   if (ordinary == null) {
-    located(result, b.id, 'record.format', 'release');
+    final error = located(result, b.id, 'record.format', field);
+    expect(error['reason'], contains(reason));
   } else {
     final errors = rows(jsonDecode(result.out) as Fields, 'errors');
-    expect(errors.first['rule'], ordinary, reason: result.out);
+    expect(errors.map((e) => e['rule']), [ordinary], reason: result.out);
   }
   expect(b.s.store.writes, writes);
   expect(b.s.snapshot(), before);
 }
 
-({List<Item> children, Fields receipt, Diagnostic? error}) _build(
+({List<Item> children, Fields receipt, int? drafted, Diagnostic? error}) _build(
   Item source,
   ConfiguredWorkflowRunner runner, {
   DocumentCodec? codec,
@@ -167,7 +211,7 @@ Future<void> _refusesRelease(
     actor: const ActorPair(owner, author),
     sourceAuthor: null,
     timestamp: '2026-01-02T03:04:05.000Z',
-    childIds: (count) => [for (var i = 1; i <= count; i++) 'f-${'$i' * 32}'],
+    childIds: (_, count) => [for (var i = 1; i <= count; i++) 'f-${'$i' * 32}'],
   );
 }
 
@@ -326,7 +370,8 @@ void main() {
   test('a module cannot change a receipt after it returns it', () async {
     final b = await manuscript();
     final nested = <Object?>['kept'];
-    final kept = <String, Object?>{'children': nested};
+    final stamp = _Stamp();
+    final kept = <String, Object?>{'children': nested, 'stamp': stamp};
     final built = _build(
       b.item,
       b.runner as ConfiguredWorkflowRunner,
@@ -334,8 +379,10 @@ void main() {
     );
     nested.clear();
     kept.clear();
-    expect(built.receipt, {
+    stamp.value = 2;
+    expect(jsonDecode(jsonEncode(built.receipt)), {
       'children': ['kept'],
+      'stamp': 1,
     });
   });
 
@@ -366,22 +413,143 @@ void main() {
     });
   }
 
+  for (final (label, field, reason, change)
+      in <(String, String, String, ChildProduction Function(ChildProduction))>[
+        (
+          'a draft list that empties itself',
+          'Scenes',
+          '',
+          (p) => _with(
+            p,
+            derive: (source, actor, codec) => (
+              error: null,
+              drafts: _ReadOnce([...p.derive(source, actor, codec).drafts]),
+            ),
+          ),
+        ),
+        (
+          'an unknown target format',
+          'Scenes',
+          '"proof" records of format 999',
+          (p) => _with(p, targetFormat: 999),
+        ),
+        (
+          'a receipt of Dart records',
+          'release',
+          '',
+          (p) => _with(
+            p,
+            seal: (creator, at, entries) => {'at': at, 'children': entries},
+          ),
+        ),
+        (
+          'a structured error from the receipt',
+          'release',
+          'No ink.',
+          (p) => _with(
+            p,
+            seal: (creator, at, entries) => throw SectionDiagnosticException(
+              const Diagnostic(
+                location: 'elsewhere',
+                field: 'x',
+                rule: 'x',
+                reason: 'No ink.',
+                repair: 'x',
+              ),
+            ),
+          ),
+        ),
+      ]) {
+    test('$label stops the release', () async {
+      final bound =
+          await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
+      await _refusesRelease(
+        await manuscript(runner: bound),
+        ConfiguredWorkflowRunner(
+          codec: _HostCodec(bound.codec.workflow, bound.registry),
+          registry: _changed(bound, change),
+        ),
+        field: field,
+        reason: reason,
+      );
+    });
+  }
+
   for (final (failing, fault) in [
-    (3, 'throws'),
-    (4, 'throws'),
-    (5, 'throws'),
-    (5, 'changes its output'),
+    ([2], 'throws'),
+    ([3], 'throws'),
+    ([4], 'throws'),
+    ([5], 'throws'),
+    ([5], 'changes its output'),
+    ([2, 5], 'changes its output'),
   ]) {
     test('a codec that $fault at encode $failing stops the release', () async {
       final bound = await compileBook(yaml: press());
       final runner = faulty(bound, (item, n, text) {
-        if (item.fields['kind'] == 'proof' && n == failing) {
-          return fault == 'throws' ? throw StateError('unavailable') : '$text ';
+        if (item.fields['kind'] == 'proof' && failing.contains(n)) {
+          return fault == 'throws'
+              ? throw StateError('unavailable')
+              : '$text\n';
         }
         return text;
       });
-      await _refusesRelease(await manuscript(runner: bound), runner);
+      final second = fault == 'throws' && failing.first == 2;
+      await _refusesRelease(
+        await manuscript(runner: bound),
+        runner,
+        field: second ? 'Scenes' : 'release',
+        reason: second ? 'Generated record 1: ' : '',
+      );
     });
+  }
+
+  test('a codec that cannot hash a record again stops the release', () async {
+    final bound = await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
+    await _refusesRelease(
+      await manuscript(runner: bound),
+      ConfiguredWorkflowRunner(
+        codec: _HashCodec(bound),
+        registry: bound.registry,
+      ),
+      field: 'Scenes',
+      reason: 'Generated record 1: ',
+    );
+  });
+
+  for (final fault in ['a long bullet', 'a missing target setting']) {
+    for (final count in [1, 2, 3]) {
+      test('repair of two records from $count bullets with $fault', () async {
+        final b = await manuscript();
+        await b.move('issue');
+        final parent = b.s.store.rows.first;
+        final long = fault == 'a long bullet';
+        parent.item.sections['Scenes'] = [
+          for (var i = 1; i <= count; i++)
+            '- simple | ${long && i == 1 ? 'x' * 241 : 'Scene $i.'}',
+        ].join('\n');
+        final yaml = press();
+        final runner = await compileBook(
+          yaml: long
+              ? yaml
+              : yaml.replaceFirst('        ratingField: weight\n', ''),
+        ) as ConfiguredWorkflowRunner;
+        final repaired = reconstructPendingRelease(
+          analyzeGraph([parent], runner.codec, registry: runner.registry),
+          b.id,
+        );
+        expect(repaired.missingChildren, isEmpty);
+        expect(repaired.errors.first.rule, switch (count) {
+          2 => 'release.derivation_failed',
+          _ => 'release.count_mismatch',
+        });
+        if (count != 2) {
+          expect(
+            repaired.errors.first.reason,
+            endsWith('records 2 children, but rated work has $count bullets.'),
+          );
+        }
+      });
+    }
   }
 
   test('the registry of the runner checks the repair', () async {
@@ -403,7 +571,7 @@ void main() {
     expect(b.s.store.rows, hasLength(3));
   });
 
-  for (final count in [1, 3]) {
+  for (final count in [0, 1, 3]) {
     test('repair refuses a producer that now drafts $count of two', () async {
       final bound =
           await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
@@ -416,7 +584,14 @@ void main() {
           derive: (source, actor, codec) {
             final drafts = p.derive(source, actor, codec).drafts;
             return (
-              error: null,
+              error: count > 0
+                  ? null
+                  : const Diagnostic(
+                      location: 'x',
+                      rule: 'record.format',
+                      reason: 'No ink.',
+                      repair: 'x',
+                    ),
               drafts: [...drafts, ...drafts].take(count).toList(),
             );
           },
@@ -431,7 +606,9 @@ void main() {
         b.id,
       );
       expect(repaired.missingChildren, isEmpty);
-      expect(repaired.errors.map((d) => d.rule), ['release.count_mismatch']);
+      expect(repaired.errors.map((d) => d.rule), [
+        count > 0 ? 'release.count_mismatch' : 'release.derivation_failed',
+      ]);
     });
   }
 

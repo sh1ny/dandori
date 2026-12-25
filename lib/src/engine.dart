@@ -4534,14 +4534,11 @@ class DandoriEngine {
       actor: actor,
       sourceAuthor: graph.replays[id]?.createAuthor,
       timestamp: timestamp,
-      childIds: (count) {
-        final prefix = workflow
-            .resolveKind(production.targetKind, production.targetFormat)!
-            .prefix;
+      childIds: (target, count) {
         final taken = {...graph.byId.keys, ...reservedIds};
         final ids = <String>[];
         for (var i = 0; i < count; i++) {
-          ids.add(_generateUniqueId(prefix, taken));
+          ids.add(_generateUniqueId(target.prefix, taken));
           taken.add(ids.last);
         }
         return ids;
