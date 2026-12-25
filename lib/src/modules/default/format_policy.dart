@@ -33,8 +33,12 @@ final List<ModuleFragment> formatPolicyFragments = [
     ),
 ];
 
-String _formatPath(KindSpec kind) =>
-    'kinds[id=${kind.name}].formats[id=${kind.formatId}]';
+/// The path that names [kind] in a setting, or null when it has no format ID.
+String? _formatPath(KindSpec kind) {
+  final id = kind.formatId;
+  if (id == null || id.trim().isEmpty) return null;
+  return 'kinds[id=${kind.name}].formats[id=$id]';
+}
 
 /// Returns the limits for each rated section of [kind], keyed by section ID, and
 /// the records it generates.
@@ -44,6 +48,7 @@ FormatPolicy defaultFormatPolicy(
   int version,
 ) {
   final path = _formatPath(kind);
+  if (path == null) return (limits: const {}, production: null);
   final min = view.extension(defaultModuleId, minWorkKey, path: path) as int?;
   final max = view.extension(defaultModuleId, maxWorkKey, path: path) as int?;
   final targetKind = view.extension(
@@ -108,7 +113,7 @@ Diagnostic? validateFormatPolicySettings(Workflow workflow) {
         reason: 'Field "$path.$key" $problem.',
         repair: repair,
       );
-      final matches = formats[path] ?? const <int, KindSpec>{};
+      final matches = formats[path] ?? const <KindSpec>[];
       if (matches.length != 1) {
         return bad(
           matches.isEmpty
@@ -117,7 +122,7 @@ Diagnostic? validateFormatPolicySettings(Workflow workflow) {
           'Use the path of one format version, with a unique format ID.',
         );
       }
-      final kind = matches.values.single;
+      final kind = matches.single;
       if (key == minWorkKey || key == maxWorkKey) {
         if (value is! int || value < 1) {
           return bad(
@@ -169,7 +174,9 @@ Diagnostic? validateFormatPolicySettings(Workflow workflow) {
   required bool paired,
 }) {
   if (key == generatedChildKindKey) {
-    if (value is! String || !kind.allowedChildren.contains(value)) {
+    if (value is! String ||
+        value.trim().isEmpty ||
+        !kind.allowedChildren.contains(value)) {
       return (
         problem:
             'must name a kind in the children of "${kind.name}", got $value',
@@ -215,12 +222,12 @@ Diagnostic? validateFormatPolicySettings(Workflow workflow) {
   return null;
 }
 
-/// The format versions a record can resolve to, by definition path and number.
+/// The kinds a record can resolve to, by definition path.
 ///
-/// A Dart host can reach its base kind at the workflow version although the
-/// base describes a numbered format, so the base counts under its own number.
-Map<String, Map<int, KindSpec>> _formatsByPath(Workflow workflow) {
-  final result = <String, Map<int, KindSpec>>{};
+/// Every version counts, so a base and an override with one format ID are two
+/// formats, whatever number the base gives itself.
+Map<String, List<KindSpec>> _formatsByPath(Workflow workflow) {
+  final result = <String, List<KindSpec>>{};
   for (final MapEntry(key: name, value: base) in workflow.kinds.entries) {
     for (final version in {
       ...base.versions.keys,
@@ -228,11 +235,8 @@ Map<String, Map<int, KindSpec>> _formatsByPath(Workflow workflow) {
       workflow.formatVersion,
     }) {
       final kind = workflow.resolveKind(name, version);
-      if (kind == null || kind.formatId == null) continue;
-      final number = base.versions.containsKey(version)
-          ? version
-          : base.formatNumber ?? version;
-      (result[_formatPath(kind)] ??= {}).putIfAbsent(number, () => kind);
+      final path = kind == null ? null : _formatPath(kind);
+      if (path != null) (result[path] ??= []).add(kind!);
     }
   }
   return result;

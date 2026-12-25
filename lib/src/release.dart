@@ -3,7 +3,7 @@
 library;
 
 import 'codec.dart';
-import 'core/checks.dart' show ChildProduction;
+import 'core/checks.dart' show CheckRegistry, ChildProduction;
 import 'graph.dart';
 import 'integrity.dart';
 import 'triage.dart';
@@ -49,6 +49,7 @@ List<String>? releasedChildIdsOf(Item item) {
 ({List<Item> children, Fields receipt}) deriveGeneratedChildren({
   required Workflow workflow,
   required DocumentCodec codec,
+  required CheckRegistry registry,
   required KindSpec rootKind,
   required ChildProduction production,
   required Item rootItem,
@@ -62,7 +63,7 @@ List<String>? releasedChildIdsOf(Item item) {
   final childFormat = production.targetFormat;
   final childKind = workflow.resolveKind(childKindName, childFormat)!;
 
-  final triageEval = evaluateItemTriage(rootItem, codec)!;
+  final triageEval = evaluateItemTriage(rootItem, codec, registry: registry)!;
   final bullets = triageEval.ratedBullets;
   if (childIds.length != bullets.length) {
     throw StateError(
@@ -549,6 +550,7 @@ reconstructPendingRelease(
     derived = deriveGeneratedChildren(
       workflow: graph.workflow,
       codec: graph.codec,
+      registry: graph.registry,
       rootKind: kindSpec,
       production: production,
       rootItem: stored.item,

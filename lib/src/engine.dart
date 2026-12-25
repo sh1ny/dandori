@@ -4407,7 +4407,7 @@ class DandoriEngine {
         event[fieldName] = extraEventFields[fieldName];
       }
     }
-    if (evidenceKey != null) {
+    if (evidenceKey != null && extraEventFields.containsKey(evidenceKey)) {
       event[evidenceKey] = extraEventFields[evidenceKey];
     }
 
@@ -4452,6 +4452,9 @@ class DandoriEngine {
 
   /// Prepares the children that the move of [id] to [targetStatus] creates, and
   /// puts the evidence for them in [eventFields] under the returned key.
+  ///
+  /// A generating format returns its key on every move, so that a value another
+  /// check or trigger supplies reaches the event and replay judges it.
   ({List<Item> children, String? evidenceKey}) _prepareReleaseIfNeeded({
     required GraphSnapshot graph,
     required String id,
@@ -4462,7 +4465,6 @@ class DandoriEngine {
     required Map<String, Object?> eventFields,
     Set<String> reservedIds = const {},
   }) {
-    const none = (children: <Item>[], evidenceKey: null);
     final stored = graph.byId[id]!;
     final production = registry.childProductionFor(
       workflow,
@@ -4472,7 +4474,7 @@ class DandoriEngine {
     if (production == null ||
         !production.requiresEvidence(graph.statusOf(id), targetStatus) ||
         findReleaseReceipt(stored.item) != null) {
-      return none;
+      return (children: const [], evidenceKey: production?.evidenceKey);
     }
 
     final childKind = workflow.resolveKind(
@@ -4494,6 +4496,7 @@ class DandoriEngine {
     final derived = deriveGeneratedChildren(
       workflow: workflow,
       codec: codec,
+      registry: registry,
       rootKind: kindSpec,
       production: production,
       rootItem: stored.item,

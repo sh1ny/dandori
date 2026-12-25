@@ -193,7 +193,9 @@ A `set` that failed before because the format omitted the limit or held a wrong 
 
 A module callback that may read `default` settings gets the integer at the format path, or `null` when the format has none. It got `null` before.
 
-A Dart host that builds its own `Workflow` must supply each limit in `scopedExtensions` under `default`, the key and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and give each format version of a kind its own ID. To set no limit, leave the path out. Do not supply `null`. The registry that validates the records must include `default`. `MarkdownCodec` uses the shipped registry when it has no other. A host that copies a registered internal module must copy `internalFormatPolicy` as well as its fragments and validators.
+A Dart host that builds its own `Workflow` must supply each limit in `scopedExtensions` under `default`, the key and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and give each format version of a kind its own ID. The kind itself counts as a version when a record can resolve to it, so it needs its own ID too. A limit on an ID that two versions share fails with `modules.invalid_value`. A version with a missing or blank ID has no settings. To set no limit, leave the path out. Do not supply `null`.
+
+Give the codec and the runner of a Dart host the same registry, and include `default` in it. `MarkdownCodec` uses the shipped registry when it has no other. The codec applies its own limits when it reads or writes a record, and the runner applies the limits of its registry. If they differ, the stricter limit wins and Dandori refuses the command before it writes the refused change. A host that copies a registered internal module must copy `internalFormatPolicy` as well as its fragments and validators.
 
 ### Generated records
 
@@ -209,6 +211,8 @@ formats:
 Set both values or neither. `generatedChildKind` names one of the kind's `children`. `generatedChildFormat` is the number of a declared format of that kind. It does not have to be the kind's `createFormat`.
 
 Dandori creates the children when a transition moves the record into a status in `canHaveChildrenIn` from a status outside it. It lists them in a receipt under `release` in the same history event. `check` requires the receipt on those events and refuses it on every other event, unless the transition declares `release` as optional evidence. A move from one status in the list to another creates nothing. Nobody can create a child of such a record by hand.
+
+A trigger can return a `release` value that its transition does not list. On a format that generates records, the transition then fails with `evidence.fields` when it needs no receipt. On any other format Dandori ignores the value, as it ignores any other evidence from a trigger that the transition does not list. Earlier versions refused it there too.
 
 Dandori must be able to fill every section of the generated format. A section needs the shape `triageChecklist` or `designDetail`, the `descriptionSection` name, the `criteria` role with a `criteria` section on the source format, or a `defaultText`. Dandori does not check the rest of the mapping when it loads the workflow, for example that the source has a design profile.
 
