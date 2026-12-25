@@ -175,6 +175,61 @@ void main() {
     },
   );
 
+  test('a failed read of a finished parent is reported once', () async {
+    final b = await edition(true);
+    await b.move('close');
+    final yaml = chapterWorkflow(true).replaceFirst(
+      '    command: close',
+      '    command: close\n    guards: [{id: children, name: parentChildrenComplete}]',
+    );
+    final guarded = Book(await compileBook(yaml: yaml), session: b.s);
+    var reads = 0;
+    final broken = withReceipts(
+      guarded,
+      read: (_, _) {
+        reads++;
+        throw StateError('reader unavailable');
+      },
+    );
+    final out = await broken.run(['check'], code: 1);
+    expect(
+      [
+        for (final error in rows(jsonDecode(out.out) as Fields, 'errors'))
+          (error['location'], error['rule']),
+      ],
+      [(b.id, 'record.format')],
+    );
+    // The completion check reads too. Otherwise this proves nothing.
+    expect(reads, greaterThan(1));
+  });
+
+  test('claim errors use the evidence key of the producer', () async {
+    const otherId = 'c-22222222222222222222222222222222';
+    final b = await probeKeys();
+    final proof = (await edition(true)).s.item(proofA);
+    final codec = b.runner.codec;
+    // Both parents claim the proof, and the second one has it.
+    for (final item in [
+      change(b.item, fields: {'id': otherId}),
+      change(proof, fields: {'parent': otherId}),
+    ]) {
+      b.s.store.rows.add(codec.decode(codec.encode(item)));
+    }
+    final claims = indexChildClaims(graphOf(b)).byRoot;
+    expect(
+      [
+        for (final id in [chapterId, otherId])
+          for (final error in claims[id]!.errors)
+            (error.location, error.rule, error.field),
+      ],
+      [
+        (chapterId, 'note.wrong_parent', 'note'),
+        (chapterId, 'note.duplicate_id', 'note'),
+        (otherId, 'note.duplicate_id', 'note'),
+      ],
+    );
+  });
+
   for (final rule in ['release.digest_mismatch', 'release.pending']) {
     test('prime stops on a $rule error it did not raise itself', () async {
       final b = await edition(false);
