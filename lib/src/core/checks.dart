@@ -1333,6 +1333,22 @@ final class ItemLocalDiagnostic extends Diagnostic {
       );
 }
 
+/// Reports a parent whose evidence the module could not read. Every copy of the
+/// graph keeps this type, so a later read that works cannot hide the failure.
+final class UnreadableReceiptDiagnostic extends Diagnostic {
+  UnreadableReceiptDiagnostic(Diagnostic of)
+    : super(
+        location: of.location,
+        field: of.field,
+        rule: of.rule,
+        reason: of.reason,
+        repair: of.repair,
+      );
+}
+
+List<Diagnostic> unreadableReceipts(Iterable<Diagnostic> found) =>
+    found.whereType<UnreadableReceiptDiagnostic>().toList();
+
 class _ImmutableWorkflowView implements ModuleWorkflowView {
   const _ImmutableWorkflowView(this._workflow, this._inputs);
 
@@ -1433,13 +1449,13 @@ class ModuleCheckFailure implements Exception {
 /// Thrown when the module's reader of a parent's evidence throws. The receipt
 /// may exist, so no caller may treat this as a parent without one.
 class ChildReceiptFailure extends ModuleCheckFailure {
-  const ChildReceiptFailure(super.diagnostic);
+  ChildReceiptFailure(Diagnostic of) : super(UnreadableReceiptDiagnostic(of));
 }
 
 /// Runs [check]'s snapshot callback on a read-only or post-write guidance path,
 /// converting a [ModuleCheckFailure] into its [Diagnostic] so reads and
 /// post-write guidance treat the item as not ready and display the diagnostic
-/// without failing the command.
+/// without failing the command. A [ChildReceiptFailure] still fails it.
 Diagnostic? runSnapshotForRead(
   RegisteredCheck check,
   SnapshotCheckContext ctx,
@@ -1448,6 +1464,8 @@ Diagnostic? runSnapshotForRead(
   if (fn == null) return null;
   try {
     return fn(ctx);
+  } on ChildReceiptFailure {
+    rethrow;
   } on ModuleCheckFailure catch (failure) {
     return failure.diagnostic;
   }

@@ -254,14 +254,18 @@ class GraphSnapshot {
   ];
 
   /// Diagnostics affecting [id]: those on [id], any ancestor, or its root plan.
-  List<Diagnostic> diagnosticsAffecting(String id) {
+  List<Diagnostic> diagnosticsAffecting(String id) =>
+      affecting(id, diagnostics);
+
+  /// Those of [found] on [id], any ancestor, or its root plan.
+  List<Diagnostic> affecting(String id, List<Diagnostic> found) {
     final relevant = <String>{
       id,
       ...ancestorsOf(id),
       if (rootPlanById[id] != null) rootPlanById[id]!,
     };
     return [
-      for (final d in diagnostics)
+      for (final d in found)
         if (relevant.contains(d.location)) d,
     ];
   }
@@ -687,8 +691,12 @@ GraphSnapshot analyzeGraph(
 
   // Check the parents that generate children and sort those children in the
   // recorded order.
-  final unreadable = <String>{};
+  final unreadable = {
+    for (final d in unreadableReceipts(diagnostics)) d.location,
+  };
   for (final id in sortedIds) {
+    // Replay already reported this one.
+    if (unreadable.contains(id)) continue;
     final item = byId[id]!.item;
     final kindSpec = _storedKind(workflow, item);
     if (kindSpec == null) continue;
@@ -833,7 +841,7 @@ GraphSnapshot analyzeGraph(
               ),
             );
           } on ModuleCheckFailure catch (failure) {
-            // The check of generated children above already reported these.
+            // Replay or the check of generated children may have reported it.
             if (failure is! ChildReceiptFailure || unreadable.add(id)) {
               diag = failure.diagnostic;
             }
@@ -882,8 +890,9 @@ typedef ChildIndex = ({
   Map<String, Set<String>> ownersByChildId,
   Set<String> reservedMissingIds,
 
-  /// One for each parent whose evidence the module could not read. Such a
-  /// parent has no entry in [byRoot], but it may own any ID.
+  /// One for each parent whose evidence the module could not read, here or
+  /// while the graph was built. Such a parent has no entry in [byRoot], but it
+  /// may own any ID.
   List<Diagnostic> failures,
 });
 
@@ -895,9 +904,11 @@ ChildIndex indexChildClaims(GraphSnapshot graph) {
   final byRoot = <String, IndexedParent>{};
   final ownersByChildId = <String, Set<String>>{};
   final reservedMissingIds = <String>{};
-  final failures = <Diagnostic>[];
+  final failures = unreadableReceipts(graph.diagnostics);
+  final unreadable = {for (final f in failures) f.location};
 
   for (final id in graph.orderedIds) {
+    if (unreadable.contains(id)) continue;
     final item = graph.byId[id]!.item;
     final kind = _storedKind(graph.workflow, item);
     if (kind == null) continue;

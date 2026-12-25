@@ -423,6 +423,7 @@ Diagnostic? _checkRepairable({
         ?.evidenceKey;
     final graph = analyzeGraph([parent], codec, registry: registry);
     final index = indexChildClaims(graph);
+    if (index.failures.firstOrNull case final failure?) return failure;
     final repaired = reconstructPendingRelease(graph, id, index: index);
     if (repaired.errors.isNotEmpty) {
       cause = repaired.errors.first.reason;
@@ -506,6 +507,8 @@ class GuardedCommitSession {
 }
 
 typedef _RepairPlan = ({
+  /// Errors that stop the command, as opposed to [blockedRoots].
+  List<Diagnostic> errors,
   ChildIndex childIndex,
   Set<String> isolatedEditedPendingRoots,
   List<({String rootId, List<Item> children})> eligible,
@@ -594,18 +597,21 @@ class GuardedCommit {
           d,
     ];
     // A parent that could not be read may own any ID, so no command may write.
-    // An import does not see the error of the graph.
     return [
       ...errors,
       for (final f in index.failures)
-        if (!errors.any(
-          (d) =>
-              d.location == f.location &&
-              d.field == f.field &&
-              d.rule == f.rule,
-        ))
-          f,
+        if (!errors.contains(f)) f,
     ];
+  }
+
+  /// Why [snapshot] differs from the one before. The store leaves out a record
+  /// whose receipt could not be read, so that failure takes the place of
+  /// [changed].
+  List<Diagnostic> _snapshotChanged(Snapshot snapshot, Diagnostic changed) {
+    final failures = snapshot is DiagnosticSnapshot
+        ? unreadableReceipts(snapshot.storeDiagnostics)
+        : const <Diagnostic>[];
+    return failures.isEmpty ? [changed] : failures;
   }
 
   Diagnostic? _prepareWriteInLock(Snapshot writeSnapshot, String location) {
@@ -665,14 +671,25 @@ class GuardedCommit {
     ];
   }
 
+  /// Checks [graph] and plans the repairs it needs. A plan with errors has no
+  /// repairs, and the command must stop.
   _RepairPlan _planRepairs(
     GraphSnapshot graph,
-    List<Stored> existingRecords, {
-    ChildIndex? childIndex,
+    List<Stored> existingRecords,
+    GuardedMode mode, {
     String? importTarget,
   }) {
-    final index = childIndex ?? indexChildClaims(graph);
+    final index = indexChildClaims(graph);
     final isolatedEdited = _isolatedEditedPendingRoots(graph, index);
+    _RepairPlan stop(List<Diagnostic> errors) => (
+      errors: errors,
+      childIndex: index,
+      isolatedEditedPendingRoots: isolatedEdited,
+      eligible: const [],
+      blockedRoots: const {},
+    );
+    final errors = _checkInitialGraph(graph, mode, isolatedEdited, index);
+    if (errors.isNotEmpty) return stop(errors);
     String? allowedImportTargetId;
     if (importTarget != null) {
       final resolved = resolveGlobalId(
@@ -724,6 +741,8 @@ class GuardedCommit {
         isolatedEditedPendingRoots: isolatedEdited,
         allowedImportTargetId: allowedImportTargetId,
       );
+      final failures = unreadableReceipts(combinedDiagnostics);
+      if (failures.isNotEmpty) return stop(failures);
       if (combinedDiagnostics.isEmpty) {
         eligible.addAll(candidates);
       } else {
@@ -734,6 +753,8 @@ class GuardedCommit {
             isolatedEditedPendingRoots: isolatedEdited,
             allowedImportTargetId: allowedImportTargetId,
           );
+          final failures = unreadableReceipts(perRootDiagnostics);
+          if (failures.isNotEmpty) return stop(failures);
           if (perRootDiagnostics.isEmpty) {
             eligible.add(c);
           } else {
@@ -744,6 +765,7 @@ class GuardedCommit {
     }
 
     return (
+      errors: const [],
       childIndex: index,
       isolatedEditedPendingRoots: isolatedEdited,
       eligible: eligible,
@@ -1500,7 +1522,8 @@ class GuardedCommit {
         return errorResult(
           code: 1,
           json: json,
-          diagnostics: [
+          diagnostics: _snapshotChanged(
+            writeSnapshot,
             Diagnostic(
               location: stage.location,
               rule: 'store.snapshot_changed',
@@ -1508,26 +1531,16 @@ class GuardedCommit {
                   'Store snapshot changed while "${stage.commandLabel}" was running; commit aborted without retry.',
               repair: 'Re-run "${stage.commandLabel}".',
             ),
-          ],
+          ),
         );
       }
       final freshGraph = _analyze(
         writeSnapshot,
         requireStoreExists: requireStoreExists,
       );
-      final freshPlan = _planRepairs(freshGraph, freshRecords);
-      final freshInitialErrors = _checkInitialGraph(
-        freshGraph,
-        mode,
-        freshPlan.isolatedEditedPendingRoots,
-        freshPlan.childIndex,
-      );
-      if (freshInitialErrors.isNotEmpty) {
-        return errorResult(
-          code: 1,
-          json: json,
-          diagnostics: freshInitialErrors,
-        );
+      final freshPlan = _planRepairs(freshGraph, freshRecords, mode);
+      if (freshPlan.errors.isNotEmpty) {
+        return errorResult(code: 1, json: json, diagnostics: freshPlan.errors);
       }
       final freshView = _buildView(freshGraph, freshRecords, freshPlan);
       final finalDecision = await continuation.onFreshGraph!(freshView);
@@ -1584,22 +1597,16 @@ class GuardedCommit {
         }
         var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
         var records = snapshot.list().toList();
-        var childIndex = indexChildClaims(graph);
-        var isolatedEdited = _isolatedEditedPendingRoots(graph, childIndex);
-        final initialErrors = _checkInitialGraph(
+        var plan = _planRepairs(
           graph,
+          records,
           mode,
-          isolatedEdited,
-          childIndex,
+          importTarget: importTarget,
         );
-        if (initialErrors.isNotEmpty) {
+        if (plan.errors.isNotEmpty) {
           return (
             needsRepair: false,
-            result: errorResult(
-              code: 1,
-              json: json,
-              diagnostics: initialErrors,
-            ),
+            result: errorResult(code: 1, json: json, diagnostics: plan.errors),
             stage: null as GuardedStage?,
             publish: null as GuardedPublish?,
             initialView: null as GuardedView?,
@@ -1607,12 +1614,6 @@ class GuardedCommit {
           );
         }
 
-        var plan = _planRepairs(
-          graph,
-          records,
-          childIndex: childIndex,
-          importTarget: importTarget,
-        );
         var repairedIds = const <String>[];
         if (!dryRun && !repairAttempted && plan.eligible.isNotEmpty) {
           if (!singleStore) {
@@ -1670,15 +1671,8 @@ class GuardedCommit {
           repairedIds = recovered.repairedIds;
           graph = recovered.graph;
           records = recovered.records;
-          childIndex = indexChildClaims(graph);
-          isolatedEdited = _isolatedEditedPendingRoots(graph, childIndex);
-          final postRepairErrors = _checkInitialGraph(
-            graph,
-            mode,
-            isolatedEdited,
-            childIndex,
-          );
-          if (postRepairErrors.isNotEmpty) {
+          plan = _planRepairs(graph, records, mode, importTarget: importTarget);
+          if (plan.errors.isNotEmpty) {
             if (repairedIds.isNotEmpty) {
               final indexErrs = _refreshIndexAfterCommit(
                 writeSnapshot: snapshot,
@@ -1691,7 +1685,7 @@ class GuardedCommit {
                   result: errorResult(
                     code: 3,
                     json: json,
-                    diagnostics: [...postRepairErrors, ...indexErrs],
+                    diagnostics: [...plan.errors, ...indexErrs],
                   ),
                   stage: null as GuardedStage?,
                   publish: null as GuardedPublish?,
@@ -1705,7 +1699,7 @@ class GuardedCommit {
               result: errorResult(
                 code: 1,
                 json: json,
-                diagnostics: postRepairErrors,
+                diagnostics: plan.errors,
               ),
               stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
@@ -1713,12 +1707,6 @@ class GuardedCommit {
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           }
-          plan = _planRepairs(
-            graph,
-            records,
-            childIndex: childIndex,
-            importTarget: importTarget,
-          );
         }
 
         final view = _buildView(graph, records, plan);
@@ -1906,23 +1894,15 @@ class GuardedCommit {
             requireStoreExists: requireStoreExists,
           );
           final records = writeSnapshot.list().toList();
-          final childIndex = indexChildClaims(graph);
-          final isolatedEdited = _isolatedEditedPendingRoots(graph, childIndex);
-          final initialErrors = _checkInitialGraph(
-            graph,
-            mode,
-            isolatedEdited,
-            childIndex,
-          );
-          if (initialErrors.isNotEmpty) {
-            return errorResult(code: 1, json: json, diagnostics: initialErrors);
-          }
           final plan = _planRepairs(
             graph,
             records,
-            childIndex: childIndex,
+            mode,
             importTarget: importTarget,
           );
+          if (plan.errors.isNotEmpty) {
+            return errorResult(code: 1, json: json, diagnostics: plan.errors);
+          }
           final recovered = await _recoverEligibleInLock(
             writeSnapshot,
             graph,
@@ -1957,8 +1937,14 @@ class GuardedCommit {
               graph: recovered.graph,
               committedIds: recovered.repairedIds,
             );
-            if (indexErrs.isNotEmpty) {
-              return errorResult(code: 3, json: json, diagnostics: indexErrs);
+            // The next pass reads again and could miss this failure.
+            final failures = unreadableReceipts(recovered.graph.diagnostics);
+            if (failures.isNotEmpty || indexErrs.isNotEmpty) {
+              return errorResult(
+                code: indexErrs.isEmpty ? 1 : 3,
+                json: json,
+                diagnostics: [...failures, ...indexErrs],
+              );
             }
           }
           return null;
@@ -2006,14 +1992,15 @@ class GuardedCommit {
           return errorResult(
             code: 1,
             json: json,
-            diagnostics: [
+            diagnostics: _snapshotChanged(
+              writeSnapshot,
               Diagnostic(
                 location: publish.id,
                 rule: 'store.snapshot_changed',
                 reason: 'Store snapshot changed before commit; commit aborted without retry.',
                 repair: 'Re-run the command.',
               ),
-            ],
+            ),
           );
         }
         return await _publishInLock(

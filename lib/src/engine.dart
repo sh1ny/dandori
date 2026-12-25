@@ -570,7 +570,15 @@ class DandoriEngine {
 
     final indexWarnings = checked.index.warnings;
     final extraWarnings = [for (final w in indexWarnings) w.toJson()];
-    final pending = pendingParents(indexChildClaims(graph));
+    final index = indexChildClaims(graph);
+    if (index.failures.isNotEmpty) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: index.failures,
+      );
+    }
+    final pending = pendingParents(index);
     if (args.json) {
       return _okJson({
         'counts': graph.kindCounts,
@@ -837,7 +845,9 @@ class DandoriEngine {
       includeDiagnostics: !graph.isValid,
     );
 
-    if (!graph.isValid) {
+    final index = indexChildClaims(graph);
+    final errors = graph.isValid ? index.failures : graph.diagnostics;
+    if (errors.isNotEmpty) {
       if (args.json) {
         return (
           code: 1,
@@ -845,20 +855,20 @@ class DandoriEngine {
               '${jsonEncode({
                 'ok': false,
                 'data': {'items': items},
-                'errors': [for (final d in graph.diagnostics) d.toJson()],
+                'errors': [for (final d in errors) d.toJson()],
                 if (warnings.isNotEmpty) 'warnings': warnings,
               })}\n',
           err: '',
         );
       }
       final errBuf = StringBuffer(_plainWarnings());
-      for (final d in graph.diagnostics) {
+      for (final d in errors) {
         errBuf.writeln(d.toPlainLine());
       }
       return (code: 1, out: renderListPlain(items), err: errBuf.toString());
     }
 
-    final pending = pendingParents(indexChildClaims(graph));
+    final pending = pendingParents(index);
     if (args.json) {
       return _okJson({'items': items, ..._pendingRows(pending)});
     }
@@ -958,7 +968,12 @@ class DandoriEngine {
     }
 
     final (:payload, :warnings) = buildItemPayload(graph, id);
-    final pending = pendingParents(indexChildClaims(graph))
+    final index = indexChildClaims(graph);
+    final failures = graph.affecting(id, index.failures);
+    if (failures.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: failures);
+    }
+    final pending = pendingParents(index)
         .where((p) => p.rootId == id)
         .firstOrNull;
     final missing = [
@@ -4491,7 +4506,12 @@ class DandoriEngine {
     Set<String> reservedIds = const {},
   }) {
     final stored = graph.byId[id]!;
-    final bound = readChildReceipt(registry, workflow, kindSpec, stored.item);
+    final ({ChildProduction production, ChildReceipt? receipt})? bound;
+    try {
+      bound = readChildReceipt(registry, workflow, kindSpec, stored.item);
+    } on ChildReceiptFailure catch (failure) {
+      return (children: const [], evidenceKey: null, error: failure.diagnostic);
+    }
     final production = bound?.production;
     if (production == null ||
         !production.requiresEvidence(graph.statusOf(id), targetStatus) ||
@@ -4856,6 +4876,9 @@ class DandoriEngine {
     try {
       final parent = buildWaitingParentGuidanceDetails(afterGraph, parentId);
       return (parent: parent, warnings: [?parent?.warning?.toJson()]);
+    } on ChildReceiptFailure catch (failure) {
+      // The write has already committed here too.
+      return (parent: null, warnings: [failure.diagnostic.toJson()]);
     } on ModuleProjectionException catch (error) {
       // The write has already committed; do not fail a committed write due to
       // an optional post-commit parent hint projection error.

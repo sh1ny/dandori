@@ -968,6 +968,8 @@ _TransitionSnapshotEvaluation _evaluateTransitionSnapshot(
               onMissingActorRead: () => readMissingActor = true,
             ),
           );
+        } on ChildReceiptFailure {
+          rethrow;
         } on ModuleCheckFailure catch (failure) {
           final undeclared = isUndeclaredRead(failure.diagnostic);
           if (!undeclared && readMissingActor && hasMultipleEdges) {

@@ -3794,16 +3794,16 @@ Diagnostic? replayCodeReviewAcceptance(ReplayCheckContext ctx) {
       );
     }
   }
-  List<String>? ids;
+  final List<String>? ids;
   try {
     ids = readChildReceipt(
-      ctx.registry!,
+      ctx.registry ?? resolveRegistryForCodec(ctx.codec, null),
       ctx.workflow,
       ctx.kindSpec,
       ctx.item,
     )?.receipt?.ids;
-  } on ChildReceiptFailure {
-    // The graph check refuses this record, so there is nothing to compare.
+  } on ChildReceiptFailure catch (failure) {
+    return failure.diagnostic;
   }
   final expectedChildren = ids;
   if (expectedChildren != null) {

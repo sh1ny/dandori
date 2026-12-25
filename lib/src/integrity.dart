@@ -118,6 +118,9 @@ void assertRecordIntegrity(
   );
   if (result.diagnostics.isNotEmpty) {
     final first = result.diagnostics.first;
+    if (first is UnreadableReceiptDiagnostic) {
+      throw SectionDiagnosticException(first);
+    }
     throw FormatException('${first.reason} (${first.rule})');
   }
 }
