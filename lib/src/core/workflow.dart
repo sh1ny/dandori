@@ -521,8 +521,6 @@ class KindSpec {
     this.createFormat,
     this.designProfile,
     this.ratingField,
-    this.generatedChildKind,
-    this.generatedChildFormat,
   });
 
   final String name;
@@ -562,8 +560,6 @@ class KindSpec {
   final int? createFormat;
   final String? designProfile;
   final String? ratingField;
-  final String? generatedChildKind;
-  final int? generatedChildFormat;
 
   List<String> get sectionNames => [for (final s in sections) s.name];
 

@@ -544,6 +544,21 @@ class CheckRegistry {
     );
   }
 
+  /// How the format of a record with [fields] produces its children, or null
+  /// when it does not. [kind] is the kind that the record resolves to.
+  ChildProduction? childProductionFor(
+    Workflow workflow,
+    KindSpec kind,
+    Fields fields,
+  ) {
+    final format = fields['format'];
+    return formatPolicyFor(
+      workflow,
+      kind,
+      format is int ? format : workflow.formatVersion,
+    )?.production;
+  }
+
   bool containsSectionShape(String shape) => _sectionShapes.contains(shape);
 
   Object? Function(ModuleSectionContext)? sectionValidator(String shape) =>

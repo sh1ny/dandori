@@ -219,6 +219,11 @@ ReplayResult replayRecordHistory(
       : planOwner;
   final effectiveAssignee = resolveEffectiveAssignee(item.fields, rootOwner);
   final awaitingRoot = !kindSpec.isRoot && !rootLoaded;
+  final production = effectiveRegistry.childProductionFor(
+    workflow,
+    kindSpec,
+    item.fields,
+  );
 
   final diagnostics = <Diagnostic>[];
   final rawHistory = (item.fields['history'] as List).cast<Fields>();
@@ -572,15 +577,12 @@ ReplayResult replayRecordHistory(
         transition.approvals.isNotEmpty &&
         channel != workflow.cliChannel &&
         channel != workflow.bootstrapChannel;
-    final isReleaseEvent =
-        kindSpec.generatedChildKind != null &&
-        kindSpec.canHaveChildrenIn.contains(to) &&
-        !kindSpec.canHaveChildrenIn.contains(currentStatus);
     final expectedKeys = <String>{
       ...baseKeys,
       ...requiredForEvent,
       if (isApprovalChannelEvent) 'approval',
-      if (isReleaseEvent) 'release',
+      if (production != null && production.requiresEvidence(currentStatus!, to))
+        production.evidenceKey,
     };
     final hasAllExpected = expectedKeys.every(event.containsKey);
     final hasOnlyAllowed = event.keys.every(

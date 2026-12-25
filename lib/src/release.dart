@@ -3,6 +3,7 @@
 library;
 
 import 'codec.dart';
+import 'core/checks.dart' show ChildProduction;
 import 'graph.dart';
 import 'integrity.dart';
 import 'triage.dart';
@@ -49,6 +50,7 @@ List<String>? releasedChildIdsOf(Item item) {
   required Workflow workflow,
   required DocumentCodec codec,
   required KindSpec rootKind,
+  required ChildProduction production,
   required Item rootItem,
   required String rootId,
   required ActorPair releasingActor,
@@ -56,8 +58,8 @@ List<String>? releasedChildIdsOf(Item item) {
   required String timestamp,
   required List<String> childIds,
 }) {
-  final childKindName = rootKind.generatedChildKind!;
-  final childFormat = rootKind.generatedChildFormat!;
+  final childKindName = production.targetKind;
+  final childFormat = production.targetFormat;
   final childKind = workflow.resolveKind(childKindName, childFormat)!;
 
   final triageEval = evaluateItemTriage(rootItem, codec)!;
@@ -470,8 +472,12 @@ reconstructPendingRelease(
       ? '$releasePerson (agent: $releaseAgent)'
       : releasePerson;
 
-  if (kindSpec.generatedChildKind == null ||
-      kindSpec.generatedChildFormat == null) {
+  final production = graph.registry.childProductionFor(
+    graph.workflow,
+    kindSpec,
+    stored.item.fields,
+  );
+  if (production == null) {
     final drift = _buildSourceDriftDiagnostic(graph, rootId, event);
     return (
       missingChildren: const <Item>[],
@@ -544,6 +550,7 @@ reconstructPendingRelease(
       workflow: graph.workflow,
       codec: graph.codec,
       rootKind: kindSpec,
+      production: production,
       rootItem: stored.item,
       rootId: rootId,
       releasingActor: releasingActor,

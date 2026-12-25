@@ -28,7 +28,7 @@ A patch cannot change `roles` or `modules`. Declare them in the complete workflo
 
 A patch can append to the ID lists that schema 1 defines and to module fields declared with [`patchableIdList`](#patchable-id-lists), such as `reviewers`, each reviewer's `attachments`, `raiseRules` and a step's `choices`. Inside a `workflowFields` value or a `params` mapping, `append` works only if the list has the name of a schema 1 ID list, such as `checks`.
 
-For the single values that the shipped modules own, `set` can also add an omitted value or replace a scalar of the wrong type, including `null`. These are the step settings `selection`, `release`, `cycle` and `roundLimit`, a cycle's `rounds` and `legacyRounds`, `verdictRole`, `acceptanceMinimum`, `minWork`, `maxWork` and the keys of `testLock`. The new value must have the type that the setting requires. `set` cannot replace a list or map, and it cannot create the step, cycle or other mapping that holds the value.
+For the single values that the shipped modules own, `set` can also add an omitted value or replace a scalar of the wrong type, including `null`. These are the step settings `selection`, `release`, `cycle` and `roundLimit`, a cycle's `rounds` and `legacyRounds`, `verdictRole`, `acceptanceMinimum`, `minWork`, `maxWork`, `generatedChildKind`, `generatedChildFormat` and the keys of `testLock`. The new value must have the type that the setting requires. `set` cannot replace a list or map, and it cannot create the step, cycle or other mapping that holds the value.
 
 Later operations see earlier edits. The last valid scalar change wins. Check for broken references after removing a member. A schema default is not an explicit scalar in the source file.
 
@@ -194,6 +194,31 @@ A `set` that failed before because the format omitted the limit or held a wrong 
 A module callback that may read `default` settings gets the integer at the format path, or `null` when the format has none. It got `null` before.
 
 A Dart host that builds its own `Workflow` must supply each limit in `scopedExtensions` under `default`, the key and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and give each format version of a kind its own ID. To set no limit, leave the path out. Do not supply `null`. The registry that validates the records must include `default`. `MarkdownCodec` uses the shipped registry when it has no other. A host that copies a registered internal module must copy `internalFormatPolicy` as well as its fragments and validators.
+
+### Generated records
+
+The `default` module also owns `generatedChildKind` and `generatedChildFormat`. Together they make a format create one child record for each bullet in its `ratedBulletList` section.
+
+```yaml
+formats:
+  - id: change-v1
+    generatedChildKind: task
+    generatedChildFormat: 3
+```
+
+Set both values or neither. `generatedChildKind` names one of the kind's `children`. `generatedChildFormat` is the number of a declared format of that kind. It does not have to be the kind's `createFormat`.
+
+Dandori creates the children when a transition moves the record into a status in `canHaveChildrenIn` from a status outside it. It lists them in a receipt under `release` in the same history event. `check` requires the receipt on those events and refuses it on every other event, unless the transition declares `release` as optional evidence. A move from one status in the list to another creates nothing. Nobody can create a child of such a record by hand.
+
+Dandori must be able to fill every section of the generated format. A section needs the shape `triageChecklist` or `designDetail`, the `descriptionSection` name, the `criteria` role with a `criteria` section on the source format, or a `defaultText`. Dandori does not check the rest of the mapping when it loads the workflow, for example that the source has a design profile.
+
+The errors are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
+
+The two kinds of workflow that now stop loading also stop for these settings. Before you remove the pair instead of selecting `default`, check that no stored record has a `release` receipt. Without the pair Dandori refuses those receipts and cannot restore a missing child.
+
+A patch can add both values to a format that omits them. Records that already passed through such a transition then have no receipt, so `check` fails on them.
+
+A Dart host supplies both values as described for the limits.
 
 ## Steps and transitions
 
@@ -459,6 +484,7 @@ Fields owned by shipped modules moved out of the core `Workflow` model into modu
 | `KindSpec.testLock` (and constructor param), `TestLockSpec` | `workflow.extension('default', 'testLock', path: 'kinds[id=<kind>].formats[id=<format>]')` (map with the six keys in [Test locks](#test-locks)) |
 | `KindSpec.acceptanceMinimum` (and constructor param) | `workflow.extension('default', 'acceptanceMinimum', path: 'kinds[id=<kind>].formats[id=<format>]')` (level ID, see [Proposal acceptance](#proposal-acceptance)) |
 | `KindSpec.minWork`, `KindSpec.maxWork` (and constructor params) | `workflow.extension('default', 'minWork', path: 'kinds[id=<kind>].formats[id=<format>]')` and `'maxWork'` (integers, see [Rated work limits](#rated-work-limits)) |
+| `KindSpec.generatedChildKind`, `KindSpec.generatedChildFormat` (and constructor params) | `workflow.extension('default', 'generatedChildKind', path: 'kinds[id=<kind>].formats[id=<format>]')` (kind ID) and `'generatedChildFormat'` (integer, see [Generated records](#generated-records)) |
 | `ReplayResult.hasProposalAcceptance` | For approval, `proposalPolicyStateOf(graph, id)?.ownerAccepted` from `modules/default/proposal_policy.dart`. For permission to create child records, `ReplayResult.hasGrantedChildren` |
 | `KindSpec.openQuestionsSection` | Find the section with `shapeId == 'openQuestions'` on `KindSpec.sections` |
 

@@ -2,15 +2,16 @@
 format: 2
 id: "t-049be3470362a7cf55d70ec84dc796dd"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Bind the generation target and receipt rule"
 parent: "s-4a22569fc4609a62477f5974486a4af0"
 depends: ["t-63d91d5b754230e9650a08e7d506da61"]
 design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230b04f2ad39#decisions","p-a732f2166ec53a5d400c230b04f2ad39#modules","p-a732f2166ec53a5d400c230b04f2ad39#interactions","p-a732f2166ec53a5d400c230b04f2ad39#state","p-a732f2166ec53a5d400c230b04f2ad39#changes","p-a732f2166ec53a5d400c230b04f2ad39#locks","p-a732f2166ec53a5d400c230b04f2ad39#limits","p-a732f2166ec53a5d400c230b04f2ad39#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:51Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T15:48:00Z"}
 complexity: "complex"
-seal: {"metadata":"5cd0bdb50eed2e950bf24a002dd4c4aee0cb154efbf2bf3aed15d1cd265816a2","structure":"b3935c9cf683a004da92b308a26d2f333cf3babbcf12a92403b5cde72fb1bf88","Triage":"e2c2ae9c820e2232ab0d9b0785b54fa6c1eefb81f651389555fa971af3339c3d","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"a6f173a79b7f2ea720c6baa2a635dac955ce61a10c67877db0c8205be58056e1","Acceptance":"d4af25ec9c9d8a44d3728b96b44f307b5f483d4026eba92b82eddb446459e8e3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"86e653e64451bb60a4d6306924c986656b387933d11018f4121a2775f86b72df","structure":"b3935c9cf683a004da92b308a26d2f333cf3babbcf12a92403b5cde72fb1bf88","Triage":"e2c2ae9c820e2232ab0d9b0785b54fa6c1eefb81f651389555fa971af3339c3d","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"a6f173a79b7f2ea720c6baa2a635dac955ce61a10c67877db0c8205be58056e1","Acceptance":"d4af25ec9c9d8a44d3728b96b44f307b5f483d4026eba92b82eddb446459e8e3","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind the generation target and receipt rule
 
