@@ -3580,7 +3580,14 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
   final proposalRank = proposalState?.maxRank;
   final level = _levelIdForRank(ctx.graph.workflow, rank, state.pinnedPolicy);
   final submissionDigest = _canonicalJsonDigest(submission);
-  final generatedChildren = releasedChildIdsOf(stored.item);
+  final receipt = readChildReceipt(
+    ctx.graph.registry,
+    ctx.graph.workflow,
+    ctx.graph.kindOf(id),
+    stored.item,
+  )?.receipt;
+  // An approval provider receives this list too, so it needs its own.
+  final generatedChildren = receipt?.ids?.toList();
   final rawLocks = stored.item.fields['locks'];
   final locks = rawLocks is Map<String, Object?> ? rawLocks : null;
   final changedLines = submission['changedLines'];
@@ -3787,7 +3794,18 @@ Diagnostic? replayCodeReviewAcceptance(ReplayCheckContext ctx) {
       );
     }
   }
-  final expectedChildren = releasedChildIdsOf(ctx.item);
+  List<String>? ids;
+  try {
+    ids = readChildReceipt(
+      ctx.registry!,
+      ctx.workflow,
+      ctx.kindSpec,
+      ctx.item,
+    )?.receipt?.ids;
+  } on ChildReceiptFailure {
+    // The graph check refuses this record, so there is nothing to compare.
+  }
+  final expectedChildren = ids;
   if (expectedChildren != null) {
     final recorded = report['generatedChildren'];
     if (recorded is! List ||

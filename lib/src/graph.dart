@@ -685,73 +685,49 @@ GraphSnapshot analyzeGraph(
     }
   }
 
-  // Validate generated-child release receipts and sort released children in
-  // declared bullet order.
+  // Check the parents that generate children and sort those children in the
+  // recorded order.
+  final unreadable = <String>{};
   for (final id in sortedIds) {
-    final stored = byId[id]!;
-    final kindName = stored.item.fields['kind'];
-    if (kindName is! String || !workflow.kinds.containsKey(kindName)) continue;
-    final kindSpec =
-        workflow.resolveKindForItem(stored.item.fields) ??
-        workflow.kinds[kindName]!;
-    if (effectiveRegistry.childProductionFor(
-          workflow,
-          kindSpec,
-          stored.item.fields,
-        ) ==
-        null) {
+    final item = byId[id]!.item;
+    final kindSpec = _storedKind(workflow, item);
+    if (kindSpec == null) continue;
+    final ({ChildProduction production, ChildReceipt? receipt})? bound;
+    try {
+      bound = readChildReceipt(effectiveRegistry, workflow, kindSpec, item);
+    } on ChildReceiptFailure catch (failure) {
+      unreadable.add(id);
+      diagnostics.add(failure.diagnostic);
       continue;
     }
-    final releasedIds = releasedChildIdsOf(stored.item);
-    final actualChildren = childrenByParent[id];
-    final status = stored.item.fields['status'];
-    final requiresRelease =
-        (status is String && kindSpec.canHaveChildrenIn.contains(status)) ||
-        (actualChildren != null && actualChildren.isNotEmpty);
-    if (requiresRelease && releasedIds == null) {
-      diagnostics.add(
-        Diagnostic(
-          location: id,
-          field: 'history',
-          rule: 'release.missing_receipt',
-          reason:
-              '"${kindSpec.name}" "$id" has released scope without a sealed release receipt in history.',
-          repair: 'Restore the release event that generated the child tasks.',
-        ),
-      );
-      continue;
-    }
-    if (releasedIds != null && actualChildren != null) {
-      final orderMap = <String, int>{
-        for (var i = 0; i < releasedIds.length; i++) releasedIds[i]: i,
-      };
-      for (final cid in actualChildren) {
-        if (!orderMap.containsKey(cid)) {
-          diagnostics.add(
-            Diagnostic(
-              location: cid,
-              field: 'parent',
-              rule: 'release.unexpected_child',
-              reason:
-                  'Child "$cid" under "$id" is not listed in the sealed release receipt.',
-              repair: 'Remove manual children under a generated-task root.',
-            ),
-          );
-        }
-      }
-      actualChildren.sort((a, b) {
-        final ia = orderMap[a];
-        final ib = orderMap[b];
-        if (ia != null && ib != null) return ia.compareTo(ib);
-        if (ia != null) return -1;
-        if (ib != null) return 1;
-        return a.compareTo(b);
-      });
-    }
+    if (bound == null) continue;
+    final ids = bound.receipt?.ids;
+    final children = childrenByParent[id];
+    final status = item.fields['status'];
+    diagnostics.addAll(
+      bound.production.receipts.validateParent(
+        id: id,
+        kind: kindSpec.name,
+        status: status is String ? status : null,
+        childStatuses: Set.unmodifiable(kindSpec.canHaveChildrenIn),
+        children: List.unmodifiable(children ?? const []),
+        ids: ids,
+      ),
+    );
+    if (ids == null || children == null) continue;
+    final positions = {for (final (i, childId) in ids.indexed) childId: i};
+    children.sort((a, b) {
+      final ia = positions[a];
+      final ib = positions[b];
+      if (ia != null && ib != null) return ia.compareTo(ib);
+      if (ia != null) return -1;
+      if (ib != null) return 1;
+      return a.compareTo(b);
+    });
   }
 
   // Canonical tree order: roots sorted by ID, then DFS preorder sorted by full ID
-  // (or release bullet order for generated children).
+  // (or the recorded order for generated children).
   final orderedIds = <String>[];
   final visitedTree = <String>{};
 
@@ -857,7 +833,10 @@ GraphSnapshot analyzeGraph(
               ),
             );
           } on ModuleCheckFailure catch (failure) {
-            diag = failure.diagnostic;
+            // The check of generated children above already reported these.
+            if (failure is! ChildReceiptFailure || unreadable.add(id)) {
+              diag = failure.diagnostic;
+            }
           }
           if (diag != null) {
             diagnostics.add(diag);
@@ -880,6 +859,124 @@ GraphSnapshot analyzeGraph(
     diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
   );
 }
+
+/// The kind that a stored [item] resolves to, or null when it is unknown.
+KindSpec? _storedKind(Workflow workflow, Item item) =>
+    workflow.resolveKindForItem(item.fields) ??
+    workflow.kinds[item.fields['kind']];
+
+/// What the evidence of one parent claims, and what is wrong with it.
+typedef IndexedParent = ({
+  String rootId,
+  String evidenceKey,
+  List<({String id, String digest})> entries,
+  List<({String id, String digest})> missing,
+  List<Diagnostic> errors,
+  ({ActorPair actor, String at, Object? eventAt})? origin,
+});
+
+typedef ChildIndex = ({
+  Map<String, IndexedParent> byRoot,
+  Map<String, Set<String>> ownersByChildId,
+  Set<String> reservedMissingIds,
+
+  /// One for each parent whose evidence the module could not read. Such a
+  /// parent has no entry in [byRoot], but it may own any ID.
+  List<Diagnostic> failures,
+});
+
+/// Indexes the children that the parents in [graph] promise, in graph order.
+///
+/// Call it once for each view. It adds the IDs that another parent holds or
+/// also claims to the errors of the receipt.
+ChildIndex indexChildClaims(GraphSnapshot graph) {
+  final byRoot = <String, IndexedParent>{};
+  final ownersByChildId = <String, Set<String>>{};
+  final reservedMissingIds = <String>{};
+  final failures = <Diagnostic>[];
+
+  for (final id in graph.orderedIds) {
+    final item = graph.byId[id]!.item;
+    final kind = _storedKind(graph.workflow, item);
+    if (kind == null) continue;
+    final ({ChildProduction production, ChildReceipt? receipt})? bound;
+    try {
+      bound = readChildReceipt(graph.registry, graph.workflow, kind, item);
+    } on ChildReceiptFailure catch (failure) {
+      failures.add(failure.diagnostic);
+      continue;
+    }
+    if (bound == null) continue;
+    final receipt = bound.receipt;
+    if (receipt == null) continue;
+    final key = bound.production.evidenceKey;
+    final errors = [...receipt.diagnostics];
+    final missing = <({String id, String digest})>[];
+    for (final entry in receipt.entries) {
+      ownersByChildId.putIfAbsent(entry.id, () => {}).add(id);
+      // An incomplete list proves its owners, but not what is missing.
+      if (receipt.origin == null) continue;
+      final existing = graph.byId[entry.id];
+      if (existing == null) {
+        missing.add(entry);
+        reservedMissingIds.add(entry.id);
+      } else if (existing.item.fields['parent'] case final parent
+          when parent != id) {
+        errors.add(
+          Diagnostic(
+            location: id,
+            field: key,
+            rule: '$key.wrong_parent',
+            reason:
+                'Release receipt on "$id" expects child "${entry.id}", but "${entry.id}" already exists under parent "$parent".',
+            repair:
+                'Resolve the conflicting record "${entry.id}" without overwriting it, then retry.',
+          ),
+        );
+      }
+    }
+    byRoot[id] = (
+      rootId: id,
+      evidenceKey: key,
+      entries: receipt.entries,
+      missing: missing,
+      errors: errors,
+      origin: receipt.origin,
+    );
+  }
+
+  for (final MapEntry(key: childId, value: ids) in ownersByChildId.entries) {
+    if (ids.length < 2) continue;
+    final owners = ids.toList()..sort();
+    for (final owner in owners) {
+      final IndexedParent(:evidenceKey, :errors) = byRoot[owner]!;
+      errors.add(
+        Diagnostic(
+          location: owner,
+          field: evidenceKey,
+          rule: '$evidenceKey.duplicate_id',
+          reason:
+              'Generated child ID "$childId" is claimed by multiple release receipts: ${owners.join(', ')}.',
+          repair: 'Resolve the conflicting release receipts before mutating these roots.',
+        ),
+      );
+    }
+  }
+
+  return (
+    byRoot: byRoot,
+    ownersByChildId: ownersByChildId,
+    reservedMissingIds: reservedMissingIds,
+    failures: failures,
+  );
+}
+
+/// The parents in [index] that still miss children or whose receipt has errors,
+/// in graph order.
+List<IndexedParent> pendingParents(ChildIndex index) => [
+  for (final parent in index.byRoot.values)
+    if (parent.missing.isNotEmpty || parent.errors.isNotEmpty) parent,
+];
 
 void _detectDependencyCycles(
   List<String> sortedIds,

@@ -2,15 +2,16 @@
 format: 2
 id: "t-af6c6c0041db15d0ab2c1a4724088eb1"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Bind receipt reads, claims and code approval"
 parent: "s-1fcdc76646e16263716efa8eb5a3dceb"
 depends: []
 design: ["p-0195719d0746614dfc56c06e40bff7c4#context","p-0195719d0746614dfc56c06e40bff7c4#decisions","p-0195719d0746614dfc56c06e40bff7c4#modules","p-0195719d0746614dfc56c06e40bff7c4#interactions","p-0195719d0746614dfc56c06e40bff7c4#state","p-0195719d0746614dfc56c06e40bff7c4#limits","p-0195719d0746614dfc56c06e40bff7c4#verification","p-0195719d0746614dfc56c06e40bff7c4#changes","p-0195719d0746614dfc56c06e40bff7c4#locks","p-0195719d0746614dfc56c06e40bff7c4#guard"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T19:44:00Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T20:51:53Z"}
 complexity: "complex"
-seal: {"metadata":"9785609da71dd654036563dab630b6dedc1cfe62b6c0b7cdd8f50a921be6e299","structure":"a824d4a2669ed9b58fde9858fe0f8b23a11ff5a0437ad4146742046325d1485a","Triage":"2f0349abdd30e9cc720963c1a23440868440fdd4a9a991b943d708a4af9771b6","Design detail":"871a8d4d6f37b09d43ca0fd352e8215961a958991440a04f827f45fbfbbb628c","Work":"94eaf1ed66ede6070632ccd119f5ee6b4a7558a3e2c2854970a682585b858432","Acceptance":"fe329fa8d3009fe8e36a9c6c687e6ddedae236d75d882f592ecce3fc7f4208d1","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"7cce3643e813cb00f4a902c3312d23828bf555665ffbab69a75b3c978ed1a99c","structure":"a824d4a2669ed9b58fde9858fe0f8b23a11ff5a0437ad4146742046325d1485a","Triage":"2f0349abdd30e9cc720963c1a23440868440fdd4a9a991b943d708a4af9771b6","Design detail":"871a8d4d6f37b09d43ca0fd352e8215961a958991440a04f827f45fbfbbb628c","Work":"94eaf1ed66ede6070632ccd119f5ee6b4a7558a3e2c2854970a682585b858432","Acceptance":"fe329fa8d3009fe8e36a9c6c687e6ddedae236d75d882f592ecce3fc7f4208d1","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind receipt reads, claims and code approval
 

@@ -7,7 +7,11 @@ import '../../core/modules.dart';
 import '../../core/workflow.dart';
 import '../../integrity.dart' show Diagnostic;
 import '../../release.dart'
-    show draftRatedChildren, releaseReceiptKey, sealReleaseReceipt;
+    show
+        draftRatedChildren,
+        releaseReceiptKey,
+        releaseReceipts,
+        sealReleaseReceipt;
 import 'review_config.dart' show defaultModuleId;
 
 const String minWorkKey = 'minWork';
@@ -90,6 +94,7 @@ ChildProduction _releaseProduction(
     targetKind: targetKind,
     targetFormat: targetFormat,
     evidenceKey: releaseReceiptKey,
+    sourceField: rated?.name ?? releaseReceiptKey,
     requiresEvidence: (from, to) => open.contains(to) && !open.contains(from),
     derive: (source, actor, codec) => rated == null
         ? (
@@ -115,6 +120,7 @@ ChildProduction _releaseProduction(
             targetFormat: targetFormat,
           ),
     seal: sealReleaseReceipt,
+    receipts: releaseReceipts,
   );
 }
 

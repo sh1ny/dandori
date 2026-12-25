@@ -570,7 +570,7 @@ class DandoriEngine {
 
     final indexWarnings = checked.index.warnings;
     final extraWarnings = [for (final w in indexWarnings) w.toJson()];
-    final pending = inspectPendingReleases(graph);
+    final pending = pendingParents(indexChildClaims(graph));
     if (args.json) {
       return _okJson({
         'counts': graph.kindCounts,
@@ -865,7 +865,7 @@ class DandoriEngine {
       return (code: 1, out: renderListPlain(items), err: errBuf.toString());
     }
 
-    final pending = inspectPendingReleases(graph);
+    final pending = pendingParents(indexChildClaims(graph));
     if (args.json) {
       return _okJson({
         'items': items,
@@ -975,7 +975,7 @@ class DandoriEngine {
     }
 
     final (:payload, :warnings) = buildItemPayload(graph, id);
-    final pendingForItem = inspectPendingReleases(graph)
+    final pendingForItem = pendingParents(indexChildClaims(graph))
         .where((p) => p.rootId == id)
         .toList();
     if (pendingForItem.isNotEmpty) {
@@ -1681,7 +1681,7 @@ class DandoriEngine {
             graph,
             rawParent!,
             field: 'parent',
-            extraIds: view.releaseIndex.reservedMissingIds,
+            extraIds: view.childIndex.reservedMissingIds,
           );
           if (!parentRes.isOk) {
             final directErrors = _diagnosticsForUnresolvedTarget(
@@ -1810,7 +1810,7 @@ class DandoriEngine {
             graph,
             rawDep,
             field: 'depends',
-            extraIds: view.releaseIndex.reservedMissingIds,
+            extraIds: view.childIndex.reservedMissingIds,
           );
           if (!depRes.isOk) {
             return GuardedDone(
@@ -2201,7 +2201,7 @@ class DandoriEngine {
         final resolved = resolveGlobalId(
           graph,
           args.positionals.single,
-          extraIds: view.releaseIndex.reservedMissingIds,
+          extraIds: view.childIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
           final directErrors = _diagnosticsForUnresolvedTarget(
@@ -2544,7 +2544,7 @@ class DandoriEngine {
         final resolved = resolveGlobalId(
           graph,
           args.positionals.single,
-          extraIds: view.releaseIndex.reservedMissingIds,
+          extraIds: view.childIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
           final directErrors = _diagnosticsForUnresolvedTarget(
@@ -2872,7 +2872,7 @@ class DandoriEngine {
         final resolved = resolveGlobalId(
           graph,
           targetInput,
-          extraIds: view.releaseIndex.reservedMissingIds,
+          extraIds: view.childIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
           final directErrors = _diagnosticsForUnresolvedTarget(
@@ -3217,7 +3217,7 @@ class DandoriEngine {
             (transition.restoreBeforeBlock
                 ? replay.statusBeforeLatestBlock!
                 : transition.to!);
-        final prepared = _prepareReleaseIfNeeded(
+        final prepared = _prepareGeneratedChildren(
           graph: graph,
           id: id,
           kindSpec: kindSpec,
@@ -3225,7 +3225,7 @@ class DandoriEngine {
           actor: actor,
           timestamp: timestamp,
           eventFields: extraEventFields,
-          reservedIds: view.releaseIndex.reservedMissingIds,
+          reservedIds: view.childIndex.reservedMissingIds,
         );
         if (prepared.error != null) {
           return GuardedDone(
@@ -3780,7 +3780,7 @@ class DandoriEngine {
                     ? replay.statusBeforeLatestBlock!
                     : transition.to!);
             final previewEventFields = Map<String, Object?>.from(eventFields);
-            final prepared = _prepareReleaseIfNeeded(
+            final prepared = _prepareGeneratedChildren(
               graph: initialView.graph,
               id: id,
               kindSpec: kindSpec,
@@ -3788,7 +3788,7 @@ class DandoriEngine {
               actor: actor,
               timestamp: previewTimestamp,
               eventFields: previewEventFields,
-              reservedIds: initialView.releaseIndex.reservedMissingIds,
+              reservedIds: initialView.childIndex.reservedMissingIds,
             );
             if (prepared.error != null) {
               return GuardedDone(
@@ -3956,7 +3956,7 @@ class DandoriEngine {
             final mutableEventFields = Map<String, Object?>.from(
               finalEventFields,
             );
-            final prepared = _prepareReleaseIfNeeded(
+            final prepared = _prepareGeneratedChildren(
               graph: graph,
               id: id,
               kindSpec: freshKindSpec,
@@ -3964,7 +3964,7 @@ class DandoriEngine {
               actor: actor,
               timestamp: timestamp,
               eventFields: mutableEventFields,
-              reservedIds: freshView.releaseIndex.reservedMissingIds,
+              reservedIds: freshView.childIndex.reservedMissingIds,
             );
             if (prepared.error != null) {
               return GuardedDone(
@@ -4482,7 +4482,7 @@ class DandoriEngine {
   /// A generating format returns its key on every move, so that a value another
   /// check or trigger supplies reaches the event and replay judges it.
   ({List<Item> children, String? evidenceKey, Diagnostic? error})
-  _prepareReleaseIfNeeded({
+  _prepareGeneratedChildren({
     required GraphSnapshot graph,
     required String id,
     required KindSpec kindSpec,
@@ -4493,14 +4493,11 @@ class DandoriEngine {
     Set<String> reservedIds = const {},
   }) {
     final stored = graph.byId[id]!;
-    final production = registry.childProductionFor(
-      workflow,
-      kindSpec,
-      stored.item.fields,
-    );
+    final bound = readChildReceipt(registry, workflow, kindSpec, stored.item);
+    final production = bound?.production;
     if (production == null ||
         !production.requiresEvidence(graph.statusOf(id), targetStatus) ||
-        findReleaseReceipt(stored.item) != null) {
+        bound?.receipt != null) {
       return (
         children: const [],
         evidenceKey: production?.evidenceKey,

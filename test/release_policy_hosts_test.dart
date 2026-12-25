@@ -140,9 +140,11 @@ ChildProduction _with(
   targetKind: p.targetKind,
   targetFormat: targetFormat ?? p.targetFormat,
   evidenceKey: p.evidenceKey,
+  sourceField: p.sourceField,
   requiresEvidence: p.requiresEvidence,
   derive: derive ?? p.derive,
   seal: seal ?? p.seal,
+  receipts: p.receipts,
 );
 
 /// The registry of [bound] with another producer.

@@ -1,3 +1,4 @@
+import 'package:dandori/src/release.dart' show releaseReceipts;
 import 'package:dandori/src/core/checks.dart' show InternalWorkflowModule;
 
 import 'seam_release_press.dart';
@@ -37,6 +38,8 @@ class Printer {
           targetKind: 'proof',
           targetFormat: 2,
           evidenceKey: 'release',
+          sourceField: 'Scenes',
+          receipts: releaseReceipts,
           requiresEvidence: (from, to) {
             edges.add((from, to));
             return issue && from == 'draft' && to == 'ready';

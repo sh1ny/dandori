@@ -436,6 +436,9 @@ typedef ChildProduction = ({
   String targetKind,
   int targetFormat,
   String evidenceKey,
+
+  /// The field that a failure names when it has no field of its own.
+  String sourceField,
   bool Function(String from, String to) requiresEvidence,
   ({Diagnostic? error, List<Item> drafts}) Function(
     Item source,
@@ -449,6 +452,63 @@ typedef ChildProduction = ({
     List<({String id, String digest})> entries,
   )
   seal,
+  ChildReceipts receipts,
+});
+
+/// How a [ChildProduction] reads back the evidence that its seal wrote.
+///
+/// Every collection a function receives is immutable.
+typedef ChildReceipts = ({
+  /// Returns null only when [events] hold no receipt, because the parent may
+  /// then generate its children. [events] are in history order.
+  ChildReceipt? Function(String id, List<ChildEvidence> events) read,
+
+  /// Checks a parent before the graph is walked. [ids] is null when the
+  /// receipt lists no children.
+  List<Diagnostic> Function({
+    required String id,
+    required String kind,
+    required String? status,
+    required Set<String> childStatuses,
+    required List<String> children,
+    required List<String>? ids,
+  })
+  validateParent,
+
+  /// Reports the [missing] children of a parent that cannot run [action].
+  Diagnostic Function({
+    required String id,
+    required String kind,
+    required String action,
+    required List<String> missing,
+  })
+  incomplete,
+
+  /// The top-level output field for unfinished parents, and its plain label.
+  String pendingKey,
+  String pendingLabel,
+});
+
+/// The value under the evidence key of one event, with who wrote it and when.
+typedef ChildEvidence = ({
+  Object? value,
+  Object? person,
+  Object? agent,
+  Object? at,
+});
+
+/// The children that a parent's evidence promises.
+typedef ChildReceipt = ({
+  /// Every readable ID in order, duplicates included, or null without a list.
+  List<String>? ids,
+
+  /// The valid entries in order, one for each ID, up to the first bad entry.
+  List<({String id, String digest})> entries,
+  List<Diagnostic> diagnostics,
+
+  /// Who generated the children, the receipt's time and the event's time. Null
+  /// when the reader stopped before the end of the list.
+  ({ActorPair actor, String at, Object? eventAt})? origin,
 });
 
 /// Internal [WorkflowModule] subclass used by shipped modules to register
@@ -988,26 +1048,23 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
     snapshot: (ctx) {
       final kindSpec = ctx.graph.kindOf(ctx.id);
       if (kindSpec.allowedChildren.isEmpty) return null;
-      final stored = ctx.graph.byId[ctx.id];
-      if (stored != null) {
-        final releasedIds = releasedChildIdsOf(stored.item);
-        if (releasedIds != null) {
-          final missing = [
-            for (final cid in releasedIds)
-              if (!ctx.graph.byId.containsKey(cid)) cid,
-          ];
-          if (missing.isNotEmpty) {
-            return Diagnostic(
-              location: ctx.id,
-              field: 'status',
-              rule: 'graph.missing_released_child',
-              reason:
-                  '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
-              repair:
-                  'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
-            );
-          }
-        }
+      final bound = readChildReceipt(
+        ctx.graph.registry,
+        ctx.graph.workflow,
+        kindSpec,
+        ctx.graph.byId[ctx.id]!.item,
+      );
+      final missing = [
+        for (final childId in bound?.receipt?.ids ?? const <String>[])
+          if (!ctx.graph.byId.containsKey(childId)) childId,
+      ];
+      if (missing.isNotEmpty) {
+        return bound!.production.receipts.incomplete(
+          id: ctx.id,
+          kind: kindSpec.name,
+          action: ctx.action,
+          missing: List.unmodifiable(missing),
+        );
       }
       final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
       if (children.isEmpty) {
@@ -1306,6 +1363,12 @@ class ModuleCheckFailure implements Exception {
   const ModuleCheckFailure(this.diagnostic);
 
   final Diagnostic diagnostic;
+}
+
+/// Thrown when the module's reader of a parent's evidence throws. The receipt
+/// may exist, so no caller may treat this as a parent without one.
+class ChildReceiptFailure extends ModuleCheckFailure {
+  const ChildReceiptFailure(super.diagnostic);
 }
 
 /// Runs [check]'s snapshot callback on a read-only or post-write guidance path,
