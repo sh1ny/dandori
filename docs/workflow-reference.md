@@ -169,6 +169,8 @@ A Dart host that builds its own `Workflow` must supply the level ID in `scopedEx
 - `setsBlocked`, `recordsAuthorship` and `grantsChildren` mark special effects. `suggest: false` hides an action from suggestions. `successNote` supplies a message. `approvals[]` pairs a channel `id` with its `provider`.
 - `evidenceFields[]` defines `id` and `kind`. Choose `nonblankText`, `structuredJson`, `constantString` (with `constantValue`), `passPosition`, `locksMap`, `orderedSectionList` or `editSectionTarget`. `cliOption` gives the option name without dashes; `placeholder` labels its value in help.
 
+The YAML loader checks the final edge order after applying patches. If you build edges directly in Dart, put the ungated fallback last for each source yourself. At the round limit, a fallback before the code review release gate can send a request or revision to the wrong status. `check` can then reject the history the CLI wrote.
+
 ## Roles
 
 A role decides who may run a transition, edit a record or import body edits. These role IDs work without a declaration:
