@@ -9,8 +9,9 @@ depends: []
 design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230b04f2ad39#decisions","p-a732f2166ec53a5d400c230b04f2ad39#modules","p-a732f2166ec53a5d400c230b04f2ad39#interactions","p-a732f2166ec53a5d400c230b04f2ad39#state","p-a732f2166ec53a5d400c230b04f2ad39#changes","p-a732f2166ec53a5d400c230b04f2ad39#locks","p-a732f2166ec53a5d400c230b04f2ad39#limits","p-a732f2166ec53a5d400c230b04f2ad39#verification"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:48Z"}
+  - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:15:02Z","section":"Work"}
 complexity: "complex"
-seal: {"metadata":"b373ac138e2793d21e6dae80536de1a8257101f656dda7e443e8ee31574b80ba","structure":"6e2866256eefce653f535a47edd073b71871a8904dcc4d07514e7e08d4a17e78","Triage":"7d198cd3264549d0b7f91ea131e66a27e6d6d40c982b9c3a69d1098e65c22040","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"2738f0426ffea7465c2ceda2c09fcd9f276eeb441e90054cef7a27d3cbe1617d","Acceptance":"bdc27e31ad3fb21e2c237fc7e2b99fcebb1ede21c6e760cc680c5f9c22416188","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"8487e0e066ab89fc991841b823e6162afd43fdab04f9fe8b4bb5fd74a4e1e310","structure":"6e2866256eefce653f535a47edd073b71871a8904dcc4d07514e7e08d4a17e78","Triage":"7d198cd3264549d0b7f91ea131e66a27e6d6d40c982b9c3a69d1098e65c22040","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"97a962cf11590ab900720f78e637ae82086bf9ac4f0b5da24ebcd97edcf601d7","Acceptance":"bdc27e31ad3fb21e2c237fc7e2b99fcebb1ede21c6e760cc680c5f9c22416188","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Bind rated section limits by format
 
@@ -35,6 +36,18 @@ verification: p-a732f2166ec53a5d400c230b04f2ad39#verification
 ## Work
 
 Move minWork and maxWork into default format fragments. Add internalFormatPolicy and FormatPolicy through the registry. Keep grammar-only calls unchanged. With registration add exactly `internalFormatPolicy: m.internalFormatPolicy,` after `internalWorkflowValidators: m.internalWorkflowValidators,` in test/support/seam_lock_counts.dart:93 and test/support/seam_proposal_counts.dart:42. No other locked changes here.
+
+The inert signatures are in core/checks.dart. Carry the selected InternalWorkflowModule as CheckRegistry.formatPolicyOwner. Its internalFormatPolicy is FormatPolicy Function(ModuleWorkflowView, KindSpec, int version)?. Use the resolved kind and version. The tests inject through test/support/seam_release_binding.dart.
+
+```dart
+typedef FormatPolicy = ({Map<String, ({int? min, int? max})> limits, ChildProduction? production});
+typedef ChildProduction = ({
+  String targetKind, int targetFormat, String evidenceKey,
+  bool Function(String from, String to) requiresEvidence,
+  ({Diagnostic? error, List<Item> drafts}) Function(Item source, ActorPair actor, DocumentCodec codec) derive,
+  Fields Function(ActorPair? sourceAuthor, String timestamp, List<({String id, String digest})> entries) seal,
+});
+```
 
 ## Acceptance
 
