@@ -193,7 +193,7 @@ A `set` that failed before because the format omitted the limit or held a wrong 
 
 A module callback that may read `default` settings gets the integer at the format path, or `null` when the format has none. It got `null` before.
 
-A Dart host that builds its own `Workflow` must supply each limit in `scopedExtensions` under `default`, the key and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and give each format version of a kind its own ID. The kind itself counts as a version when a record can resolve to it, so it needs its own ID too. A limit on an ID that two versions share fails with `modules.invalid_value`. A version with a missing or blank ID has no settings. To set no limit, leave the path out. Do not supply `null`.
+A Dart host that builds its own `Workflow` must supply each limit in `scopedExtensions` under `default`, the key and the path `kinds[id=<kind>].formats[id=<format>]`. Set `KindSpec.name` and `KindSpec.formatId` to the same two IDs, and give each format version of a kind its own ID. The kind itself counts as a version when a record can resolve to it, so then it needs its own ID to have settings, and it cannot share the ID of a version that has some. A limit on an ID that two versions share fails with `modules.invalid_value`. A version with a missing or blank ID has no settings. To set no limit, leave the path out. Do not supply `null`.
 
 Give the codec and the runner of a Dart host the same registry, and include `default` in it. `MarkdownCodec` uses the shipped registry when it has no other. The codec applies its own limits when it reads or writes a record, and the runner applies the limits of its registry. If they differ, the stricter limit wins and Dandori refuses the command before it writes the refused change. A host that copies a registered internal module must copy `internalFormatPolicy` as well as its fragments and validators.
 
@@ -215,6 +215,15 @@ Dandori creates the children when a transition moves the record into a status in
 A trigger can return a `release` value that its transition does not list. On a format that generates records, the transition then fails with `evidence.fields` when it needs no receipt. On any other format Dandori ignores the value, as it ignores any other evidence from a trigger that the transition does not list. Earlier versions refused it there too.
 
 Dandori must be able to fill every section of the generated format. A section needs the shape `triageChecklist` or `designDetail`, the `descriptionSection` name, the `criteria` role with a `criteria` section on the source format, or a `defaultText`. Dandori does not check the rest of the mapping when it loads the workflow, for example that the source has a design profile.
+
+The transition fails with `record.format` and writes nothing in these cases:
+
+- The mapping is incomplete. The source format needs `designProfile` and a `designBlocks` section. The generated format needs `ratingField`, `descriptionSection`, a `triageChecklist` section and a `designDetail` section. The error gives the name of the absent part under `missing`. Add it to the format.
+- A bullet is longer than `summaryMaxScalarLength`. The reason gives the number of the bullet. Shorten the bullet.
+- The format generates no records. A `triageChecklist` section on the source format causes this, because Dandori then reads the ratings from the checklist and not from the bullets. Earlier versions made the transition and created nothing. Remove the checklist from the source format.
+- Dandori cannot write one of the generated records. The reason gives its number.
+
+The error names the source record and its `ratedBulletList` section. In the first two cases earlier versions failed with `cli.internal_error`.
 
 The errors are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
 
@@ -500,6 +509,8 @@ These internal names moved to `lib/src/modules/default/`, so change the import:
 - To `review_config.dart` from `triage.dart`: `defaultModuleId`, `reviewersOf`, `reviewersForStepOf` and `transitionVerdictRoleOf`.
 - To `review_config.dart` from `core/workflow.dart`: `ReviewerSpec`, `ReviewerAttachmentSpec` and `RaiseRuleSpec`.
 - To `verdict_role.dart` from `core/workflow.dart`: `VerdictRole`. `src/workflow.dart` still exports it.
+
+`release.dart` no longer has `deriveGeneratedChildren`. Get the bound production from `registry.childProductionFor(workflow, kind, fields)` and pass it to `buildGeneratedChildren` in the same file. It returns the children and the receipt, or an `error` where the old function threw.
 
 `src/workflow.dart` now exports its own `TransitionSpec`, a subclass of the core type that adds the optional `verdictRole`. Constructor calls through that import work as before. A variable that receives transitions from a loaded workflow needs an inferred type, or the type from `core/workflow.dart`.
 

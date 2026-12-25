@@ -2,7 +2,7 @@
 format: 2
 id: "t-db024af50f626b414fbb42425471c15a"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Use one task producer for release and repair"
 parent: "s-5df65c2fa3ebf818a39be6f6879fab6b"
 depends: ["t-049be3470362a7cf55d70ec84dc796dd"]
@@ -10,8 +10,9 @@ design: ["p-a732f2166ec53a5d400c230b04f2ad39#context","p-a732f2166ec53a5d400c230
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:07:56Z"}
   - {"action":"edit","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T14:23:58Z","section":"Work"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-25T16:51:25Z"}
 complexity: "complex"
-seal: {"metadata":"11c8e191125be9873e17f029dc69f2b7f11a09ac713cbe42a812d538ed3af7ab","structure":"f1b6e426a561aa935c130e10f833e8c26e3256d1cbc614af0de2e4e9142e3dd5","Triage":"ca25adbbb5fc1177c0740576510af8fc7ca52613dbbc26f7cbf946b53deab830","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"0ae73c1c596c2a4262739058b8248bc6333b1c3fa6061652e3d4dcf5153953cc","Acceptance":"82d5204a3b8a6ebd848dc2d306e026cc7301bcf7a38d988477b2d9c84bed8637","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"edb7332b0dcdc7deefe20f25275034e36d9e6b01bfe74fa3cc05c2d41d795df6","structure":"f1b6e426a561aa935c130e10f833e8c26e3256d1cbc614af0de2e4e9142e3dd5","Triage":"ca25adbbb5fc1177c0740576510af8fc7ca52613dbbc26f7cbf946b53deab830","Design detail":"54d3cb7367ce4593dfbb3261d646ad599bd08240bd89a527cd8d6545da019d5b","Work":"0ae73c1c596c2a4262739058b8248bc6333b1c3fa6061652e3d4dcf5153953cc","Acceptance":"82d5204a3b8a6ebd848dc2d306e026cc7301bcf7a38d988477b2d9c84bed8637","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Use one task producer for release and repair
 

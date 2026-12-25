@@ -3228,6 +3228,15 @@ class DandoriEngine {
           eventFields: extraEventFields,
           reservedIds: view.releaseIndex.reservedMissingIds,
         );
+        if (prepared.error != null) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [prepared.error!],
+            ),
+          );
+        }
         final candidate = _buildTransitionCandidate(
           graph: graph,
           id: id,
@@ -3782,6 +3791,15 @@ class DandoriEngine {
               eventFields: previewEventFields,
               reservedIds: initialView.releaseIndex.reservedMissingIds,
             );
+            if (prepared.error != null) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [prepared.error!],
+                ),
+              );
+            }
             final candidate = _buildTransitionCandidate(
               graph: initialView.graph,
               id: id,
@@ -3949,6 +3967,15 @@ class DandoriEngine {
               eventFields: mutableEventFields,
               reservedIds: freshView.releaseIndex.reservedMissingIds,
             );
+            if (prepared.error != null) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: [prepared.error!],
+                ),
+              );
+            }
 
             final candidate = _buildTransitionCandidate(
               graph: graph,
@@ -4455,7 +4482,8 @@ class DandoriEngine {
   ///
   /// A generating format returns its key on every move, so that a value another
   /// check or trigger supplies reaches the event and replay judges it.
-  ({List<Item> children, String? evidenceKey}) _prepareReleaseIfNeeded({
+  ({List<Item> children, String? evidenceKey, Diagnostic? error})
+  _prepareReleaseIfNeeded({
     required GraphSnapshot graph,
     required String id,
     required KindSpec kindSpec,
@@ -4474,40 +4502,49 @@ class DandoriEngine {
     if (production == null ||
         !production.requiresEvidence(graph.statusOf(id), targetStatus) ||
         findReleaseReceipt(stored.item) != null) {
-      return (children: const [], evidenceKey: production?.evidenceKey);
+      return (
+        children: const [],
+        evidenceKey: production?.evidenceKey,
+        error: null,
+      );
     }
 
-    final childKind = workflow.resolveKind(
-      production.targetKind,
-      production.targetFormat,
-    )!;
-    final triageEval = evaluateItemTriage(
-      stored.item,
-      codec,
-      registry: registry,
-    )!;
-    final existingIds = {...graph.byId.keys, ...reservedIds};
-    final childIds = <String>[];
-    for (var i = 0; i < triageEval.ratedBullets.length; i++) {
-      final cid = _generateUniqueId(childKind.prefix, existingIds);
-      existingIds.add(cid);
-      childIds.add(cid);
-    }
-    final derived = deriveGeneratedChildren(
+    final derived = buildGeneratedChildren(
       workflow: workflow,
       codec: codec,
-      registry: registry,
-      rootKind: kindSpec,
+      sourceKind: kindSpec,
       production: production,
-      rootItem: stored.item,
-      rootId: id,
-      releasingActor: actor,
+      source: stored.item,
+      sourceId: id,
+      actor: actor,
       sourceAuthor: graph.replays[id]?.createAuthor,
       timestamp: timestamp,
-      childIds: childIds,
+      childIds: (_) {
+        final prefix = workflow
+            .resolveKind(production.targetKind, production.targetFormat)!
+            .prefix;
+        final count = evaluateItemTriage(
+          stored.item,
+          codec,
+          registry: registry,
+        )!.ratedBullets.length;
+        final taken = {...graph.byId.keys, ...reservedIds};
+        final ids = <String>[];
+        for (var i = 0; i < count; i++) {
+          ids.add(_generateUniqueId(prefix, taken));
+          taken.add(ids.last);
+        }
+        return ids;
+      },
     );
-    eventFields[production.evidenceKey] = derived.receipt;
-    return (children: derived.children, evidenceKey: production.evidenceKey);
+    if (derived.error == null) {
+      eventFields[production.evidenceKey] = derived.receipt;
+    }
+    return (
+      children: derived.children,
+      evidenceKey: production.evidenceKey,
+      error: derived.error,
+    );
   }
 
   Future<({String? text, Diagnostic? error})> _readUtf8Text(

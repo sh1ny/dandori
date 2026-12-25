@@ -4,11 +4,15 @@ library;
 import 'package:dandori/src/core/checks.dart'
     show
         CheckRegistry,
+        ChildProduction,
         FormatPolicy,
         InternalWorkflowModule,
         buildRegistryForModules;
+import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/integrity.dart'
-    show assertRecordIntegrity, inspectRecordIntegrity;
+    show ActorPair, Diagnostic, assertRecordIntegrity, inspectRecordIntegrity;
+import 'package:dandori/src/release.dart'
+    show buildGeneratedChildren, reconstructPendingRelease;
 import 'package:dandori/src/triage.dart' show evaluateItemTriage;
 import 'package:dandori/src/workflow.dart' show KindSpec, SectionSpec;
 
@@ -62,6 +66,46 @@ class _HostCodec extends MarkdownCodec {
 
   @override
   final CheckRegistry defaultRegistry;
+}
+
+/// Allows one scene and otherwise releases like [bound].
+CheckRegistry _oneScene(ConfiguredWorkflowRunner bound) =>
+    buildRegistryForModules([
+      InternalWorkflowModule(
+        id: 'one-scene',
+        internalFormatPolicy: (view, kind, version) => (
+          limits: {'scenes': (min: null, max: 1)},
+          production: bound.registry
+              .formatPolicyFor(bound.codec.workflow, kind, version)!
+              .production,
+        ),
+      ),
+    ]);
+
+({List<Item> children, Fields receipt, Diagnostic? error}) _build(
+  Item source,
+  ConfiguredWorkflowRunner runner, {
+  DocumentCodec? codec,
+  ChildProduction Function(ChildProduction)? change,
+}) {
+  final w = runner.codec.workflow, kind = w.resolveKindForItem(source.fields)!;
+  final production = runner.registry.childProductionFor(
+    w,
+    kind,
+    source.fields,
+  )!;
+  return buildGeneratedChildren(
+    workflow: w,
+    codec: codec ?? runner.codec,
+    sourceKind: kind,
+    production: change?.call(production) ?? production,
+    source: source,
+    sourceId: idOf(source),
+    actor: const ActorPair(owner, author),
+    sourceAuthor: null,
+    timestamp: '2026-01-02T03:04:05.000Z',
+    childIds: (count) => [for (var i = 1; i <= count; i++) 'f-${'$i' * 32}'],
+  );
 }
 
 void main() {
@@ -131,17 +175,7 @@ void main() {
     test('the stricter $strict refuses two scenes before any write', () async {
       final bound =
           await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
-      final oneScene = buildRegistryForModules([
-        InternalWorkflowModule(
-          id: 'one-scene',
-          internalFormatPolicy: (view, kind, version) => (
-            limits: {'scenes': (min: null, max: 1)},
-            production: bound.registry
-                .formatPolicyFor(bound.codec.workflow, kind, version)!
-                .production,
-          ),
-        ),
-      ]);
+      final oneScene = _oneScene(bound);
       final runner = ConfiguredWorkflowRunner(
         codec: _HostCodec(
           bound.codec.workflow,
@@ -206,6 +240,64 @@ void main() {
       );
     });
   }
+
+  test('a runner without limits decides for a codec that allows one', () async {
+    final bound = await compileBook(yaml: press()) as ConfiguredWorkflowRunner;
+    final codec = _HostCodec(bound.codec.workflow, _oneScene(bound));
+    final b = await manuscript(runner: bound);
+
+    final built = _build(b.item, bound, codec: codec);
+    expect(built.error?.toJson(), isNull);
+    expect(built.children.map((c) => c.title), ['First.', 'Last.']);
+
+    await b.move('issue');
+    b.s.store.rows.removeLast();
+    final repaired = reconstructPendingRelease(
+      analyzeGraph(b.s.store.rows, codec, registry: bound.registry),
+      b.id,
+    );
+    expect(repaired.errors.map((d) => d.toJson()), isEmpty);
+    expect(repaired.missingChildren.map((c) => c.title), ['Last.']);
+  });
+
+  test('a module cannot change a receipt after it returns it', () async {
+    final b = await manuscript();
+    final nested = <Object?>['kept'];
+    final kept = <String, Object?>{'children': nested};
+    final built = _build(
+      b.item,
+      b.runner as ConfiguredWorkflowRunner,
+      change: (p) => (
+        targetKind: p.targetKind,
+        targetFormat: p.targetFormat,
+        evidenceKey: p.evidenceKey,
+        requiresEvidence: p.requiresEvidence,
+        derive: p.derive,
+        seal: (creator, at, entries) => kept,
+      ),
+    );
+    nested.clear();
+    kept.clear();
+    expect(built.receipt, {
+      'children': ['kept'],
+    });
+  });
+
+  test('a default text fills criteria that the source does not have', () async {
+    final b = await manuscript(
+      yaml: press()
+          .replaceFirst(
+            'name: Checks, shape: bulletList, role: criteria',
+            'name: Checks, shape: bulletList',
+          )
+          .replaceFirst(
+            'name: QA, shape: bulletList, role: criteria',
+            'name: QA, shape: bulletList, role: criteria, defaultText: "- Ask."',
+          ),
+    );
+    await b.move('issue');
+    expect(b.s.store.rows.last.item.sections['QA'], '- Ask.');
+  });
 
   group('a Dart format path', () {
     late ConfiguredWorkflowRunner r;
@@ -301,6 +393,31 @@ void main() {
         }
       }
       expect(accepted, greaterThan(0));
+    });
+
+    test('names the setting when the format has no rated section', () {
+      final w = book(_chapter(k, 1, 'chapter-v1', sections: const []), {
+        'generatedChildKind': {v1Path: 'chapter'},
+        'generatedChildFormat': {v1Path: 1},
+      });
+      final derived = r.registry
+          .formatPolicyFor(w, w.kinds['chapter']!, 1)!
+          .production!
+          .derive(
+            (fields: {'id': first}, title: '', sections: const {}),
+            const ActorPair(owner, null),
+            MarkdownCodec(workflow: w),
+          );
+      expect(derived.drafts, isEmpty);
+      expect(
+        derived.error!.toJson(),
+        allOf(
+          containsPair('location', first),
+          containsPair('field', 'generatedChildKind'),
+          containsPair('rule', 'record.format'),
+          containsPair('missing', 'ratedBulletList'),
+        ),
+      );
     });
 
     test('gives a format without an ID no settings', () {

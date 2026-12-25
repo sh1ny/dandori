@@ -370,10 +370,13 @@ Map<String, String> parseDesignDetail(
 /// Evaluates triage for [item] if its format declares a `designProfile`.
 /// Returns null for legacy formats or workflows without a design profile. Count
 /// limits come from [registry], or from the codec's registry when omitted.
+///
+/// [limits] wins over both, even when it holds no limit at all.
 TriageEvaluation? evaluateItemTriage(
   Item item,
   DocumentCodec codec, {
   CheckRegistry? registry,
+  ({int? min, int? max})? limits,
 }) {
   final workflow = codec.workflow;
   final kindSpec = workflow.resolveKindForItem(item.fields);
@@ -432,16 +435,22 @@ TriageEvaluation? evaluateItemTriage(
     if (ratedSection != null && ratedSection.ratingScale != null) {
       final workBody = item.sections[ratedSection.name];
       if (workBody != null) {
-        final limits = resolveRegistryForCodec(codec, registry)
-            .formatPolicyFor(workflow, kindSpec, item.fields['format'] as int)
-            ?.limits[ratedSection.id ?? ratedSection.name];
+        final counts =
+            limits ??
+            resolveRegistryForCodec(codec, registry)
+                .formatPolicyFor(
+                  workflow,
+                  kindSpec,
+                  item.fields['format'] as int,
+                )
+                ?.limits[ratedSection.id ?? ratedSection.name];
         final bullets = parseRatedBulletList(
           workBody,
           workflow,
           ratedSection.ratingScale!,
           sectionName: ratedSection.name,
-          min: limits?.min,
-          max: limits?.max,
+          min: counts?.min,
+          max: counts?.max,
         );
         var effectiveLevel = baseEval.effectiveLevel;
         for (final b in bullets) {

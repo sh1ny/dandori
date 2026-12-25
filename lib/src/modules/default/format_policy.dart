@@ -6,7 +6,8 @@ import '../../core/checks.dart' show ChildProduction, FormatPolicy;
 import '../../core/modules.dart';
 import '../../core/workflow.dart';
 import '../../integrity.dart' show Diagnostic;
-import '../../release.dart' show releaseReceiptKey;
+import '../../release.dart'
+    show draftRatedChildren, releaseReceiptKey, sealReleaseReceipt;
 import 'review_config.dart' show defaultModuleId;
 
 const String minWorkKey = 'minWork';
@@ -70,7 +71,10 @@ FormatPolicy defaultFormatPolicy(
     }),
     production: targetKind == null || targetFormat == null
         ? null
-        : _releaseProduction(kind, targetKind, targetFormat),
+        : _releaseProduction(kind, targetKind, targetFormat, (
+            min: min,
+            max: max,
+          )),
   );
 }
 
@@ -78,17 +82,39 @@ ChildProduction _releaseProduction(
   KindSpec kind,
   String targetKind,
   int targetFormat,
+  ({int? min, int? max}) limits,
 ) {
   final open = Set<String>.unmodifiable(kind.canHaveChildrenIn);
+  final rated = kind.ratedWorkSection;
   return (
     targetKind: targetKind,
     targetFormat: targetFormat,
     evidenceKey: releaseReceiptKey,
     requiresEvidence: (from, to) => open.contains(to) && !open.contains(from),
-    // Nothing calls these yet. deriveGeneratedChildren still does both.
-    derive: (source, actor, codec) => throw UnimplementedError('derive'),
-    seal: (sourceAuthor, timestamp, entries) =>
-        throw UnimplementedError('seal'),
+    derive: (source, actor, codec) => rated == null
+        ? (
+            error: Diagnostic(
+              location: source.fields['id'] as String,
+              field: generatedChildKindKey,
+              rule: 'record.format',
+              reason:
+                  'Format "${kind.formatId}" has no ratedBulletList section to generate records from.',
+              repair: 'Add the section, or remove both generation settings.',
+              extra: const {'missing': 'ratedBulletList'},
+            ),
+            drafts: const [],
+          )
+        : draftRatedChildren(
+            source: source,
+            actor: actor,
+            codec: codec,
+            sourceKind: kind,
+            rated: rated,
+            limits: limits,
+            targetKind: targetKind,
+            targetFormat: targetFormat,
+          ),
+    seal: sealReleaseReceipt,
   );
 }
 
