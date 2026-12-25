@@ -283,7 +283,8 @@ void main() {
     });
   });
 
-  test('a default text fills criteria that the source does not have', () async {
+  // A default text would release tasks that earlier versions cannot repair.
+  test('a default text does not replace criteria of the source', () async {
     final b = await manuscript(
       yaml: press()
           .replaceFirst(
@@ -295,8 +296,17 @@ void main() {
             'name: QA, shape: bulletList, role: criteria, defaultText: "- Ask."',
           ),
     );
-    await b.move('issue');
-    expect(b.s.store.rows.last.item.sections['QA'], '- Ask.');
+    final result = await b.move('issue', code: 1);
+    expect(
+      rows(jsonDecode(result.out) as Fields, 'errors').single,
+      allOf(
+        containsPair('location', b.id),
+        containsPair('field', 'Scenes'),
+        containsPair('rule', 'record.format'),
+        containsPair('missing', 'criteria'),
+      ),
+    );
+    expect(b.s.store.rows, hasLength(1));
   });
 
   group('a Dart format path', () {

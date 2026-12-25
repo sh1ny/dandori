@@ -218,14 +218,14 @@ Dandori must be able to fill every section of the generated format. A section ne
 
 The transition fails with `record.format` and writes nothing in these cases:
 
-- The mapping is incomplete. The source format needs `designProfile` and a `designBlocks` section. The generated format needs `ratingField`, `descriptionSection`, a `triageChecklist` section and a `designDetail` section. The error gives the name of the absent part under `missing`. Add it to the format.
+- The mapping is incomplete. The source format needs `designProfile` and a `designBlocks` section. It also needs a section with the `criteria` role if the generated format has one, even when that one has a `defaultText`. The generated format needs `ratingField`, `descriptionSection`, a `triageChecklist` section and a `designDetail` section. The error gives the name of the absent part under `missing`. Add it to the format.
 - A bullet is longer than `summaryMaxScalarLength`. The reason gives the number of the bullet. Shorten the bullet.
 - The format generates no records. A `triageChecklist` section on the source format causes this, because Dandori then reads the ratings from the checklist and not from the bullets. Earlier versions made the transition and created nothing. Remove the checklist from the source format.
 - Dandori cannot write one of the generated records. The reason gives its number.
 
-The error names the source record and its `ratedBulletList` section. In the first two cases earlier versions failed with `cli.internal_error`.
+The error names the source record and its `ratedBulletList` section. In every case but the third, earlier versions failed with `cli.internal_error`.
 
-The errors are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
+The errors at load are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
 
 The two kinds of workflow that now stop loading also stop for these settings. Before you remove the pair instead of selecting `default`, check that no stored record has a `release` receipt. Without the pair Dandori refuses those receipts and cannot restore a missing child.
 

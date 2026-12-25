@@ -273,8 +273,8 @@ buildGeneratedChildren({
               ? detailBody
               : section.name == description
               ? bullet.scope
-              : section.role == 'criteria' && criteria != null
-              ? source.sections[criteria.name]!
+              : section.role == 'criteria'
+              ? source.sections[need(criteria, sourceKind, 'criteria').name]!
               : section.defaultText ??
                     refuse(
                       'Section "${section.name}" of format "${target.formatId ?? target.name}" has no generation source or defaultText.',
