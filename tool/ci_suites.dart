@@ -1,7 +1,6 @@
 import 'package:crypto/crypto.dart';
 import 'package:dandori/dandori.dart';
 import 'package:dandori/src/graph.dart';
-import 'package:dandori/src/integrity.dart';
 import 'package:dandori/src/store.dart';
 import 'package:dandori/src/test_lock.dart';
 

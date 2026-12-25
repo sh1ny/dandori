@@ -1,0 +1,235 @@
+{
+  "show": {
+    "keys": [
+      "id",
+      "revision",
+      "fields",
+      "skill",
+      "tier",
+      "risk",
+      "triage",
+      "text",
+      "context",
+      "next",
+      "command"
+    ],
+    "tier": "light",
+    "risk": "low",
+    "triage": [
+      {
+        "trigger": "components",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked components against the parcel handler.",
+        "minimum": "medium"
+      },
+      {
+        "trigger": "state",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked state against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "concurrency",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked concurrency against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "boundary",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked boundary against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "volume",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked volume against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "harm",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked harm against the parcel handler.",
+        "minimum": "high"
+      }
+    ]
+  },
+  "next": {
+    "keys": [
+      "id",
+      "revision",
+      "fields",
+      "skill",
+      "tier",
+      "risk",
+      "triage",
+      "text",
+      "context",
+      "next",
+      "command"
+    ],
+    "tier": "light",
+    "risk": "low",
+    "triage": [
+      {
+        "trigger": "components",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked components against the parcel handler.",
+        "minimum": "medium"
+      },
+      {
+        "trigger": "state",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked state against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "concurrency",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked concurrency against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "boundary",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked boundary against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "volume",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked volume against the parcel handler.",
+        "minimum": "high"
+      },
+      {
+        "trigger": "harm",
+        "answer": "no",
+        "location": "src/scan.dart:14",
+        "reason": "Checked harm against the parcel handler.",
+        "minimum": "high"
+      }
+    ]
+  },
+  "review": {
+    "keys": [
+      "id",
+      "title",
+      "kind",
+      "revision",
+      "person",
+      "role",
+      "command",
+      "prerequisite",
+      "review",
+      "reviewers",
+      "round",
+      "roundLimit",
+      "skill"
+    ],
+    "reviewers": [
+      "correctness"
+    ],
+    "round": 1,
+    "roundLimit": 3
+  },
+  "rules": [
+    "cli_only_writes",
+    "text_via_file_or_stdin",
+    "no_manual_edits_or_seals",
+    "identify_delegated_writes",
+    "follow_skill_and_checks",
+    "seek_independent_review",
+    "stop_on_refusal",
+    "never_act_for_person_only",
+    "reads_are_not_approval",
+    "revision_is_snapshot"
+  ],
+  "prime": {
+    "keys": [
+      "mode",
+      "command",
+      "argv",
+      "actorRole",
+      "requiredPerson",
+      "requiredAgent",
+      "terminal",
+      "missingInputs",
+      "diagnosticCodes",
+      "reviewers"
+    ],
+    "reviewers": [
+      "correctness"
+    ],
+    "actorRole": "reviewer",
+    "missingInputs": [],
+    "mode": "read"
+  },
+  "sessionRules": [
+    "cli_only_writes",
+    "text_via_file_or_stdin",
+    "no_manual_edits_or_seals",
+    "identify_delegated_writes",
+    "follow_skill_and_checks",
+    "seek_independent_review",
+    "stop_on_refusal",
+    "never_act_for_person_only",
+    "reads_are_not_approval",
+    "revision_is_snapshot"
+  ],
+  "fix": {
+    "keys": [
+      "id",
+      "title",
+      "kind",
+      "revision",
+      "person",
+      "role",
+      "command",
+      "prerequisite",
+      "openBlockers",
+      "round",
+      "roundLimit",
+      "skill"
+    ],
+    "round": 1,
+    "roundLimit": 3,
+    "openBlockers": [
+      "1.correctness.1"
+    ]
+  },
+  "finish": {
+    "keys": [
+      "id",
+      "title",
+      "kind",
+      "revision",
+      "person",
+      "role",
+      "command",
+      "prerequisite",
+      "ci",
+      "round",
+      "roundLimit",
+      "skill"
+    ],
+    "round": 2,
+    "roundLimit": 3,
+    "ci": {
+      "candidate": "3333333333333333333333333333333333333333",
+      "runBeforeNextStory": true,
+      "dispatchAtPassHead": true,
+      "conclusion": null
+    }
+  }
+}

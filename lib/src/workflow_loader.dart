@@ -3,17 +3,18 @@
 /// runtime objects.
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
-import 'checks.dart';
 import 'codec.dart';
-import 'configuration.dart';
-import 'default_workflow_bundle.dart';
+import 'core/checks.dart';
+import 'core/configuration_types.dart';
+import 'core/modules.dart';
 import 'engine.dart';
+import 'integrity.dart' show Diagnostic;
 import 'skills.dart';
-import 'test_lock.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'yaml_subset.dart';
 
 final RegExp validWorkflowIdPattern = RegExp(
@@ -23,6 +24,7 @@ final RegExp validEvidenceFieldIdPattern = RegExp(
   r'^[a-z][A-Za-z0-9]*(?:-[a-z0-9]+)*$',
 );
 final RegExp validKindPrefixPattern = RegExp(r'^[a-z]$');
+final RegExp _definitionSegmentPattern = RegExp(r'^(\w+)\[id=([^\]]+)\]$');
 final RegExp validChildDirPattern = RegExp(r'^[a-z0-9][a-z0-9_-]*$');
 
 const Set<String> _reservedMetadataFields = {
@@ -42,22 +44,53 @@ const Set<String> _reservedMetadataFields = {
   'revision',
 };
 
-/// Parsed defaults loaded from the shipped `lib/workflows/schema-v1.yaml`.
-final Fields _schemaV1Defaults = (() {
+/// Neutral core v1 schema defaults used when a direct caller does not supply
+/// host-injected `schema-v1.yaml` bytes.
+const Fields _coreSchemaV1Defaults = <String, Object?>{
+  'formatVersion': 1,
+  'summaryMaxScalarLength': 240,
+  'summaryFieldName': 'summary',
+  'fieldOrder': <String>[
+    'format',
+    'id',
+    'kind',
+    'status',
+    'summary',
+    'owner',
+    'assignee',
+    'parent',
+    'depends',
+    'design',
+    'history',
+    'locks',
+  ],
+  'cliChannel': 'cli',
+  'bootstrapChannel': 'bootstrap',
+  'terminalApprovalProvider': 'terminal',
+  'createAction': 'create',
+  'editAction': 'edit',
+  'editSectionField': 'section',
+  'importAction': 'import',
+  'lockExtraFields': <String>['title', 'summary', 'identity'],
+  'titleLockKey': 'title',
+  'identityLockKey': 'identity',
+  'identityLockFields': <String>['format', 'id', 'kind', 'owner'],
+};
+
+Fields _resolveSchemaV1Defaults(List<int>? schemaV1Bytes) {
+  if (schemaV1Bytes == null) return _coreSchemaV1Defaults;
   final doc = parseWorkflowYamlNode((
     name: 'schema-v1.yaml',
-    bytes: bundledSchemaV1Bytes,
+    bytes: schemaV1Bytes,
   )).toPlain();
   return Map<String, Object?>.unmodifiable(doc['defaults'] as Fields);
-})();
-
-List<String> _schemaDefaultStringList(String key) =>
-    List<String>.unmodifiable((_schemaV1Defaults[key] as List).cast<String>());
+}
 
 const Set<String> _workflowTopLevelKeys = {
   'schema',
   'type',
   'id',
+  'modules',
   'formatVersion',
   'summaryMaxScalarLength',
   'summaryFieldName',
@@ -73,6 +106,7 @@ const Set<String> _workflowTopLevelKeys = {
   'titleLockKey',
   'identityLockKey',
   'identityLockFields',
+  'roles',
   'readCommands',
   'evidenceFields',
   'providers',
@@ -81,15 +115,14 @@ const Set<String> _workflowTopLevelKeys = {
   'triageTriggers',
   'designProfiles',
   'ratingScales',
-  'reviewers',
-  'raiseRules',
-  'reviewCycles',
   'kinds',
   'steps',
   'gates',
   'transitions',
   'loops',
 };
+
+const Set<String> _roleKeys = {'id', 'identity'};
 
 const Set<String> _kindKeys = {
   'id',
@@ -116,8 +149,6 @@ const Set<String> _formatKeys = {
   'lockedSections',
   'designProfile',
   'ratingField',
-  'testLock',
-  'acceptanceMinimum',
   'minWork',
   'maxWork',
   'generatedChildKind',
@@ -129,15 +160,6 @@ const Set<String> _formatKeys = {
   'readSteps',
 };
 
-const Set<String> _testLockKeys = {
-  'directory',
-  'marker',
-  'maxFiles',
-  'maxFileBytes',
-  'maxTotalBytes',
-  'excludeLockedFromSize',
-};
-
 const Set<String> _stepKeys = {
   'id',
   'formatRef',
@@ -145,11 +167,6 @@ const Set<String> _stepKeys = {
   'terminal',
   'role',
   'skill',
-  'selection',
-  'choices',
-  'cycle',
-  'roundLimit',
-  'release',
   'triggers',
 };
 
@@ -163,7 +180,6 @@ const Set<String> _transitionKeys = {
   'optionalFields',
   'bootstrapExtraFields',
   'lockEffect',
-  'verdictRole',
   'writesSections',
   'adviceSection',
   'setsBlocked',
@@ -233,20 +249,12 @@ const Set<String> _evidenceFieldKeys = {
   'cliOption',
   'placeholder',
 };
-const Set<String> _readCommandKeys = {'id', 'command', 'step', 'options'};
-const Set<String> _reviewerKeys = {'id', 'skill', 'attachments'};
-const Set<String> _reviewCycleKeys = {'rounds', 'legacyRounds'};
-const Set<String> _reviewerAttachmentKeys = {'id', 'step', 'when', 'rank'};
-const Set<String> _stepChoiceKeys = {'id'};
-const Set<String> _raiseRuleKeys = {
+const Set<String> _readCommandKeys = {
   'id',
-  'kind',
-  'level',
-  'threshold',
-  'segments',
-  'paths',
-  'literal',
-  'trigger',
+  'command',
+  'step',
+  'options',
+  'actorRole',
 };
 const Set<String> _importKeys = {'steps', 'actor', 'requiredFields'};
 const Set<String> _editRuleKeys = {
@@ -260,6 +268,15 @@ const Set<String> _editRuleKeys = {
 };
 const Set<String> _readStepKeys = {'id', 'step', 'steps'};
 
+const Map<ModuleScope, Set<String>> coreKeysByScope = {
+  ModuleScope.workflow: _workflowTopLevelKeys,
+  ModuleScope.kind: _kindKeys,
+  ModuleScope.format: _formatKeys,
+  ModuleScope.section: _sectionKeys,
+  ModuleScope.step: _stepKeys,
+  ModuleScope.transition: _transitionKeys,
+};
+
 /// Copies [source] bytes defensively so caller mutations cannot affect loading.
 WorkflowSource copyWorkflowSource(WorkflowSource source) =>
     (name: source.name, bytes: Uint8List.fromList(source.bytes));
@@ -271,19 +288,40 @@ WorkflowSource copyWorkflowSource(WorkflowSource source) =>
   List<WorkflowHandler> handlers = const [],
   List<HandlerSpec> extraHandlers = const [],
   Map<String, List<int>> resources = const {},
+  Map<String, List<int>> bundledSkills = const {},
+  List<int>? schemaV1Bytes,
+  List<WorkflowModule> modules = const [],
+  List<String> defaultSelection = const [],
   CheckRegistry? baseRegistry,
 }) {
-  final compiler = _WorkflowCompiler(root);
+  final selectedModules = resolveModuleSelection(
+    baseDocument: root,
+    catalog: modules,
+    defaultSelection: defaultSelection,
+  );
+  final effectiveBaseRegistry =
+      baseRegistry ?? buildRegistryForModules(selectedModules);
+
+  final compiler = _WorkflowCompiler(
+    root,
+    allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
+    knownChecks: effectiveBaseRegistry,
+    selectedModules: selectedModules,
+    schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
+  );
   final parsed = compiler.compile();
-  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  compiler.validateLocalBindings(parsed, effectiveBaseRegistry);
+  final resolvedSkills = resolveWorkflowSkills(
+    parsed.workflow,
+    resources,
+    bundledSkills: bundledSkills,
+  );
 
   final allHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
     ...extraHandlers,
   ];
-  final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers(
-    allHandlers,
-  );
+  final registry = effectiveBaseRegistry.extendWithHandlers(allHandlers);
 
   compiler.validateHandlersAndContracts(
     resolvedSkills.workflow,
@@ -310,14 +348,38 @@ compileWorkflowNodeAsync(
   YamlMapNode root, {
   List<WorkflowHandler> handlers = const [],
   Map<String, List<int>> resources = const {},
+  Map<String, List<int>> bundledSkills = const {},
+  List<int>? schemaV1Bytes,
   List<({String name, String sha256})> policySources = const [],
+  List<WorkflowModule> modules = const [],
+  List<String> defaultSelection = const [],
   required Future<List<HandlerSpec>> Function(List<String> providers)
   resolveProviders,
   CheckRegistry? baseRegistry,
 }) async {
-  final compiler = _WorkflowCompiler(root, policySources: policySources);
+  final selectedModules = resolveModuleSelection(
+    baseDocument: root,
+    catalog: modules,
+    defaultSelection: defaultSelection,
+  );
+  final effectiveBaseRegistry =
+      baseRegistry ?? buildRegistryForModules(selectedModules);
+
+  final compiler = _WorkflowCompiler(
+    root,
+    policySources: policySources,
+    allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
+    knownChecks: effectiveBaseRegistry,
+    selectedModules: selectedModules,
+    schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
+  );
   final parsed = compiler.compile();
-  final resolvedSkills = resolveWorkflowSkills(parsed.workflow, resources);
+  compiler.validateLocalBindings(parsed, effectiveBaseRegistry);
+  final resolvedSkills = resolveWorkflowSkills(
+    parsed.workflow,
+    resources,
+    bundledSkills: bundledSkills,
+  );
 
   final localHandlers = <HandlerSpec>[
     for (final h in handlers) parseWorkflowHandlerSpec(h),
@@ -325,7 +387,7 @@ compileWorkflowNodeAsync(
   final pluginHandlers = await resolveProviders(
     resolvedSkills.workflow.providers,
   );
-  final registry = (baseRegistry ?? defaultCheckRegistry).extendWithHandlers([
+  final registry = effectiveBaseRegistry.extendWithHandlers([
     ...localHandlers,
     ...pluginHandlers,
   ]);
@@ -351,11 +413,34 @@ compileWorkflowNodeAsync(
 compileWorkflowNodeForSetup(
   YamlMapNode root, {
   Map<String, List<int>> resources = const {},
+  Map<String, List<int>> bundledSkills = const {},
+  List<int>? schemaV1Bytes,
   List<({String name, String sha256})> policySources = const [],
+  List<WorkflowModule> modules = const [],
+  List<String> defaultSelection = const [],
 }) {
-  final compiler = _WorkflowCompiler(root, policySources: policySources);
+  final selectedModules = resolveModuleSelection(
+    baseDocument: root,
+    catalog: modules,
+    defaultSelection: defaultSelection,
+  );
+  final effectiveBaseRegistry = buildRegistryForModules(selectedModules);
+  final compiler = _WorkflowCompiler(
+    root,
+    policySources: policySources,
+    allowedSectionShapes: effectiveBaseRegistry.sectionShapes,
+    knownChecks: effectiveBaseRegistry,
+    selectedModules: selectedModules,
+    schemaDefaults: _resolveSchemaV1Defaults(schemaV1Bytes),
+  );
   final parsed = compiler.compile();
-  return resolveWorkflowSkills(parsed.workflow, resources);
+  compiler.validateLocalBindings(parsed, effectiveBaseRegistry);
+  final resolvedSkills = resolveWorkflowSkills(
+    parsed.workflow,
+    resources,
+    bundledSkills: bundledSkills,
+  );
+  return resolvedSkills;
 }
 
 HandlerSpec parseWorkflowHandlerSpec(WorkflowHandler handler) {
@@ -537,8 +622,6 @@ class _ParsedFormat {
     required this.lockedSectionIds,
     required this.designProfileId,
     required this.ratingFieldId,
-    required this.testLock,
-    required this.acceptanceMinimum,
     required this.minWork,
     required this.maxWork,
     required this.generatedChildKind,
@@ -567,8 +650,6 @@ class _ParsedFormat {
   final List<String> lockedSectionIds;
   final String? designProfileId;
   final String? ratingFieldId;
-  final TestLockSpec? testLock;
-  final String? acceptanceMinimum;
   final int? minWork;
   final int? maxWork;
   final String? generatedChildKind;
@@ -576,13 +657,13 @@ class _ParsedFormat {
   final List<CustomFieldSpec> customFields;
   final List<SectionSpec> sections;
   final Map<String, SectionSpec> sectionById;
-  final ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+  final ({List<String> stepIds, ActingRole actor, List<String> requiredFields})?
   importSpec;
   final List<
     ({
       String id,
       List<String> stepIds,
-      ActorRole actor,
+      ActingRole actor,
       List<String>? sectionIds,
       bool allowAnySection,
       bool allowDesignBlock,
@@ -643,7 +724,7 @@ class _ParsedTransition {
 
   final String id;
   final String command;
-  final ActorRole actor;
+  final ActingRole actor;
   final String formatRef;
   final TransitionSpec spec;
   final YamlMapNode node;
@@ -670,10 +751,24 @@ class _CompiledIntermediate {
 }
 
 class _WorkflowCompiler {
-  _WorkflowCompiler(this.root, {this.policySources = const []});
+  _WorkflowCompiler(
+    this.root, {
+    this.policySources = const [],
+    this.allowedSectionShapes = coreSectionShapes,
+    this.knownChecks,
+    this.selectedModules = const [],
+    this.schemaDefaults = _coreSchemaV1Defaults,
+  });
 
   final YamlMapNode root;
   final List<({String name, String sha256})> policySources;
+  final Set<String> allowedSectionShapes;
+  final CheckRegistry? knownChecks;
+  final List<WorkflowModule> selectedModules;
+  final Fields schemaDefaults;
+
+  List<String> _schemaDefaultStringList(String key) =>
+      List<String>.unmodifiable((schemaDefaults[key] as List).cast<String>());
 
   Never _fail(YamlNode node, String message) {
     throw FormatException('${node.location}: $message');
@@ -858,25 +953,31 @@ class _WorkflowCompiler {
     return Map<String, Object?>.unmodifiable(params);
   }
 
-  ActorRole _parseActor(YamlMapNode map, String key) {
-    final node = map[key];
+  ActingRole _parseActor(YamlMapNode map, String key) {
     final raw = _reqString(map, key);
-    return switch (raw) {
-      'author' => ActorRole.author,
-      'creator' => ActorRole.creator,
-      'reviewer' => ActorRole.reviewer,
-      'owner' => ActorRole.owner,
-      'assignee' => ActorRole.assignee,
-      'authorOrOwner' => ActorRole.authorOrOwner,
-      'directPerson' => ActorRole.directPerson,
-      _ => _fail(node!, 'Unknown actor role "$raw".'),
-    };
+    final role = _actingRoles[raw];
+    if (role != null) return role;
+    _fail(
+      map[key]!,
+      _readRoles.contains(raw)
+          ? 'Role "$raw" can only read; declare it with an identity to use it as an actor.'
+          : 'Unknown actor role "$raw".',
+    );
   }
 
-  SectionShape _parseShape(YamlMapNode map, String key) {
+  ({SectionShape shape, String shapeId}) _parseShape(
+    YamlMapNode map,
+    String key,
+  ) {
     final node = map[key];
     final raw = _reqString(map, key);
-    return switch (raw) {
+    if (!allowedSectionShapes.contains(raw)) {
+      _fail(
+        node!,
+        '[modules.unknown_shape] Unknown section shape "$raw" at "$key".',
+      );
+    }
+    final shape = switch (raw) {
       'prose' => SectionShape.prose,
       'designBlocks' => SectionShape.designBlocks,
       'bulletList' => SectionShape.bulletList,
@@ -885,8 +986,9 @@ class _WorkflowCompiler {
       'labeledFields' => SectionShape.labeledFields,
       'triageChecklist' => SectionShape.triageChecklist,
       'designDetail' => SectionShape.designDetail,
-      _ => _fail(node!, 'Unknown section shape "$raw".'),
+      _ => SectionShape.prose,
     };
+    return (shape: shape, shapeId: raw);
   }
 
   LockEffect _parseLockEffect(YamlMapNode map) {
@@ -899,17 +1001,6 @@ class _WorkflowCompiler {
       'clear' => LockEffect.clear,
       'retain' => LockEffect.retain,
       _ => _fail(node, 'Unknown lockEffect "$raw".'),
-    };
-  }
-
-  VerdictRole? _parseVerdictRole(YamlMapNode map) {
-    final node = map['verdictRole'];
-    if (node == null) return null;
-    final raw = _reqString(map, 'verdictRole');
-    return switch (raw) {
-      'pass' => VerdictRole.pass,
-      'request' => VerdictRole.request,
-      _ => _fail(node, 'Unknown verdictRole "$raw".'),
     };
   }
 
@@ -1049,8 +1140,314 @@ class _WorkflowCompiler {
     return out;
   }
 
+  late final Map<ModuleScope, Map<String, ModuleFragmentBinding>>
+  _fragmentsByScope = buildModuleFragmentIndex(
+    selectedModules,
+    coreKeysByScope: coreKeysByScope,
+    locationPrefix: '${root.sourceName}:${root.line}',
+  );
+  final Map<String, Map<String, Map<String, Object?>>> _scopedExtensions = {};
+  final List<
+    ({
+      ModuleFragmentBinding binding,
+      String definitionPath,
+      String location,
+      Object? value,
+    })
+  >
+  _pendingFragmentValidations = [];
+
+  bool _isPlainModuleData(Object? value) {
+    if (value == null || value is bool || value is String) return true;
+    if (value is num) return value.isFinite;
+    if (value is List) return value.every(_isPlainModuleData);
+    if (value is Set) return value.every(_isPlainModuleData);
+    if (value is Map) {
+      return value.entries.every(
+        (e) => e.key is String && _isPlainModuleData(e.value),
+      );
+    }
+    return false;
+  }
+
+  void _validateFragmentFields(
+    YamlMapNode node,
+    Map<String, ModuleField> fields,
+    String path,
+    String moduleId,
+  ) {
+    for (final childKey in node.entries.keys) {
+      if (!fields.containsKey(childKey)) {
+        _failAt(
+          node.sourceName,
+          node.lineOf(childKey),
+          '[modules.unknown_field] Unknown key "$childKey" in "$path".',
+        );
+      }
+    }
+    for (final fEntry in fields.entries) {
+      final childKey = fEntry.key;
+      final fieldSpec = fEntry.value;
+      final childNode = node[childKey];
+      if (childNode == null) {
+        if (fieldSpec.required) {
+          _fail(
+            node,
+            '[modules.missing_field] Missing required key "$childKey" in "$path".${settingOwnerAndRepair(moduleId, 'Set "$childKey" to a ${fieldSpec.type}.')}',
+          );
+        }
+        continue;
+      }
+      if (childNode is! YamlScalarNode ||
+          childNode.value.runtimeType != fieldSpec.type) {
+        _fail(
+          childNode,
+          '[modules.type] Field "$childKey" in "$path" must be ${fieldSpec.type}.${settingOwnerAndRepair(moduleId, 'Set "$childKey" to a ${fieldSpec.type}.')}',
+        );
+      }
+    }
+  }
+
+  /// Refuses the registration that [use] activates when a module it [depends]
+  /// on is not selected.
+  void _requireModules(YamlNode use, String user, List<String> depends) {
+    for (final dep in depends) {
+      if (!selectedModules.any((module) => module.id == dep)) {
+        _fail(
+          use,
+          '[modules.missing_dependency] $user requires unselected module "$dep" in "modules" (${(root['modules'] ?? root).location}).',
+        );
+      }
+    }
+  }
+
+  void _requireCheckModules(YamlNode use, String name) {
+    for (final module in selectedModules) {
+      final internal = module is InternalWorkflowModule
+          ? module.internalChecks[name]
+          : null;
+      final depends = internal?.depends ?? module.checks[name]?.depends;
+      final user = 'Module "${module.id}" check "$name"';
+      _requireModules(use, user, depends ?? const []);
+    }
+  }
+
+  void _requireReadStepModules(YamlNode use, String name) {
+    for (final module in selectedModules) {
+      final depends = module.readSteps[name]?.depends ?? const [];
+      _requireModules(use, 'Module "${module.id}" read step "$name"', depends);
+    }
+  }
+
+  void _compileScopeFragments({
+    required ModuleScope scope,
+    required YamlMapNode map,
+    required String definitionPath,
+    required Set<String> coreKeys,
+    required String context,
+  }) {
+    final scopeFragments =
+        _fragmentsByScope[scope] ?? const <String, ModuleFragmentBinding>{};
+    final allowedKeys = {...coreKeys, ...scopeFragments.keys};
+    for (final key in map.entries.keys) {
+      if (!allowedKeys.contains(key)) {
+        _failAt(
+          map.sourceName,
+          map.lineOf(key),
+          '[modules.unknown_field] Unknown key "$key" in $context.',
+        );
+      }
+    }
+    for (final entry in scopeFragments.entries) {
+      final key = entry.key;
+      final binding = entry.value;
+      final node = map[key];
+      final fullPath = definitionPath.isEmpty ? key : '$definitionPath.$key';
+      if (node == null) {
+        if (binding.fragment.scalar?.required == true) {
+          _fail(
+            map,
+            '[modules.missing_field] Module "${binding.moduleId}" requires field "$fullPath". Repair: Set "$key" to a ${binding.fragment.scalar!.type}.',
+          );
+        }
+        if (!binding.invokeWhenAbsent) continue;
+      } else {
+        _requireModules(
+          node,
+          'Module "${binding.moduleId}" field "$fullPath"',
+          binding.fragment.depends,
+        );
+      }
+      final location = node?.location ?? '${map.sourceName}:${map.line}';
+      if (node != null && binding.fragment.scalar != null) {
+        final scalarSpec = binding.fragment.scalar!;
+        if (node is! YamlScalarNode ||
+            node.value.runtimeType != scalarSpec.type) {
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be ${scalarSpec.type}.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a ${scalarSpec.type}.')}',
+          );
+        }
+      } else if (node != null && binding.fragment.fields.isNotEmpty) {
+        if (node is! YamlMapNode) {
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a mapping.')}',
+          );
+        }
+        _validateFragmentFields(
+          node,
+          binding.fragment.fields,
+          fullPath,
+          binding.moduleId,
+        );
+      } else if (node != null && binding.fragment.entryFields.isNotEmpty) {
+        if (node is! YamlMapNode) {
+          _fail(
+            node,
+            '[modules.type] Field "$fullPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "$key" to a mapping.')}',
+          );
+        }
+        for (final entry in node.entries.entries) {
+          final entryPath = '$fullPath.${entry.key}';
+          final entryNode = entry.value;
+          if (entryNode is! YamlMapNode) {
+            _fail(
+              entryNode,
+              '[modules.type] Field "$entryPath" must be a mapping.${settingOwnerAndRepair(binding.moduleId, 'Set "${entry.key}" to a mapping.')}',
+            );
+          }
+          _validateFragmentFields(
+            entryNode,
+            binding.fragment.entryFields,
+            entryPath,
+            binding.moduleId,
+          );
+        }
+      }
+      final schemaNode = ModuleSchemaNode(
+        value: node?.toPlain(),
+        location: location,
+        path: fullPath,
+        sourceName: node?.sourceName ?? map.sourceName,
+        line: node?.line ?? map.line,
+        present: node != null,
+      );
+      final Object? decoded;
+      try {
+        decoded = binding.fragment.decode(schemaNode);
+      } catch (error) {
+        final msg = error is FormatException ? error.message : '$error';
+        throw FormatException(
+          '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": $msg Repair: Fix the field or its decoder.',
+        );
+      }
+      if (decoded is Diagnostic) {
+        // Point at the declared key the diagnostic names, when it is present.
+        final named = decoded.field;
+        final badKey = binding.fragment.fields.keys
+            .where((name) => named == '$fullPath.$name')
+            .firstOrNull;
+        final badNode = node is YamlMapNode && badKey != null
+            ? node[badKey]
+            : binding.fragment.patchableIdList &&
+                  node != null &&
+                  named != null &&
+                  named.startsWith(fullPath)
+            ? _deepestNode(node, named.substring(fullPath.length))
+            : null;
+        final at = badNode?.location ?? location;
+        final diagLoc = decoded.location == location
+            ? at
+            : '$at (${decoded.location})';
+        final diagField = (decoded.field == null || decoded.field == key)
+            ? 'field "$fullPath"'
+            : 'field "$fullPath" (${decoded.field})';
+        throw FormatException(
+          '[${decoded.rule}] $diagLoc: module "${binding.moduleId}" $diagField: ${decoded.reason} Repair: ${decoded.repair}',
+        );
+      }
+      Object? frozen;
+      if (decoded != null) {
+        if (decoded is Future) {
+          unawaited(decoded.then<void>((_) {}, onError: (_) {}));
+        }
+        if (!_isPlainModuleData(decoded)) {
+          throw FormatException(
+            '[modules.invalid_value] $location: module "${binding.moduleId}" field "$fullPath": Decoder must return plain JSON-like data, got ${decoded.runtimeType}. Repair: Fix the decoder.',
+          );
+        }
+        frozen = freezeModuleValue(decoded);
+        _scopedExtensions
+                .putIfAbsent(binding.moduleId, () => {})
+                .putIfAbsent(key, () => {})[definitionPath] =
+            frozen;
+      }
+      // A supplied field is validated even when its value is null.
+      if (node != null && binding.fragment.validate != null) {
+        _pendingFragmentValidations.add((
+          binding: binding,
+          definitionPath: definitionPath,
+          location: location,
+          value: frozen,
+        ));
+      }
+    }
+  }
+
+  /// Declared roles in order. Each may label a read command.
+  final Set<String> _readRoles = {};
+
+  /// Roles that may write: the host's own and those declared with an identity.
+  final Map<String, ActingRole> _actingRoles = {};
+
+  void _parseRoles() {
+    if (root case HostedWorkflowNode(:final actingRoles)) {
+      for (final role in actingRoles) {
+        _actingRoles[role.id] = role;
+      }
+    }
+    for (final item in _optList(root, 'roles')?.items ?? const <YamlNode>[]) {
+      final map = item is YamlMapNode ? item : null;
+      final id = map != null
+          ? _reqId(map, 'id', 'role')
+          : switch (item) {
+              YamlScalarNode(value: final String value) => value,
+              _ => _fail(item, 'Entries of roles must be IDs or mappings.'),
+            };
+      if (!validWorkflowIdPattern.hasMatch(id)) {
+        _fail(item, 'Invalid role ID "$id" in "roles".');
+      }
+      if (!_readRoles.add(id)) {
+        _fail(item, 'Duplicate role ID "$id" in "roles".');
+      }
+      if (map == null) continue;
+      _checkClosedKeys(map, _roleKeys, 'role "$id"');
+      final identity = _reqString(map, 'identity');
+      final rule = ActorIdentity.values
+          .where((rule) => rule.id == identity)
+          .firstOrNull;
+      if (rule == null) {
+        _fail(
+          map['identity']!,
+          'Unknown identity "$identity" for role "$id"; expected one of ${ActorIdentity.values.map((rule) => rule.id).join(', ')}.',
+        );
+      }
+      if (_actingRoles.containsKey(id)) {
+        _fail(map, 'Role "$id" is reserved; its identity cannot change.');
+      }
+      _actingRoles[id] = ActingRole(id: id, identity: rule);
+    }
+  }
+
   _CompiledIntermediate compile() {
-    _checkClosedKeys(root, _workflowTopLevelKeys, 'workflow document');
+    _compileScopeFragments(
+      scope: ModuleScope.workflow,
+      map: root,
+      definitionPath: '',
+      coreKeys: _workflowTopLevelKeys,
+      context: 'workflow document',
+    );
 
     final schemaNode = root['schema'];
     final schema = _reqInt(root, 'schema');
@@ -1070,7 +1467,7 @@ class _WorkflowCompiler {
     final workflowId = _reqId(root, 'id', 'workflow');
     final formatVersion =
         _optInt(root, 'formatVersion') ??
-        (_schemaV1Defaults['formatVersion'] as int);
+        (schemaDefaults['formatVersion'] as int);
     if (formatVersion < 1) {
       _fail(
         root['formatVersion']!,
@@ -1079,7 +1476,7 @@ class _WorkflowCompiler {
     }
     final summaryMaxScalarLength =
         _optInt(root, 'summaryMaxScalarLength') ??
-        (_schemaV1Defaults['summaryMaxScalarLength'] as int);
+        (schemaDefaults['summaryMaxScalarLength'] as int);
     if (summaryMaxScalarLength < 1) {
       _fail(
         root['summaryMaxScalarLength']!,
@@ -1088,7 +1485,7 @@ class _WorkflowCompiler {
     }
     final summaryFieldName =
         _optString(root, 'summaryFieldName') ??
-        (_schemaV1Defaults['summaryFieldName'] as String);
+        (schemaDefaults['summaryFieldName'] as String);
     final fieldOrderNode = _optList(root, 'fieldOrder');
     final fieldOrder = fieldOrderNode == null
         ? _schemaDefaultStringList('fieldOrder')
@@ -1097,25 +1494,25 @@ class _WorkflowCompiler {
           );
     final cliChannel =
         _optString(root, 'cliChannel') ??
-        (_schemaV1Defaults['cliChannel'] as String);
+        (schemaDefaults['cliChannel'] as String);
     final bootstrapChannel =
         _optString(root, 'bootstrapChannel') ??
-        (_schemaV1Defaults['bootstrapChannel'] as String);
+        (schemaDefaults['bootstrapChannel'] as String);
     final terminalApprovalProvider =
         _optString(root, 'terminalApprovalProvider') ??
-        (_schemaV1Defaults['terminalApprovalProvider'] as String);
+        (schemaDefaults['terminalApprovalProvider'] as String);
     final createAction =
         _optString(root, 'createAction') ??
-        (_schemaV1Defaults['createAction'] as String);
+        (schemaDefaults['createAction'] as String);
     final editAction =
         _optString(root, 'editAction') ??
-        (_schemaV1Defaults['editAction'] as String);
+        (schemaDefaults['editAction'] as String);
     final editSectionField =
         _optString(root, 'editSectionField') ??
-        (_schemaV1Defaults['editSectionField'] as String);
+        (schemaDefaults['editSectionField'] as String);
     final importAction =
         _optString(root, 'importAction') ??
-        (_schemaV1Defaults['importAction'] as String);
+        (schemaDefaults['importAction'] as String);
     final seenSpecialActions = <String>{};
     for (final (fieldName, actionName) in [
       ('createAction', createAction),
@@ -1144,10 +1541,10 @@ class _WorkflowCompiler {
           );
     final titleLockKey =
         _optString(root, 'titleLockKey') ??
-        (_schemaV1Defaults['titleLockKey'] as String);
+        (schemaDefaults['titleLockKey'] as String);
     final identityLockKey =
         _optString(root, 'identityLockKey') ??
-        (_schemaV1Defaults['identityLockKey'] as String);
+        (schemaDefaults['identityLockKey'] as String);
     final identityLockNode = _optList(root, 'identityLockFields');
     final identityLockFields = identityLockNode == null
         ? _schemaDefaultStringList('identityLockFields')
@@ -1155,9 +1552,12 @@ class _WorkflowCompiler {
             _stringList(identityLockNode, 'identityLockFields', unique: true),
           );
 
+    _parseRoles();
+
     // Parse readCommands.
     final readCommands = <String, String>{};
     final readCommandOptions = <String, List<String>>{};
+    final readCommandActorRoles = <String, String>{};
     final seenReadCmdIds = <String>{};
     final readCommandsNode = _optList(root, 'readCommands');
     if (readCommandsNode != null) {
@@ -1179,6 +1579,32 @@ class _WorkflowCompiler {
         }
         if (readCommands.containsKey(command)) {
           _fail(map, 'Duplicate readCommand "$command".');
+        }
+        final regStep = knownChecks?.readStep(step);
+        if (knownChecks != null && regStep == null) {
+          _fail(
+            map['step'] ?? map,
+            '[modules.unknown_read_step] readCommands entry "$id" references unknown read step "$step".',
+          );
+        }
+        _requireReadStepModules(map['step'] ?? map, step);
+        final actorRole = _optString(map, 'actorRole');
+        if (actorRole != null) {
+          if (!_readRoles.contains(actorRole)) {
+            _fail(
+              map['actorRole'] ?? map,
+              '[modules.unknown_role] readCommands entry "$id" references undeclared actorRole "$actorRole".',
+            );
+          }
+          readCommandActorRoles[command] = actorRole;
+        } else if (regStep?.actorRole != null &&
+            regStep!.actorRole!.trim().isNotEmpty) {
+          readCommandActorRoles[command] = regStep.actorRole!;
+        } else if (knownChecks != null) {
+          _fail(
+            map,
+            '[modules.missing_actor_role] readCommands entry "$id" requires a nonblank actorRole.',
+          );
         }
         readCommands[command] = step;
         final optsNode = _optList(map, 'options');
@@ -1581,8 +2007,14 @@ class _WorkflowCompiler {
 
     for (final item in kindsNode.items) {
       final kmap = _asMap(item, 'kind');
-      _checkClosedKeys(kmap, _kindKeys, 'kind');
       final id = _reqId(kmap, 'id', 'kind');
+      _compileScopeFragments(
+        scope: ModuleScope.kind,
+        map: kmap,
+        definitionPath: 'kinds[id=$id]',
+        coreKeys: _kindKeys,
+        context: 'kind "$id"',
+      );
       if (kindsById.containsKey(id)) {
         _fail(kmap, 'Duplicate kind ID "$id".');
       }
@@ -1641,8 +2073,14 @@ class _WorkflowCompiler {
       final seenFormatNums = <int>{};
       for (final fItem in formatsNode.items) {
         final fmap = _asMap(fItem, 'kind "$id" format');
-        _checkClosedKeys(fmap, _formatKeys, 'format in kind "$id"');
         final fid = _reqId(fmap, 'id', 'format');
+        _compileScopeFragments(
+          scope: ModuleScope.format,
+          map: fmap,
+          definitionPath: 'kinds[id=$id].formats[id=$fid]',
+          coreKeys: _formatKeys,
+          context: 'format in kind "$id"',
+        );
         if (formatsById.containsKey(fid)) {
           _fail(fmap, 'Duplicate format ID "$fid" across kinds.');
         }
@@ -1742,8 +2180,14 @@ class _WorkflowCompiler {
         final seenSecNames = <String>{};
         for (final sItem in sectionsNode.items) {
           final smap = _asMap(sItem, 'format "$fid" section');
-          _checkClosedKeys(smap, _sectionKeys, 'format "$fid" section');
           final sid = _reqId(smap, 'id', 'format "$fid" section');
+          _compileScopeFragments(
+            scope: ModuleScope.section,
+            map: smap,
+            definitionPath: 'kinds[id=$id].formats[id=$fid].sections[id=$sid]',
+            coreKeys: _sectionKeys,
+            context: 'format "$fid" section',
+          );
           if (sectionById.containsKey(sid)) {
             _fail(smap, 'Duplicate section ID "$sid" in format "$fid".');
           }
@@ -1751,7 +2195,9 @@ class _WorkflowCompiler {
           if (!seenSecNames.add(sname)) {
             _fail(smap, 'Duplicate section name "$sname" in format "$fid".');
           }
-          final shape = _parseShape(smap, 'shape');
+          final parsedShape = _parseShape(smap, 'shape');
+          final shape = parsedShape.shape;
+          final shapeId = parsedShape.shapeId;
           final role = _optString(smap, 'role');
           if (role != null && role != 'criteria' && role != 'riskBar') {
             _fail(
@@ -1812,6 +2258,7 @@ class _WorkflowCompiler {
             sname,
             shape,
             id: sid,
+            shapeId: shapeId,
             role: role,
             requiredLabels: requiredLabels,
             ratingScale: ratingScale,
@@ -1849,7 +2296,7 @@ class _WorkflowCompiler {
         }
 
         // Optional import config.
-        ({List<String> stepIds, ActorRole actor, List<String> requiredFields})?
+        ({List<String> stepIds, ActingRole actor, List<String> requiredFields})?
         importSpec;
         final importNode = fmap['import'];
         if (importNode != null) {
@@ -1886,7 +2333,7 @@ class _WorkflowCompiler {
               ({
                 String id,
                 List<String> stepIds,
-                ActorRole actor,
+                ActingRole actor,
                 List<String>? sectionIds,
                 bool allowAnySection,
                 bool allowDesignBlock,
@@ -1952,6 +2399,7 @@ class _WorkflowCompiler {
               _fail(rmap, 'Duplicate readStep ID "$rsid" in format "$fid".');
             }
             final stepName = _reqString(rmap, 'step');
+            _requireReadStepModules(rmap['step'] ?? rmap, stepName);
             final stepIds = _stringList(
               _reqList(rmap, 'steps'),
               'readStep "$rsid" steps',
@@ -2020,65 +2468,6 @@ class _WorkflowCompiler {
           }
         }
 
-        TestLockSpec? testLock;
-        final testLockNode = fmap['testLock'];
-        if (testLockNode != null) {
-          final tmap = _asMap(testLockNode, 'format "$fid" testLock');
-          _checkClosedKeys(tmap, _testLockKeys, 'format "$fid" testLock');
-          final directory = _reqString(tmap, 'directory');
-          final dirErr = validateTestLockDirectory(directory);
-          if (dirErr != null) {
-            _fail(tmap['directory'] ?? tmap, 'Format "$fid" testLock $dirErr');
-          }
-          final marker = _reqString(tmap, 'marker');
-          final markerErr = validateTestLockMarker(marker);
-          if (markerErr != null) {
-            _fail(tmap['marker'] ?? tmap, 'Format "$fid" testLock $markerErr');
-          }
-          final maxFiles = _optInt(tmap, 'maxFiles') ?? 128;
-          if (maxFiles < 1) {
-            _fail(
-              tmap['maxFiles'] ?? tmap,
-              'Format "$fid" testLock maxFiles must be >= 1.',
-            );
-          }
-          final maxFileBytes = _optInt(tmap, 'maxFileBytes') ?? 2097152;
-          if (maxFileBytes < 1) {
-            _fail(
-              tmap['maxFileBytes'] ?? tmap,
-              'Format "$fid" testLock maxFileBytes must be >= 1.',
-            );
-          }
-          final maxTotalBytes = _optInt(tmap, 'maxTotalBytes') ?? 16777216;
-          if (maxTotalBytes < maxFileBytes) {
-            _fail(
-              tmap['maxTotalBytes'] ?? tmap,
-              'Format "$fid" testLock maxTotalBytes must be >= maxFileBytes.',
-            );
-          }
-          final excludeLockedFromSize = _optBool(
-            tmap,
-            'excludeLockedFromSize',
-            false,
-          );
-          testLock = TestLockSpec(
-            directory: directory,
-            marker: marker,
-            maxFiles: maxFiles,
-            maxFileBytes: maxFileBytes,
-            maxTotalBytes: maxTotalBytes,
-            excludeLockedFromSize: excludeLockedFromSize,
-          );
-        }
-
-        final acceptanceMinimum = _optString(fmap, 'acceptanceMinimum');
-        if (acceptanceMinimum != null &&
-            !levelsById.containsKey(acceptanceMinimum)) {
-          _fail(
-            fmap['acceptanceMinimum']!,
-            'Format "$fid" acceptanceMinimum "$acceptanceMinimum" is not a declared level.',
-          );
-        }
         final minWork = _optInt(fmap, 'minWork');
         final maxWork = _optInt(fmap, 'maxWork');
         if (minWork != null && minWork < 1) {
@@ -2143,8 +2532,6 @@ class _WorkflowCompiler {
           lockedSectionIds: lockedSectionIds,
           designProfileId: designProfileId,
           ratingFieldId: ratingFieldId,
-          testLock: testLock,
-          acceptanceMinimum: acceptanceMinimum,
           minWork: minWork,
           maxWork: maxWork,
           generatedChildKind: generatedChildKind,
@@ -2246,57 +2633,6 @@ class _WorkflowCompiler {
       }
     }
 
-    // Parse optional reviewCycles map.
-    final reviewCycles = <String, ReviewCycleSpec>{};
-    final reviewCycleNodes = <String, YamlMapNode>{};
-    final cyclesRaw = root['reviewCycles'];
-    if (cyclesRaw != null) {
-      final cyclesMap = _asMap(cyclesRaw, 'reviewCycles');
-      for (final entry in cyclesMap.entries.entries) {
-        final cid = entry.key;
-        if (!validWorkflowIdPattern.hasMatch(cid)) {
-          _fail(
-            cyclesMap,
-            'Review cycle ID "$cid" must match ${validWorkflowIdPattern.pattern}.',
-          );
-        }
-        final cmap = _asMap(entry.value, 'reviewCycles.$cid');
-        _checkClosedKeys(cmap, _reviewCycleKeys, 'reviewCycles.$cid');
-        int? rounds;
-        if (cmap.entries.containsKey('rounds')) {
-          final rNode = cmap['rounds']!;
-          if (rNode is! YamlScalarNode ||
-              rNode.value is! int ||
-              (rNode.value as int) <= 0) {
-            _fail(
-              rNode,
-              'Review cycle "$cid" rounds must be a positive integer.',
-            );
-          }
-          rounds = rNode.value as int;
-        }
-        int? legacyRounds;
-        if (cmap.entries.containsKey('legacyRounds')) {
-          final lNode = cmap['legacyRounds']!;
-          if (lNode is! YamlScalarNode ||
-              lNode.value is! int ||
-              (lNode.value as int) <= 0) {
-            _fail(
-              lNode,
-              'Review cycle "$cid" legacyRounds must be a positive integer.',
-            );
-          }
-          legacyRounds = lNode.value as int;
-        }
-        reviewCycles[cid] = ReviewCycleSpec(
-          id: cid,
-          rounds: rounds,
-          legacyRounds: legacyRounds,
-        );
-        reviewCycleNodes[cid] = cmap;
-      }
-    }
-
     // Parse steps.
     final stepsNode = _reqList(root, 'steps');
     if (stepsNode.items.isEmpty) {
@@ -2309,8 +2645,14 @@ class _WorkflowCompiler {
 
     for (final item in stepsNode.items) {
       final smap = _asMap(item, 'step');
-      _checkClosedKeys(smap, _stepKeys, 'step');
       final id = _reqId(smap, 'id', 'step');
+      _compileScopeFragments(
+        scope: ModuleScope.step,
+        map: smap,
+        definitionPath: 'steps[id=$id]',
+        coreKeys: _stepKeys,
+        context: 'step',
+      );
       if (stepsById.containsKey(id)) {
         _fail(smap, 'Duplicate step ID "$id".');
       }
@@ -2361,45 +2703,6 @@ class _WorkflowCompiler {
           'Step "$id" references unknown skill "$skillId".',
         );
       }
-      final selection = _optString(smap, 'selection');
-      if (selection != null &&
-          selection != 'default' &&
-          selection != 'explicit' &&
-          selection != 'auto') {
-        _fail(
-          smap['selection']!,
-          'Step "$id" selection "$selection" must be "default", "explicit", or "auto".',
-        );
-      }
-      final choices = <String>[];
-      final seenChoices = <String>{};
-      final choicesNode = _optList(smap, 'choices');
-      if (choicesNode != null) {
-        for (final cItem in choicesNode.items) {
-          final cmap = _asMap(cItem, 'step "$id" choice');
-          _checkClosedKeys(cmap, _stepChoiceKeys, 'step "$id" choice');
-          final cid = _reqId(cmap, 'id', 'step "$id" choice');
-          if (!seenChoices.add(cid)) {
-            _fail(cmap, 'Duplicate choice "$cid" on step "$id".');
-          }
-          choices.add(cid);
-        }
-      }
-      final cycle = _optString(smap, 'cycle');
-      int? roundLimit;
-      if (smap.entries.containsKey('roundLimit')) {
-        final roundLimitNode = smap['roundLimit']!;
-        if (roundLimitNode is! YamlScalarNode ||
-            roundLimitNode.value is! int ||
-            (roundLimitNode.value as int) <= 0) {
-          _fail(
-            roundLimitNode,
-            'Step "$id" roundLimit must be a positive integer.',
-          );
-        }
-        roundLimit = roundLimitNode.value as int;
-      }
-      final release = _optString(smap, 'release');
       final parsedTriggers = _parseTriggers(
         smap,
         allowedPhases: const {TriggerPhase.enter, TriggerPhase.leave},
@@ -2412,11 +2715,6 @@ class _WorkflowCompiler {
         terminal: terminal,
         role: role,
         skill: skillId,
-        selection: selection,
-        choices: List<String>.unmodifiable(choices),
-        cycle: cycle,
-        roundLimit: roundLimit,
-        release: release,
         triggers: List<TriggerSpec>.unmodifiable([
           for (final t in parsedTriggers) t.spec,
         ]),
@@ -2428,322 +2726,6 @@ class _WorkflowCompiler {
       );
       stepsById[id] = ps;
       stepsByFormat.putIfAbsent(formatRef, () => []).add(ps);
-    }
-
-    // Validate step release references and parse reviewers + raiseRules.
-    for (final ps in stepsById.values) {
-      final releaseId = ps.spec.release;
-      if (releaseId != null) {
-        final target = stepsById[releaseId];
-        if (target == null || target.spec.formatRef != ps.spec.formatRef) {
-          _fail(
-            ps.node['release']!,
-            'Step "${ps.spec.id}" release "$releaseId" must reference a step in format "${ps.spec.formatRef}".',
-          );
-        }
-      }
-    }
-
-    final validLevelRanks = {for (final l in levels) l.rank};
-    final reviewers = <ReviewerSpec>[];
-    final reviewersById = <String, ReviewerSpec>{};
-    final attachmentsByStep =
-        <
-          String,
-          List<({String reviewerId, ReviewerAttachmentSpec attachment})>
-        >{};
-    final reviewersNode = _optList(root, 'reviewers');
-    if (reviewersNode != null) {
-      for (final item in reviewersNode.items) {
-        final rmap = _asMap(item, 'reviewer');
-        _checkClosedKeys(rmap, _reviewerKeys, 'reviewer');
-        final id = _reqId(rmap, 'id', 'reviewer');
-        if (reviewersById.containsKey(id)) {
-          _fail(rmap, 'Duplicate reviewer ID "$id".');
-        }
-        final skillNode = rmap['skill'];
-        final skillId = _reqString(rmap, 'skill');
-        if (!skillsById.containsKey(skillId)) {
-          _fail(
-            skillNode!,
-            'Reviewer "$id" references unknown skill "$skillId".',
-          );
-        }
-        final attListNode = _reqList(rmap, 'attachments');
-        if (attListNode.items.isEmpty) {
-          _fail(
-            attListNode,
-            'Reviewer "$id" must declare at least one attachment.',
-          );
-        }
-        final attachments = <ReviewerAttachmentSpec>[];
-        final seenAttIds = <String>{};
-        final seenAttSteps = <String>{};
-        for (final aItem in attListNode.items) {
-          final amap = _asMap(aItem, 'reviewer "$id" attachment');
-          _checkClosedKeys(
-            amap,
-            _reviewerAttachmentKeys,
-            'reviewer "$id" attachment',
-          );
-          final aid = _reqId(amap, 'id', 'reviewer "$id" attachment');
-          if (!seenAttIds.add(aid)) {
-            _fail(amap, 'Duplicate attachment ID "$aid" on reviewer "$id".');
-          }
-          final stepNode = amap['step'];
-          final stepId = _reqString(amap, 'step');
-          if (!stepsById.containsKey(stepId)) {
-            _fail(
-              stepNode!,
-              'Reviewer "$id" attachment "$aid" references unknown step "$stepId".',
-            );
-          }
-          if (!seenAttSteps.add(stepId)) {
-            _fail(
-              stepNode!,
-              'Reviewer "$id" cannot attach to step "$stepId" more than once.',
-            );
-          }
-          final whenNode = amap['when'];
-          final when = _reqString(amap, 'when');
-          if (when != 'always' && when != 'minimum') {
-            _fail(
-              whenNode!,
-              'Reviewer "$id" attachment "$aid" when "$when" must be "always" or "minimum".',
-            );
-          }
-          final rankNode = amap['rank'];
-          final rank = _optInt(amap, 'rank');
-          if (when == 'minimum') {
-            if (rank == null) {
-              _fail(
-                amap,
-                'Reviewer "$id" attachment "$aid" with when "minimum" requires a rank.',
-              );
-            }
-            if (!validLevelRanks.contains(rank)) {
-              _fail(
-                rankNode!,
-                'Reviewer "$id" attachment "$aid" rank $rank does not match any declared level rank.',
-              );
-            }
-          } else if (rank != null) {
-            _fail(
-              rankNode!,
-              'Reviewer "$id" attachment "$aid" with when "$when" cannot declare a rank.',
-            );
-          }
-          final att = ReviewerAttachmentSpec(
-            id: aid,
-            step: stepId,
-            when: when,
-            rank: rank,
-          );
-          attachments.add(att);
-          attachmentsByStep.putIfAbsent(stepId, () => []).add((
-            reviewerId: id,
-            attachment: att,
-          ));
-        }
-        final spec = ReviewerSpec(
-          id: id,
-          skill: skillId,
-          attachments: List<ReviewerAttachmentSpec>.unmodifiable(attachments),
-        );
-        reviewers.add(spec);
-        reviewersById[id] = spec;
-      }
-    }
-
-    for (final ps in stepsById.values) {
-      if (ps.spec.roundLimit != null && ps.spec.cycle == null) {
-        _fail(
-          ps.node['roundLimit'] ?? ps.node,
-          'Step "${ps.spec.id}" roundLimit requires a cycle binding.',
-        );
-      }
-      if (ps.spec.cycle != null) {
-        final cycleSpec = reviewCycles[ps.spec.cycle!];
-        if (cycleSpec == null) {
-          _fail(
-            ps.node['cycle'] ?? ps.node,
-            'Step "${ps.spec.id}" references unknown review cycle "${ps.spec.cycle}".',
-          );
-        }
-        if (cycleSpec.legacyRounds == null) {
-          _fail(
-            reviewCycleNodes[cycleSpec.id]!,
-            'Review cycle "${cycleSpec.id}" referenced by step "${ps.spec.id}" must declare a positive integer legacyRounds.',
-          );
-        }
-        final effectiveLimit = ps.spec.roundLimit ?? cycleSpec.rounds;
-        if (effectiveLimit == null) {
-          _fail(
-            ps.node,
-            'Step "${ps.spec.id}" must declare roundLimit or reference cycle "${cycleSpec.id}" with positive integer rounds.',
-          );
-        }
-        ps.spec = ps.spec.copyWith(roundLimit: effectiveLimit);
-      }
-      final attached = attachmentsByStep[ps.spec.id] ?? const [];
-      final hasReviewPolicy =
-          ps.spec.selection != null ||
-          ps.spec.choices.isNotEmpty ||
-          ps.spec.release != null ||
-          attached.isNotEmpty;
-      if (hasReviewPolicy) {
-        final hasAlways = attached.any((e) => e.attachment.when == 'always');
-        if (!hasAlways) {
-          _fail(
-            ps.node,
-            'Step "${ps.spec.id}" must have at least one reviewer attached with when "always".',
-          );
-        }
-        if (ps.spec.cycle == null) {
-          _fail(
-            ps.node,
-            'Review step "${ps.spec.id}" must declare a cycle binding.',
-          );
-        }
-        if (ps.spec.release == null) {
-          _fail(
-            ps.node,
-            'Review step "${ps.spec.id}" must declare a release step.',
-          );
-        }
-      }
-      final attachedIds = {for (final e in attached) e.reviewerId};
-      for (final cid in ps.spec.choices) {
-        if (!reviewersById.containsKey(cid)) {
-          _fail(
-            ps.node['choices']!,
-            'Step "${ps.spec.id}" choice "$cid" references unknown reviewer.',
-          );
-        }
-        if (!attachedIds.contains(cid)) {
-          _fail(
-            ps.node['choices']!,
-            'Step "${ps.spec.id}" choice "$cid" is not attached to step "${ps.spec.id}".',
-          );
-        }
-      }
-    }
-
-    final raiseRules = <RaiseRuleSpec>[];
-    final seenRaiseRuleIds = <String>{};
-    final raiseRulesNode = _optList(root, 'raiseRules');
-    if (raiseRulesNode != null) {
-      for (final item in raiseRulesNode.items) {
-        final rmap = _asMap(item, 'raiseRule');
-        _checkClosedKeys(rmap, _raiseRuleKeys, 'raiseRule');
-        final id = _reqId(rmap, 'id', 'raiseRule');
-        if (!seenRaiseRuleIds.add(id)) {
-          _fail(rmap, 'Duplicate raiseRule ID "$id".');
-        }
-        final kindNode = rmap['kind'];
-        final kind = _reqString(rmap, 'kind');
-        if (kind != 'changedLines' &&
-            kind != 'pathSegment' &&
-            kind != 'exactPath' &&
-            kind != 'addedText' &&
-            kind != 'pluginBinding') {
-          _fail(kindNode!, 'raiseRule "$id" has unsupported kind "$kind".');
-        }
-        final levelNode = rmap['level'];
-        final level = _reqString(rmap, 'level');
-        if (!levelsById.containsKey(level)) {
-          _fail(
-            levelNode!,
-            'raiseRule "$id" references unknown level "$level".',
-          );
-        }
-        final thresholdNode = rmap['threshold'];
-        final threshold = _optInt(rmap, 'threshold');
-        if (kind == 'changedLines') {
-          if (threshold == null || threshold <= 0) {
-            _fail(
-              thresholdNode ?? rmap,
-              'raiseRule "$id" of kind "changedLines" requires a positive integer threshold.',
-            );
-          }
-        } else if (threshold != null) {
-          _fail(
-            thresholdNode!,
-            'raiseRule "$id" of kind "$kind" cannot declare threshold.',
-          );
-        }
-        final segmentsNode = _optList(rmap, 'segments');
-        var segments = const <String>[];
-        if (kind == 'pathSegment') {
-          if (segmentsNode == null || segmentsNode.items.isEmpty) {
-            _fail(
-              segmentsNode ?? rmap,
-              'raiseRule "$id" of kind "pathSegment" requires a non-empty segments list.',
-            );
-          }
-          segments = List<String>.unmodifiable(
-            _stringList(segmentsNode, 'raiseRule "$id" segments', unique: true),
-          );
-        } else if (segmentsNode != null) {
-          _fail(
-            segmentsNode,
-            'raiseRule "$id" of kind "$kind" cannot declare segments.',
-          );
-        }
-        final pathsNode = _optList(rmap, 'paths');
-        var paths = const <String>[];
-        if (kind == 'exactPath') {
-          if (pathsNode == null || pathsNode.items.isEmpty) {
-            _fail(
-              pathsNode ?? rmap,
-              'raiseRule "$id" of kind "exactPath" requires a non-empty paths list.',
-            );
-          }
-          paths = List<String>.unmodifiable(
-            _stringList(pathsNode, 'raiseRule "$id" paths', unique: true),
-          );
-        } else if (pathsNode != null) {
-          _fail(
-            pathsNode,
-            'raiseRule "$id" of kind "$kind" cannot declare paths.',
-          );
-        }
-        final literalNode = rmap['literal'];
-        final literal = _optString(rmap, 'literal');
-        if (kind == 'addedText') {
-          if (literal == null) {
-            _fail(
-              rmap,
-              'raiseRule "$id" of kind "addedText" requires a literal.',
-            );
-          }
-        } else if (literal != null) {
-          _fail(
-            literalNode!,
-            'raiseRule "$id" of kind "$kind" cannot declare literal.',
-          );
-        }
-        final triggerNode = rmap['trigger'];
-        final trigger = _optString(rmap, 'trigger');
-        if (trigger != null && !seenTriageTriggers.contains(trigger)) {
-          _fail(
-            triggerNode!,
-            'raiseRule "$id" references unknown triageTrigger "$trigger".',
-          );
-        }
-        raiseRules.add(
-          RaiseRuleSpec(
-            id: id,
-            kind: kind,
-            threshold: threshold,
-            segments: segments,
-            paths: paths,
-            literal: literal,
-            trigger: trigger,
-            level: level,
-          ),
-        );
-      }
     }
 
     // Validate format step references (initial, bootstrapInitials, canHaveChildrenIn, import, editRules, readSteps).
@@ -2858,6 +2840,7 @@ class _WorkflowCompiler {
               );
             }
           }
+          _requireCheckModules(cmap, name);
           final params = _optParams(cmap, 'gate "$id" check "$cid"');
           checks.add(
             CheckRefSpec(id: cid, name: name, negated: negated, params: params),
@@ -2887,8 +2870,14 @@ class _WorkflowCompiler {
 
     for (final item in transitionsNode.items) {
       final tmap = _asMap(item, 'transition');
-      _checkClosedKeys(tmap, _transitionKeys, 'transition');
       final tid = _reqId(tmap, 'id', 'transition');
+      _compileScopeFragments(
+        scope: ModuleScope.transition,
+        map: tmap,
+        definitionPath: 'transitions[id=$tid]',
+        coreKeys: _transitionKeys,
+        context: 'transition',
+      );
       if (!seenTransitionIds.add(tid)) {
         _fail(tmap, 'Duplicate transition ID "$tid".');
       }
@@ -3077,6 +3066,13 @@ class _WorkflowCompiler {
           final params = _optParams(gmap, 'guard "$gid"');
           guards.add(GuardSpec(id: gid, name: gname, params: params));
           guardNodes.add(gmap);
+          if (knownChecks != null && !knownChecks!.contains(gname)) {
+            _fail(
+              gmap,
+              '[modules.unknown_check] Transition "$tid" guards entry "$gid" references unknown check "$gname".',
+            );
+          }
+          _requireCheckModules(gmap, gname);
         }
       }
 
@@ -3143,7 +3139,6 @@ class _WorkflowCompiler {
       }
 
       final lockEffect = _parseLockEffect(tmap);
-      final verdictRole = _parseVerdictRole(tmap);
 
       // writesSections & adviceSection (specified by section ID, resolved to section name).
       final writesSecNode = _optList(tmap, 'writesSections');
@@ -3332,7 +3327,6 @@ class _WorkflowCompiler {
         optionalFields: optionalFields,
         bootstrapExtraFields: bootstrapExtraFields,
         lockEffect: lockEffect,
-        verdictRole: verdictRole,
         writesSections: Set<String>.unmodifiable(writesSectionNames),
         adviceSection: adviceSectionName,
         checks: guardNames,
@@ -3459,55 +3453,6 @@ class _WorkflowCompiler {
             ps.node,
             'Step "${ps.spec.id}" in format "${pf.id}" is unreachable from initial step "${pf.initialStepId}".',
           );
-        }
-      }
-
-      // Validate testLock <-> testLockManifest transition pairing on this format.
-      final lockTransitions = [
-        for (final pt in formatTransitions)
-          if (pt.spec.checks.contains(testLockManifestCheckName)) pt,
-      ];
-      if (pf.testLock != null) {
-        if (lockTransitions.isEmpty) {
-          _fail(
-            pf.node['testLock'] ?? pf.node,
-            'Format "${pf.id}" declares testLock without a transition carrying "$testLockManifestCheckName".',
-          );
-        }
-        if (lockTransitions.length > 1) {
-          _fail(
-            lockTransitions[1].node,
-            'Format "${pf.id}" declares more than one transition carrying "$testLockManifestCheckName".',
-          );
-        }
-      } else if (lockTransitions.isNotEmpty) {
-        _fail(
-          lockTransitions.first.node,
-          'Transition "${lockTransitions.first.id}" carries "$testLockManifestCheckName" on format "${pf.id}" which does not declare testLock.',
-        );
-      }
-      for (final pt in formatTransitions) {
-        if (pt.spec.checks.contains(testLockGrantCheckName)) {
-          if (pf.testLock == null) {
-            _fail(
-              pt.node,
-              'Transition "${pt.id}" carries "$testLockGrantCheckName" on format "${pf.id}" which does not declare testLock.',
-            );
-          }
-          if (pt.spec.approvalPurpose == null) {
-            _fail(
-              pt.node,
-              'Transition "${pt.id}" carries "$testLockGrantCheckName" without declaring approvalPurpose.',
-            );
-          }
-        }
-        if (pt.spec.checks.contains(testLockUpgradeCheckName)) {
-          if (pf.testLock == null) {
-            _fail(
-              pt.node,
-              'Transition "${pt.id}" carries "$testLockUpgradeCheckName" on format "${pf.id}" which does not declare testLock.',
-            );
-          }
         }
       }
 
@@ -3697,8 +3642,6 @@ class _WorkflowCompiler {
           createFormat: pk.createFormat,
           designProfile: pf.designProfileId,
           ratingField: pf.ratingFieldId,
-          testLock: pf.testLock,
-          acceptanceMinimum: pf.acceptanceMinimum,
           minWork: pf.minWork,
           maxWork: pf.maxWork,
           generatedChildKind: pf.generatedChildKind,
@@ -3750,14 +3693,29 @@ class _WorkflowCompiler {
         createFormat: pk.createFormat,
         designProfile: primary.designProfile,
         ratingField: primary.ratingField,
-        testLock: primary.testLock,
-        acceptanceMinimum: primary.acceptanceMinimum,
         minWork: primary.minWork,
         maxWork: primary.maxWork,
         generatedChildKind: primary.generatedChildKind,
         generatedChildFormat: primary.generatedChildFormat,
       );
     }
+
+    final frozenScopedExtensions =
+        Map<String, Map<String, Map<String, Object?>>>.unmodifiable({
+          for (final modEntry in _scopedExtensions.entries)
+            modEntry.key: Map<String, Map<String, Object?>>.unmodifiable({
+              for (final keyEntry in modEntry.value.entries)
+                keyEntry.key: Map<String, Object?>.unmodifiable(keyEntry.value),
+            }),
+        });
+    final workflowExtensions = Map<String, Map<String, Object?>>.unmodifiable({
+      for (final modEntry in frozenScopedExtensions.entries)
+        modEntry.key: Map<String, Object?>.unmodifiable({
+          for (final keyEntry in modEntry.value.entries)
+            if (keyEntry.value.containsKey(''))
+              keyEntry.key: keyEntry.value[''],
+        }),
+    });
 
     final workflow = Workflow(
       id: workflowId,
@@ -3784,25 +3742,73 @@ class _WorkflowCompiler {
       readCommandOptions: Map<String, List<String>>.unmodifiable(
         readCommandOptions,
       ),
+      readCommandActorRoles: Map<String, String>.unmodifiable(
+        readCommandActorRoles,
+      ),
+      roles: List<String>.unmodifiable(_readRoles),
+      createRole: switch (root) {
+        HostedWorkflowNode(:final createRole) => createRole,
+        _ => null,
+      },
       gates: Map<String, GateSpec>.unmodifiable(gates),
       loops: Map<String, LoopSpec>.unmodifiable(loops),
       steps: Map<String, StepSpec>.unmodifiable({
         for (final entry in stepsById.entries) entry.key: entry.value.spec,
       }),
-      reviewCycles: Map<String, ReviewCycleSpec>.unmodifiable(reviewCycles),
       providers: List<String>.unmodifiable(providers),
       skills: List<SkillSpec>.unmodifiable(skills),
       levels: List<LevelSpec>.unmodifiable(levels),
       triageTriggers: List<TriageTriggerSpec>.unmodifiable(triageTriggers),
       designProfiles: List<DesignProfileSpec>.unmodifiable(designProfiles),
       ratingScales: List<RatingScaleSpec>.unmodifiable(ratingScales),
-      reviewers: List<ReviewerSpec>.unmodifiable(reviewers),
-      raiseRules: List<RaiseRuleSpec>.unmodifiable(raiseRules),
       policySources: List<({String name, String sha256})>.unmodifiable(
         policySources,
       ),
+      extensions: workflowExtensions,
+      scopedExtensions: frozenScopedExtensions,
       fromYaml: true,
     );
+
+    if (_pendingFragmentValidations.isNotEmpty) {
+      for (final item in _pendingFragmentValidations) {
+        final fullPath = item.definitionPath.isEmpty
+            ? item.binding.fragment.key
+            : '${item.definitionPath}.${item.binding.fragment.key}';
+        final owner = item.binding.moduleId;
+        final inputs = ModuleInputs(
+          selectedModules.firstWhere((module) => module.id == owner),
+          user: 'field "${item.binding.fragment.key}"',
+          depends: item.binding.fragment.depends,
+        );
+        Diagnostic? diag;
+        try {
+          diag = item.binding.fragment.validate!(
+            workflowViewForModule(workflow, inputs),
+            item.definitionPath,
+            item.value,
+          );
+        } on ModuleAccessException catch (error) {
+          diag = error.diagnostic;
+        } catch (error) {
+          final msg = error is FormatException ? error.message : '$error';
+          throw FormatException(
+            '[modules.invalid_value] ${item.location}: module "${item.binding.moduleId}" field "$fullPath": $msg Repair: Fix the field, the setting it refers to, or the validator.',
+          );
+        }
+        if (diag != null) {
+          final diagLoc = diag.location == item.location
+              ? item.location
+              : '${item.location} (${diag.location})';
+          final diagField =
+              (diag.field == null || diag.field == item.binding.fragment.key)
+              ? 'field "$fullPath"'
+              : 'field "$fullPath" (${diag.field})';
+          throw FormatException(
+            '[${diag.rule}] $diagLoc: module "${item.binding.moduleId}" $diagField: ${diag.reason} Repair: ${diag.repair}',
+          );
+        }
+      }
+    }
 
     return _CompiledIntermediate(
       workflow: workflow,
@@ -3837,6 +3843,173 @@ class _WorkflowCompiler {
     color[start] = 2;
   }
 
+  /// Validates all local bindings that depend only on the [parsed] workflow
+  /// and [baseRegistry] (core + selected modules), without requiring skill
+  /// files or external providers. Runs in setup and before skill and provider
+  /// resolution in live load, so a missing skill file cannot hide a bad binding.
+  void validateLocalBindings(
+    _CompiledIntermediate parsed,
+    CheckRegistry baseRegistry,
+  ) {
+    final workflow = parsed.workflow;
+    for (final entry in workflow.gates.entries) {
+      final gate = entry.value;
+      final gnode = parsed.gateNodesById[entry.key]!;
+      for (final check in gate.checks) {
+        final core = baseRegistry[check.name];
+        if (core == null) continue;
+        if (core.nonNegatable && check.negated) {
+          _fail(
+            gnode,
+            'Safety check "${check.name}" in gate "${gate.id}" cannot be negated.',
+          );
+        }
+        if (core.nonNegatable) {
+          _fail(
+            gnode,
+            'Safety check "${check.name}" belongs in transition guards, not gate "${gate.id}".',
+          );
+        }
+        if (core.snapshot == null) {
+          final ownerText = core.moduleId == null
+              ? ''
+              : ' (module "${core.moduleId}")';
+          _fail(
+            gnode,
+            '[modules.invalid_gate_check] Gate "${gate.id}" check "${check.id}" uses "${check.name}"$ownerText which has no snapshot callback.',
+          );
+        }
+        if (check.params.isNotEmpty) {
+          _fail(
+            gnode,
+            'Core check "${check.name}" in gate "${gate.id}" accepts no parameters.',
+          );
+        }
+      }
+    }
+
+    for (final pt in parsed.transitions) {
+      for (var i = 0; i < pt.spec.guards.length; i++) {
+        final guard = pt.spec.guards[i];
+        final gnode = pt.guardNodes[i];
+        final core = baseRegistry[guard.name];
+        if (core == null) {
+          _fail(
+            gnode,
+            '[modules.unknown_check] Transition "${pt.id}" guards entry "${guard.id}" references unknown check "${guard.name}".',
+          );
+        }
+        if (guard.params.isNotEmpty) {
+          _fail(
+            gnode,
+            'Guard "${guard.id}" ("${guard.name}") accepts no parameters.',
+          );
+        }
+        if (core.validateTransitionBinding != null) {
+          final diag = core.validateTransitionBinding!(
+            workflow,
+            pt.spec,
+            guard.id,
+          );
+          if (diag != null) {
+            _fail(
+              gnode,
+              '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}',
+            );
+          }
+        }
+      }
+    }
+
+    for (final validator in baseRegistry.workflowValidators) {
+      final diag = validator(workflow);
+      if (diag != null) {
+        final node = _definitionNode(diag.location);
+        if (node != null) {
+          final message =
+              '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}';
+          final field = diag.field;
+          // A full path names a bad value, which leads its definition.
+          if (field != null && field.startsWith('${diag.location}.')) {
+            final end = field.lastIndexOf('.');
+            final holder = _definitionNode(field.substring(0, end));
+            _fail(
+              holder?[field.substring(end + 1)] ?? holder ?? node,
+              '[${diag.rule}] ${node.location}: field "$field": ${diag.reason} Repair: ${diag.repair}',
+            );
+          }
+          // A format spans many lines, so point at the setting inside it.
+          if (diag.location.contains('.') &&
+              field != null &&
+              node.containsKey(field)) {
+            _failAt(node[field]!.sourceName, node.lineOf(field), message);
+          }
+          _fail(node, message);
+        }
+        throw FormatException(
+          '[${diag.rule}] ${diag.location}: ${diag.reason} Repair: ${diag.repair}',
+        );
+      }
+    }
+
+    baseRegistry.validateWorkflow(workflow);
+  }
+
+  /// Returns the mapping a definition path names, such as `steps[id=draft]` or
+  /// `kinds[id=plan].formats[id=plan-v1]`, or null when there is none.
+  YamlMapNode? _definitionNode(String path) {
+    var node = root;
+    for (final segment in path.split('.')) {
+      final match = _definitionSegmentPattern.firstMatch(segment);
+      final list = match == null ? null : node[match[1]!];
+      if (list is! YamlListNode) return null;
+      final found = list.items.whereType<YamlMapNode>().where((item) {
+        final id = item['id'];
+        return id is YamlScalarNode && id.value == match![2];
+      }).firstOrNull;
+      if (found == null) return null;
+      node = found;
+    }
+    return node;
+  }
+
+  /// Returns the deepest node that [path], such as `[1].desk`, reaches inside
+  /// [value]. Keys and IDs may contain dots or brackets, so each step takes the
+  /// longest name in the document that the rest of the path starts with.
+  YamlNode _deepestNode(YamlNode value, String path) {
+    var node = value;
+    var rest = path;
+    while (true) {
+      final children = switch (node) {
+        YamlMapNode(:final entries) => [
+          for (final entry in entries.entries) ('.${entry.key}', entry.value),
+        ],
+        YamlListNode(:final items) => [
+          for (final (index, item) in items.indexed) ...[
+            ('[$index]', item),
+            if (item case YamlMapNode(
+              entries: {'id': YamlScalarNode(value: final String id)},
+            ))
+              ('[id=$id]', item),
+          ],
+        ],
+        _ => const <(String, YamlNode)>[],
+      };
+      (String, YamlNode)? next;
+      for (final child in children) {
+        final name = child.$1;
+        if (rest.startsWith(name) &&
+            (rest.length == name.length || '.['.contains(rest[name.length])) &&
+            (next == null || name.length > next.$1.length)) {
+          next = child;
+        }
+      }
+      if (next == null) return node;
+      node = next.$2;
+      rest = rest.substring(next.$1.length);
+    }
+  }
+
   void validateHandlersAndContracts(
     Workflow workflow,
     _CompiledIntermediate parsed,
@@ -3860,6 +4033,15 @@ class _WorkflowCompiler {
             _fail(
               gnode,
               'Safety check "${check.name}" belongs in transition guards, not gate "${gate.id}".',
+            );
+          }
+          if (core.snapshot == null) {
+            final ownerText = core.moduleId == null
+                ? ''
+                : ' (module "${core.moduleId}")';
+            _fail(
+              gnode,
+              '[modules.invalid_gate_check] Gate "${gate.id}" check "${check.id}" uses "${check.name}"$ownerText which has no snapshot callback.',
             );
           }
           if (check.params.isNotEmpty) {
@@ -3901,7 +4083,7 @@ class _WorkflowCompiler {
         if (core == null) {
           _fail(
             gnode,
-            'Transition "${pt.id}" guard "${guard.id}" references unknown core check "${guard.name}".',
+            '[modules.unknown_check] Transition "${pt.id}" guards entry "${guard.id}" references unknown check "${guard.name}".',
           );
         }
         if (guard.params.isNotEmpty) {
@@ -3910,29 +4092,17 @@ class _WorkflowCompiler {
             'Guard "${guard.id}" ("${guard.name}") accepts no parameters.',
           );
         }
-        if (core.requiresCycleOnSourceStep) {
-          for (final edge in pt.spec.edges) {
-            final fromStep = parsed.stepsById[edge.fromStep];
-            if (fromStep != null && fromStep.spec.cycle == null) {
-              _fail(
-                fromStep.node,
-                'Step "${fromStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
-              );
-            }
-          }
-        }
-        if (core.requiresCycleOnTargetStep) {
-          for (final edge in pt.spec.edges) {
-            final toStepId = edge.toStep;
-            if (toStepId != null) {
-              final toStep = parsed.stepsById[toStepId];
-              if (toStep != null && toStep.spec.cycle == null) {
-                _fail(
-                  toStep.node,
-                  'Step "${toStep.spec.id}" requires a cycle binding for transition "${pt.id}" guard "${guard.id}".',
-                );
-              }
-            }
+        if (core.validateTransitionBinding != null) {
+          final diag = core.validateTransitionBinding!(
+            workflow,
+            pt.spec,
+            guard.id,
+          );
+          if (diag != null) {
+            _fail(
+              gnode,
+              '[${diag.rule}] ${diag.reason} Repair: ${diag.repair}',
+            );
           }
         }
       }

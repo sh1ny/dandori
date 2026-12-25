@@ -1,9 +1,9 @@
 import 'approval.dart';
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph_eval.dart' show matchEdgeForHistoryEvent;
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp _utcTimestampPattern = RegExp(
   r'^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$',
@@ -55,6 +55,13 @@ class ActorPair {
   int get hashCode => Object.hash(person, agent);
 }
 
+/// A replay state value that knows which workflow sources its record was
+/// pinned to, so that a failed reconstruction can name what changed.
+abstract interface class PinnedWorkflowSources {
+  /// The pinned sources in their recorded order, duplicates included.
+  List<({String name, String sha256})> get pinnedWorkflowSources;
+}
+
 class ReplayResult {
   const ReplayResult({
     required this.status,
@@ -66,7 +73,6 @@ class ReplayResult {
     required this.latestPassLocks,
     required this.latestPassReview,
     required this.hasGrantedChildren,
-    this.hasProposalAcceptance = false,
     required this.statusBeforeLatestBlock,
     required this.diagnostics,
     this.currentStatusPosition,
@@ -82,7 +88,6 @@ class ReplayResult {
   final Map<String, String>? latestPassLocks;
   final String? latestPassReview;
   final bool hasGrantedChildren;
-  final bool hasProposalAcceptance;
   final String? statusBeforeLatestBlock;
   final List<Diagnostic> diagnostics;
   final int? currentStatusPosition;
@@ -97,9 +102,13 @@ void assertRecordIntegrity(
   String? planOwner,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   effectiveRegistry.validateWorkflow(codec.workflow);
-  validateRecordFieldsAndShapes(item, codec);
+  validateRecordFieldsAndShapes(
+    item,
+    codec,
+    sectionValidators: effectiveRegistry.sectionValidators,
+  );
   final result = replayRecordHistory(
     item,
     codec,
@@ -118,15 +127,36 @@ ReplayResult inspectRecordIntegrity(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  bool rootLoaded = false,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final location = item.fields['id'] is String
       ? item.fields['id'] as String
       : '<record>';
   try {
     effectiveRegistry.validateWorkflow(codec.workflow);
-    validateRecordFieldsAndShapes(item, codec);
+    validateRecordFieldsAndShapes(
+      item,
+      codec,
+      sectionValidators: effectiveRegistry.sectionValidators,
+    );
+  } on SectionDiagnosticException catch (error) {
+    return ReplayResult(
+      status: item.fields['status'] is String
+          ? item.fields['status'] as String
+          : '',
+      createAuthor: null,
+      lastAuthor: null,
+      hasActiveLocks: false,
+      activeLocks: null,
+      latestPassPosition: null,
+      latestPassLocks: null,
+      latestPassReview: null,
+      hasGrantedChildren: false,
+      statusBeforeLatestBlock: null,
+      diagnostics: [error.diagnostic],
+    );
   } on FormatException catch (error) {
     return ReplayResult(
       status: item.fields['status'] is String
@@ -159,31 +189,34 @@ ReplayResult inspectRecordIntegrity(
     item,
     codec,
     planOwner: planOwner,
+    rootLoaded: rootLoaded,
     registry: effectiveRegistry,
   );
 }
 
 /// Replays the history of a structurally valid [item] using the rules in
-/// [codec.workflow] and [registry].
+/// [codec.workflow] and [registry]. Pass [rootLoaded] once the root of a child
+/// is known, so a missing root owner refuses instead of waiting.
 ReplayResult replayRecordHistory(
   Item item,
   DocumentCodec codec, {
   String? planOwner,
+  bool rootLoaded = false,
   CheckRegistry? registry,
 }) {
-  final effectiveRegistry = registry ?? defaultCheckRegistry;
+  final effectiveRegistry = resolveRegistryForCodec(codec, registry);
   final workflow = codec.workflow;
   effectiveRegistry.validateWorkflow(workflow);
 
   final kindName = item.fields['kind'] as String;
   final kindSpec = workflow.resolveKindForItem(item.fields)!;
   final id = item.fields['id'] as String;
-  final effectiveOwner = kindSpec.hasOwner
-      ? item.fields['owner'] as String
+  // A child's own owner is not its root owner, so a child decoded alone waits.
+  final rootOwner = kindSpec.isRoot
+      ? item.fields['owner'] as String?
       : planOwner;
-  final effectiveAssignee = kindSpec.allowsAssignee
-      ? (item.fields['assignee'] as String?) ?? planOwner
-      : null;
+  final effectiveAssignee = resolveEffectiveAssignee(item.fields, rootOwner);
+  final awaitingRoot = !kindSpec.isRoot && !rootLoaded;
 
   final diagnostics = <Diagnostic>[];
   final rawHistory = (item.fields['history'] as List).cast<Fields>();
@@ -198,7 +231,6 @@ ReplayResult replayRecordHistory(
   Map<String, String>? latestPassLocks;
   String? latestPassReview;
   var hasGrantedChildren = false;
-  var hasProposalAcceptance = false;
   String? statusBeforeLatestBlock;
   var seenNonBootstrapChannel = false;
   final replayState = <String, Object?>{};
@@ -427,8 +459,9 @@ ReplayResult replayRecordHistory(
         role: matchedRule.actor,
         actor: actor,
         createAuthor: createAuthor,
-        planOwner: effectiveOwner,
+        planOwner: rootOwner,
         effectiveAssignee: effectiveAssignee,
+        awaitingRoot: awaitingRoot,
       );
       if (actorError != null) {
         fail(
@@ -469,8 +502,9 @@ ReplayResult replayRecordHistory(
         role: kindSpec.importActor!,
         actor: actor,
         createAuthor: createAuthor,
-        planOwner: effectiveOwner,
+        planOwner: rootOwner,
         effectiveAssignee: effectiveAssignee,
+        awaitingRoot: awaitingRoot,
       );
       if (actorError != null) {
         fail(
@@ -639,8 +673,9 @@ ReplayResult replayRecordHistory(
       role: transition.actor,
       actor: actor,
       createAuthor: createAuthor,
-      planOwner: effectiveOwner,
+      planOwner: rootOwner,
       effectiveAssignee: effectiveAssignee,
+      awaitingRoot: awaitingRoot,
     );
     if (actorError != null) {
       fail(
@@ -715,7 +750,8 @@ ReplayResult replayRecordHistory(
         latestPassPosition: latestPassPosition,
         latestPassLocks: latestPassLocks,
         position: pos,
-        expectedOwner: planOwner,
+        expectedOwner: rootOwner,
+        awaitingRoot: awaitingRoot,
       );
       if (approvalDiag != null) {
         diagnostics.add(approvalDiag);
@@ -744,6 +780,8 @@ ReplayResult replayRecordHistory(
             transition: transition,
             statusEntryPosition: currentStatusPosition,
             state: replayState,
+            statusBeforeLatestBlock: statusBeforeLatestBlock,
+            registry: effectiveRegistry,
           ),
         );
         if (diag != null) {
@@ -765,9 +803,6 @@ ReplayResult replayRecordHistory(
 
     if (transition.recordsAuthorship) {
       lastAuthor = actor;
-    }
-    if (transition.grantsChildren) {
-      hasProposalAcceptance = true;
     }
     if (transition.grantsChildren ||
         (kindSpec.isRoot && kindSpec.canHaveChildrenIn.contains(to))) {
@@ -852,18 +887,17 @@ ReplayResult replayRecordHistory(
         }
       }
 
-      final questionsSpec = kindSpec.openQuestionsSection;
-      if (questionsSpec != null) {
-        final hasBlocking = validateOpenQuestions(
-          item.sections[questionsSpec.name]!,
+      for (final lockedCheck in effectiveRegistry.lockedRecordChecks) {
+        final diag = lockedCheck(
+          LockedRecordCheckContext(
+            id: id,
+            item: item,
+            kindSpec: kindSpec,
+            codec: codec,
+          ),
         );
-        if (hasBlocking) {
-          fail(
-            'digests.blocking_questions',
-            'A locked record cannot contain blocking open questions.',
-            'Revise, resolve all blocking questions, and obtain a fresh pass.',
-            field: questionsSpec.name,
-          );
+        if (diag != null) {
+          diagnostics.add(diag);
         }
       }
     } else if (item.fields.containsKey('locks')) {
@@ -886,7 +920,6 @@ ReplayResult replayRecordHistory(
     latestPassLocks: latestPassLocks,
     latestPassReview: latestPassReview,
     hasGrantedChildren: hasGrantedChildren,
-    hasProposalAcceptance: hasProposalAcceptance,
     statusBeforeLatestBlock: statusBeforeLatestBlock,
     diagnostics: List<Diagnostic>.unmodifiable(diagnostics),
     currentStatusPosition: currentStatusPosition,
@@ -1068,55 +1101,77 @@ bool _isValidDesignBlockSectionName(KindSpec kindSpec, String section) {
   return designKeyPattern.hasMatch(key);
 }
 
-/// Checks whether [actor] satisfies [role].
+/// Resolves the person assigned to a record: its explicit assignee, then its own
+/// owner, then [rootOwner]. Guidance, live writes and replay share this rule.
 ///
-/// During single-record decoding (such as `decodeMarkdown` on a work item),
-/// [planOwner] is null because the owning root record is not yet loaded;
-/// similarly [effectiveAssignee] is null when no explicit `assignee` field is
-/// set on the item. Those cross-record checks are intentionally deferred until
-/// graph validation replays the record with the resolved root owner.
+/// The codec refuses either field on a kind that does not allow it. The result
+/// is null when the root record is not loaded yet, or has no owner.
+String? resolveEffectiveAssignee(Fields fields, String? rootOwner) =>
+    (fields['assignee'] ?? fields['owner'] ?? rootOwner) as String?;
+
+/// Checks whether [actor] satisfies the identity bound to [role]. Live writes
+/// and replay share this decision.
+///
+/// When a child record is decoded alone, [planOwner] is null because the root
+/// record is not loaded, even if the child stores an owner of its own.
+/// [effectiveAssignee] is null then too, unless the child names an assignee or
+/// owner. [awaitingRoot] defers those checks until graph validation. Once the
+/// root is loaded, an owner or assignee that does not exist refuses everyone.
 String? checkActorRole({
-  required ActorRole role,
+  required ActingRole role,
   required ActorPair actor,
   required ActorPair? createAuthor,
   required String? planOwner,
   required String? effectiveAssignee,
+  bool awaitingRoot = false,
 }) {
-  switch (role) {
-    case ActorRole.author:
+  final pair = '(${actor.person}, ${actor.agent})';
+  switch (role.identity) {
+    case ActorIdentity.any:
       return null;
-    case ActorRole.creator:
+    case ActorIdentity.creatorPair:
       if (createAuthor != null && actor != createAuthor) {
-        return 'actor (${actor.person}, ${actor.agent}) is not the item author (${createAuthor.person}, ${createAuthor.agent}).';
+        return 'actor $pair is not the item ${role.label} (${createAuthor.person}, ${createAuthor.agent}).';
       }
       return null;
-    case ActorRole.reviewer:
-      return null;
-    case ActorRole.directPerson:
+    case ActorIdentity.directPerson:
       if (actor.agent != null) {
         return 'this action must be performed directly by a person (agent: null).';
       }
       return null;
-    case ActorRole.owner:
+    case ActorIdentity.rootOwner:
       if (actor.agent != null) {
-        return 'owner actions require agent to be null.';
+        return '${role.label} actions require agent to be null.';
       }
-      if (planOwner != null && actor.person != planOwner) {
-        return 'person "${actor.person}" is not the owner "$planOwner".';
+      if (planOwner == null) {
+        return awaitingRoot ? null : 'the root record has no ${role.label}.';
       }
-      return null;
-    case ActorRole.assignee:
-      if (effectiveAssignee != null && actor.person != effectiveAssignee) {
-        return 'person "${actor.person}" is not the effective assignee "$effectiveAssignee".';
+      if (actor.person != planOwner) {
+        return 'person "${actor.person}" is not the ${role.label} "$planOwner".';
       }
       return null;
-    case ActorRole.authorOrOwner:
-      final isAuthor = createAuthor != null && actor == createAuthor;
+    case ActorIdentity.effectiveAssignee:
+      if (effectiveAssignee == null) {
+        return awaitingRoot
+            ? null
+            : 'the record has no effective ${role.label}.';
+      }
+      if (actor.person != effectiveAssignee) {
+        return 'person "${actor.person}" is not the effective ${role.label} "$effectiveAssignee".';
+      }
+      return null;
+    case ActorIdentity.creatorOrOwner:
+      final isCreator = createAuthor != null && actor == createAuthor;
       final isOwner =
           actor.agent == null &&
-          (planOwner == null || actor.person == planOwner);
-      if (!isAuthor && !isOwner) {
-        return 'actor (${actor.person}, ${actor.agent}) is neither the author nor the owner "$planOwner".';
+          (planOwner == null ? awaitingRoot : actor.person == planOwner);
+      if (!isCreator && !isOwner) {
+        final ending = planOwner != null
+            ? ' "$planOwner".'
+            : awaitingRoot
+            ? '.'
+            : ': the root record has no owner.';
+        return 'actor $pair ${role.neitherText}$ending';
       }
       return null;
   }

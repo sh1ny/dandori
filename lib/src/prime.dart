@@ -1,21 +1,27 @@
 import 'dart:convert';
 
-import 'checks.dart';
 import 'codec.dart';
+import 'core/checks.dart';
+import 'core/modules.dart';
 import 'discovery.dart'
     show
         ActiveReadOption,
+        ModuleProjectionException,
         NextTransitionCandidate,
         RequiredInputSpec,
-        actorRoleAllowsAgent,
-        actorRoleLabel,
+        appendPlainModuleDescriptions,
+        applyModuleDescriptions,
+        approvalChannelArguments,
+        approvalRefPlaceholder,
         buildStepSkillPayload,
+        describeCreator,
+        safeShellTokenPattern,
         selectNextGuidanceChoice;
 import 'graph.dart';
 import 'integrity.dart';
 import 'store.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 /// Stable rule IDs emitted by `dandori prime`.
 const List<String> primeRuleIds = [
@@ -24,7 +30,6 @@ const List<String> primeRuleIds = [
   'no_manual_edits_or_seals',
   'identify_delegated_writes',
   'follow_skill_and_checks',
-  'seek_independent_review',
   'stop_on_refusal',
   'never_act_for_person_only',
   'reads_are_not_approval',
@@ -40,8 +45,6 @@ const Map<String, String> _primeRuleDescriptions = {
       'Pass --person <NAME> and your own --agent <AGENT> on delegated writes.',
   'follow_skill_and_checks':
       'Follow the indicated step skill and workflow checks.',
-  'seek_independent_review':
-      'Seek an independent reviewer; never review or pass your own work.',
   'stop_on_refusal':
       'Stop and report refusals to the person instead of bypassing them.',
   'never_act_for_person_only': 'Never run or confirm a person-only decision; hand the command to the person.',
@@ -63,8 +66,6 @@ const Set<String> _isolatedReleaseRules = {
   'release.pending',
   'graph.missing_released_child',
 };
-
-final RegExp _safeShellTokenPattern = RegExp(r'^[A-Za-z0-9_./:@=+-]+$');
 
 /// Runs `dandori prime` from a single workflow configuration and at most one
 /// read-only `Store.locked` snapshot.
@@ -89,17 +90,26 @@ Future<Result> runPrime({
     'rootKinds': rootKinds,
   };
 
+  final List<({String id, String text})> effectiveRules;
+  try {
+    effectiveRules = _resolvePrimeRules(workflow, registry);
+  } on ModuleProjectionException catch (error) {
+    return _primeErrors(code: 1, json: json, diagnostics: [error.diagnostic]);
+  }
+
   if (store == null) {
     return _formatPrimeResult(
       storeState: 'absent',
       person: person,
       personSource: personSource,
+      rules: effectiveRules,
       restrictedActions: restrictedActions,
       createGuidance: createGuidance,
       warnings: warnings,
       agent: const [],
       personOnly: const [],
       waiting: const [],
+      registry: registry,
       json: json,
       session: session,
     );
@@ -172,7 +182,23 @@ Future<Result> runPrime({
       continue;
     }
 
-    final routed = _projectLiveItem(graph: graph, id: id, person: person);
+    final routed = _projectLiveItem(
+      graph: graph,
+      id: id,
+      person: person,
+      plainRow: json ? null : baseRow,
+    );
+    try {
+      applyModuleDescriptions(
+        payload: routed.next,
+        graph: graph,
+        item: stored.item,
+        id: id,
+        target: ModuleTarget.prime,
+      );
+    } on ModuleProjectionException catch (error) {
+      return _primeErrors(code: 1, json: json, diagnostics: [error.diagnostic]);
+    }
     final fullRow = {...baseRow, 'next': routed.next};
     switch (routed.group) {
       case _PrimeGroup.agent:
@@ -188,12 +214,14 @@ Future<Result> runPrime({
     storeState: 'present',
     person: person,
     personSource: personSource,
+    rules: effectiveRules,
     restrictedActions: restrictedActions,
     createGuidance: createGuidance,
     warnings: warnings,
     agent: agent,
     personOnly: personOnly,
     waiting: waiting,
+    registry: registry,
     json: json,
     session: session,
   );
@@ -205,6 +233,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
   required GraphSnapshot graph,
   required String id,
   required String? person,
+  required Map<String, Object?>? plainRow,
 }) {
   final stored = graph.byId[id]!;
   final kindSpec = graph.kindOf(id);
@@ -216,12 +245,13 @@ enum _PrimeGroup { agent, personOnly, waiting }
     final primary = choice.activeReads.first;
     final argv = _buildReadArgv(id, primary);
     final missingInputs = <Map<String, Object?>>[
-      if (primary.reviewerRoles.length > 1 && primary.reviewerOption != null)
+      if (primary.choiceValues.length > 1 && primary.choiceOption != null)
         {
-          'field': primary.reviewerOption,
-          'option': '--${primary.reviewerOption}',
-          'placeholder': '<role>',
-          'choices': primary.reviewerRoles,
+          'field': primary.choiceOption,
+          'option': '--${primary.choiceOption}',
+          'placeholder':
+              primary.choicePlaceholder ?? '<${primary.choiceOption}>',
+          'choices': primary.choiceValues,
         },
     ];
     return (
@@ -230,14 +260,12 @@ enum _PrimeGroup { agent, personOnly, waiting }
         'mode': 'read',
         'command': primary.command,
         'argv': argv,
-        'actorRole': 'reviewer',
+        'actorRole': primary.actorRole,
         'requiredPerson': null,
         'requiredAgent': null,
         'terminal': false,
         'missingInputs': missingInputs,
         'diagnosticCodes': const <String>[],
-        if (primary.reviewerRoles.isNotEmpty)
-          'reviewers': primary.reviewerRoles,
         if (choice.activeReads.length > 1)
           'alternatives': [
             for (final alt in choice.activeReads.skip(1))
@@ -250,12 +278,25 @@ enum _PrimeGroup { agent, personOnly, waiting }
   // 2. Otherwise consider the first viable suggested outgoing transition.
   final viable = choice.firstViable;
   if (viable != null) {
-    return _routeViableTransition(
+    plainRow?['creator'] = graph.exactCreatorFor(id, viable.transition);
+    final route = _routeViableTransition(
       graph: graph,
       id: id,
       revision: stored.revision,
       candidate: viable,
       person: person,
+    );
+    final warning = viable.undeclaredRead;
+    if (warning == null) return route;
+    // A reason explains the first code, so it stays out behind another one.
+    final codes = route.next['diagnosticCodes'] as List;
+    return (
+      group: route.group,
+      next: {
+        ...route.next,
+        'diagnosticCodes': [...codes, warning.rule],
+        if (codes.isEmpty) 'reason': warning.reason,
+      },
     );
   }
 
@@ -271,7 +312,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
           'mode': 'waiting',
           'command': 'show',
           'argv': [id],
-          'actorRole': 'author',
+          'actorRole': graph.workflow.createRole?.label,
           'requiredPerson': null,
           'requiredAgent': null,
           'terminal': false,
@@ -309,7 +350,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
           '--agent',
           '<agent>',
         ],
-        'actorRole': 'author',
+        'actorRole': graph.workflow.createRole?.label,
         'requiredPerson': person,
         'requiredAgent': null,
         'terminal': false,
@@ -343,7 +384,7 @@ enum _PrimeGroup { agent, personOnly, waiting }
       'command': 'show',
       'argv': [id],
       'actorRole': firstBlocked != null
-          ? actorRoleLabel(firstBlocked.transition.actor)
+          ? firstBlocked.transition.actor.label
           : null,
       'requiredPerson': null,
       'requiredAgent': null,
@@ -363,11 +404,11 @@ enum _PrimeGroup { agent, personOnly, waiting }
 }
 
 List<String> _buildReadArgv(String id, ActiveReadOption option) {
-  if (option.reviewerRoles.isNotEmpty && option.reviewerOption != null) {
-    final roleArg = option.reviewerRoles.length == 1
-        ? option.reviewerRoles.single
-        : '<role>';
-    return [id, '--${option.reviewerOption}', roleArg, '--json'];
+  if (option.choiceValues.isNotEmpty && option.choiceOption != null) {
+    final roleArg = option.choiceValues.length == 1
+        ? option.choiceValues.single
+        : (option.choicePlaceholder ?? '<${option.choiceOption}>');
+    return [id, '--${option.choiceOption}', roleArg, '--json'];
   }
   return [id, '--json'];
 }
@@ -381,24 +422,39 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
 }) {
   final transition = candidate.transition;
   final role = transition.actor;
-  final allowsAgent = actorRoleAllowsAgent(role);
+  final allowsAgent = role.identity.allowsAgent;
   final hasApprovals = transition.approvals.isNotEmpty;
   final needsTerminal = candidate.needsTerminal;
   final planOwner = graph.effectiveOwnerOf(id);
   final effectiveAssignee = graph.effectiveAssigneeOf(id);
   final createAuthor = graph.replays[id]?.createAuthor;
   final missingInputs = _formatRequiredInputs(candidate.requiredInputs);
+  final exactCreator = graph.exactCreatorFor(id, transition);
 
   // Direct-only or approval/terminal-gated transitions always belong in personOnly.
   if (!allowsAgent || needsTerminal || hasApprovals) {
-    final String? requiredPerson = switch (role) {
-      ActorRole.owner => planOwner,
-      ActorRole.assignee => effectiveAssignee,
-      ActorRole.creator => createAuthor?.person,
-      ActorRole.authorOrOwner => planOwner,
-      ActorRole.directPerson ||
-      ActorRole.author ||
-      ActorRole.reviewer => person,
+    final channel = graph.hintedChannelFor(id, transition);
+    final inspect = <String, Object?>{
+      if (hasApprovals)
+        'inspect': {
+          'command': 'approval-request',
+          'argv': [
+            id,
+            if (channel != null) ...['--approval-channel', channel],
+          ],
+        },
+    };
+    if (exactCreator != null && exactCreator.agent != null) {
+      final waiting = _waitingForCreator(id, role, exactCreator);
+      return (group: waiting.group, next: {...waiting.next, ...inspect});
+    }
+    final String? requiredPerson = switch (role.identity) {
+      ActorIdentity.rootOwner => planOwner,
+      ActorIdentity.creatorOrOwner => planOwner ?? exactCreator?.person,
+      ActorIdentity.effectiveAssignee => effectiveAssignee,
+      ActorIdentity.creatorPair => createAuthor?.person,
+      ActorIdentity.any || ActorIdentity.directPerson =>
+        graph.terminalApproverFor(id, transition) ?? person,
     };
     final argv = <String>[
       id,
@@ -411,6 +467,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
           '--${input.cliOption}',
           input.placeholder ?? input.field.toUpperCase(),
         ],
+      if (channel != null) ...approvalChannelArguments(channel),
     ];
     return (
       group: _PrimeGroup.personOnly,
@@ -418,23 +475,27 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
         'mode': candidate.conditional ? 'conditional_handoff' : 'handoff',
         'command': transition.action,
         'argv': argv,
-        'actorRole': actorRoleLabel(role),
+        'actorRole': role.label,
         'requiredPerson': requiredPerson,
         'requiredAgent': null,
         'terminal': needsTerminal,
-        'missingInputs': missingInputs,
+        'missingInputs': [
+          ...missingInputs,
+          if (channel != null)
+            {
+              'field': 'approval-ref',
+              'option': '--approval-ref',
+              'placeholder': approvalRefPlaceholder,
+            },
+        ],
         'diagnosticCodes': const <String>[],
-        if (hasApprovals)
-          'inspect': {
-            'command': 'approval-request',
-            'argv': [id],
-          },
+        ...inspect,
       },
     );
   }
 
   // Exact creator pair: never suggest changing agent identity to impersonate.
-  if (role == ActorRole.creator) {
+  if (role.identity == ActorIdentity.creatorPair || exactCreator != null) {
     if (createAuthor != null) {
       if (createAuthor.agent == null && person == createAuthor.person) {
         return (
@@ -454,7 +515,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
                   input.placeholder ?? input.field.toUpperCase(),
                 ],
             ],
-            'actorRole': actorRoleLabel(role),
+            'actorRole': role.label,
             'requiredPerson': createAuthor.person,
             'requiredAgent': null,
             'terminal': false,
@@ -463,25 +524,12 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
           },
         );
       }
-      return (
-        group: _PrimeGroup.waiting,
-        next: {
-          'mode': 'waiting',
-          'command': 'show',
-          'argv': [id],
-          'actorRole': actorRoleLabel(role),
-          'requiredPerson': createAuthor.person,
-          'requiredAgent': createAuthor.agent,
-          'terminal': false,
-          'missingInputs': const <Object?>[],
-          'diagnosticCodes': const ['actor.creator_required'],
-        },
-      );
+      return _waitingForCreator(id, role, createAuthor);
     }
   }
 
-  // Author or owner: preserve creator route and direct owner alternative.
-  if (role == ActorRole.authorOrOwner) {
+  // Creator or root owner: keep the creator route and the direct owner route.
+  if (role.identity == ActorIdentity.creatorOrOwner) {
     if (person == null) {
       return _waitingForIdentity(id, role, requiredPerson: planOwner);
     }
@@ -505,7 +553,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
                 input.placeholder ?? input.field.toUpperCase(),
               ],
           ],
-          'actorRole': actorRoleLabel(role),
+          'actorRole': role.label,
           'requiredPerson': person,
           'requiredAgent': null,
           'terminal': false,
@@ -532,7 +580,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
                 input.placeholder ?? input.field.toUpperCase(),
               ],
           ],
-          'actorRole': actorRoleLabel(role),
+          'actorRole': role.label,
           'requiredPerson': planOwner,
           'requiredAgent': null,
           'terminal': false,
@@ -547,18 +595,18 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
         'mode': 'waiting',
         'command': 'show',
         'argv': [id],
-        'actorRole': actorRoleLabel(role),
+        'actorRole': role.label,
         'requiredPerson': createAuthor?.person ?? planOwner,
         'requiredAgent': createAuthor?.agent,
         'terminal': false,
         'missingInputs': const <Object?>[],
-        'diagnosticCodes': const ['actor.author_or_owner_required'],
+        'diagnosticCodes': [role.mismatchCode],
       },
     );
   }
 
-  // Assignee role: must match effective assignee.
-  if (role == ActorRole.assignee) {
+  // The person must match the effective assignee.
+  if (role.identity == ActorIdentity.effectiveAssignee) {
     if (person == null) {
       return _waitingForIdentity(id, role, requiredPerson: effectiveAssignee);
     }
@@ -569,17 +617,17 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
           'mode': 'waiting',
           'command': 'show',
           'argv': [id],
-          'actorRole': actorRoleLabel(role),
+          'actorRole': role.label,
           'requiredPerson': effectiveAssignee,
           'requiredAgent': null,
           'terminal': false,
           'missingInputs': const <Object?>[],
-          'diagnosticCodes': const ['actor.different_assignee'],
+          'diagnosticCodes': [role.mismatchCode],
         },
       );
     }
   } else {
-    // Author / reviewer roles require a known person for delegated writes.
+    // Any actor may write, but a delegated write needs a known person.
     if (person == null) {
       return _waitingForIdentity(id, role);
     }
@@ -605,8 +653,10 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
       'mode': candidate.conditional ? 'conditional_delegated' : 'delegated',
       'command': transition.action,
       'argv': argv,
-      'actorRole': actorRoleLabel(role),
-      'requiredPerson': role == ActorRole.assignee ? effectiveAssignee : null,
+      'actorRole': role.label,
+      'requiredPerson': role.identity == ActorIdentity.effectiveAssignee
+          ? effectiveAssignee
+          : null,
       'requiredAgent': null,
       'terminal': false,
       'missingInputs': [
@@ -618,9 +668,28 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
   );
 }
 
+({_PrimeGroup group, Map<String, Object?> next}) _waitingForCreator(
+  String id,
+  ActingRole role,
+  ActorPair creator,
+) => (
+  group: _PrimeGroup.waiting,
+  next: {
+    'mode': 'waiting',
+    'command': 'show',
+    'argv': [id],
+    'actorRole': role.label,
+    'requiredPerson': creator.person,
+    'requiredAgent': creator.agent,
+    'terminal': false,
+    'missingInputs': const <Object?>[],
+    'diagnosticCodes': [role.mismatchCode],
+  },
+);
+
 ({_PrimeGroup group, Map<String, Object?> next}) _waitingForIdentity(
   String id,
-  ActorRole role, {
+  ActingRole role, {
   String? requiredPerson,
 }) => (
   group: _PrimeGroup.waiting,
@@ -628,7 +697,7 @@ List<String> _buildReadArgv(String id, ActiveReadOption option) {
     'mode': 'waiting',
     'command': 'show',
     'argv': [id],
-    'actorRole': actorRoleLabel(role),
+    'actorRole': role.label,
     'requiredPerson': requiredPerson,
     'requiredAgent': null,
     'terminal': false,
@@ -663,20 +732,20 @@ List<Map<String, Object?>> _deriveRestrictedActions(
     required String kind,
     required int format,
     required List<String> from,
-    required ActorRole actor,
+    required ActingRole actor,
     required List<String> approvalChannels,
     required bool terminal,
   }) {
     final key =
-        '$command|$kind|$format|${from.join(',')}|${actor.name}|${approvalChannels.join(',')}|$terminal';
+        '$command|$kind|$format|${from.join(',')}|${actor.id}|${approvalChannels.join(',')}|$terminal';
     if (!seen.add(key)) return;
     restricted.add({
       'command': command,
       'kind': kind,
       'format': format,
       'from': from,
-      'actor': actorRoleLabel(actor),
-      'allowsAgent': actorRoleAllowsAgent(actor),
+      'actor': actor.label,
+      'allowsAgent': actor.identity.allowsAgent,
       'terminal': terminal,
       'approvalChannels': approvalChannels,
     });
@@ -686,7 +755,7 @@ List<Map<String, Object?>> _deriveRestrictedActions(
     for (final spec in workflow.allKindVersions(kindName)) {
       final formatNum = spec.formatNumber ?? workflow.formatVersion;
       for (final transition in spec.effectiveTransitions) {
-        final allowsAgent = actorRoleAllowsAgent(transition.actor);
+        final allowsAgent = transition.actor.identity.allowsAgent;
         final requiresApproval = transition.approvals.isNotEmpty;
         if (!allowsAgent || requiresApproval) {
           final terminal = _transitionRequiresTerminal(transition, workflow);
@@ -703,7 +772,7 @@ List<Map<String, Object?>> _deriveRestrictedActions(
       }
       if (spec.importableStatuses.isNotEmpty &&
           spec.importActor != null &&
-          !actorRoleAllowsAgent(spec.importActor!)) {
+          !spec.importActor!.identity.allowsAgent) {
         addEntry(
           command: workflow.importAction,
           kind: spec.name,
@@ -715,7 +784,7 @@ List<Map<String, Object?>> _deriveRestrictedActions(
         );
       }
       for (final editRule in spec.editRules) {
-        if (!actorRoleAllowsAgent(editRule.actor)) {
+        if (!editRule.actor.identity.allowsAgent) {
           addEntry(
             command: workflow.editAction,
             kind: spec.name,
@@ -742,24 +811,73 @@ bool _transitionRequiresTerminal(TransitionSpec transition, Workflow workflow) {
   return false;
 }
 
+List<({String id, String text})> _resolvePrimeRules(
+  Workflow workflow,
+  CheckRegistry registry,
+) {
+  final result = <({String id, String text})>[
+    for (final id in primeRuleIds) (id: id, text: _primeRuleDescriptions[id]!),
+  ];
+  if (registry.primeRules.isEmpty) return result;
+  final byAnchor = <String, List<({String id, String text})>>{};
+  for (final rule in registry.primeRules) {
+    final bool matched;
+    try {
+      matched = rule.applies(workflow);
+    } catch (error) {
+      throw ModuleProjectionException(
+        Diagnostic(
+          location: ModuleTarget.prime.name,
+          field: rule.id,
+          rule: 'modules.projection_failed',
+          reason:
+              'Module "${rule.moduleId}" prime rule "${rule.id}" failed for target "${ModuleTarget.prime.name}": $error',
+          repair: moduleCallbackRepair(
+            error,
+            'Fix the module prime rule predicate.',
+          ),
+        ),
+      );
+    }
+    if (!matched) continue;
+    byAnchor.putIfAbsent(rule.after, () => <({String id, String text})>[]).add((
+      id: rule.id,
+      text: rule.text,
+    ));
+  }
+  if (byAnchor.isEmpty) return result;
+  final ordered = <({String id, String text})>[];
+  for (final base in result) {
+    ordered.add(base);
+    final added = byAnchor[base.id];
+    if (added != null) {
+      ordered.addAll(added);
+    }
+  }
+  return ordered;
+}
+
 Result _formatPrimeResult({
   required String storeState,
   required String? person,
   required String personSource,
+  required List<({String id, String text})> rules,
   required List<Map<String, Object?>> restrictedActions,
   required Map<String, Object?> createGuidance,
   required List<Diagnostic> warnings,
   required List<Map<String, Object?>> agent,
   required List<Map<String, Object?>> personOnly,
   required List<Map<String, Object?>> waiting,
+  required CheckRegistry registry,
   required bool json,
   required bool session,
 }) {
+  final ruleIds = [for (final r in rules) r.id];
   final data = <String, Object?>{
     'store': storeState,
     'person': person,
     'personSource': personSource,
-    'rules': primeRuleIds,
+    'rules': ruleIds,
     'restrictedActions': restrictedActions,
     'createGuidance': createGuidance,
     if (warnings.isNotEmpty) 'warnings': [for (final w in warnings) w.toJson()],
@@ -784,6 +902,7 @@ Result _formatPrimeResult({
         storeState: storeState,
         person: person,
         personSource: personSource,
+        ruleIds: ruleIds,
         createGuidance: createGuidance,
         agent: agent,
         personOnly: personOnly,
@@ -810,8 +929,8 @@ Result _formatPrimeResult({
   }
 
   buffer.writeln('Rules:');
-  for (final id in primeRuleIds) {
-    buffer.writeln('- [$id] ${_primeRuleDescriptions[id]}');
+  for (final rule in rules) {
+    buffer.writeln('- [${rule.id}] ${rule.text}');
   }
 
   if (restrictedActions.isNotEmpty) {
@@ -844,6 +963,10 @@ Result _formatPrimeResult({
       final next = row['next'] as Map<String, Object?>;
       final command = next['command'] as String?;
       final argv = (next['argv'] as List).cast<String>();
+      if (row['creator'] case final ActorPair creator) {
+        final who = _escapeControls(describeCreator(creator));
+        buffer.writeln('  Actor: ${next['actorRole']} only ($who)');
+      }
       final inspect = next['inspect'] as Map<String, Object?>?;
       if (inspect != null) {
         final inspectCmd = inspect['command'] as String;
@@ -859,6 +982,12 @@ Result _formatPrimeResult({
           '  Next (${next['mode']}): ${next['reason'] ?? 'unavailable'}',
         );
       }
+      appendPlainModuleDescriptions(
+        buffer: buffer,
+        payload: next,
+        descriptions: registry.descriptionsFor(ModuleTarget.prime),
+        indent: '  ',
+      );
     }
   }
 
@@ -879,8 +1008,8 @@ Result _formatPrimeResult({
 
 String _renderCommand(String command, List<String> argv) {
   final allSafe =
-      _safeShellTokenPattern.hasMatch(command) &&
-      argv.every(_safeShellTokenPattern.hasMatch);
+      safeShellTokenPattern.hasMatch(command) &&
+      argv.every(safeShellTokenPattern.hasMatch);
   if (allSafe) {
     return argv.isEmpty
         ? 'dandori $command'
@@ -890,7 +1019,7 @@ String _renderCommand(String command, List<String> argv) {
 }
 
 String _formatSafeValue(String value) =>
-    _safeShellTokenPattern.hasMatch(value) ? value : jsonEncode(value);
+    safeShellTokenPattern.hasMatch(value) ? value : jsonEncode(value);
 
 String _escapeControls(String value) {
   final buffer = StringBuffer();
@@ -910,7 +1039,7 @@ String _sanitizeSessionToken(String value, {int maxRunes = 48}) {
   final truncated = escaped.runes.length <= maxRunes
       ? escaped
       : '${String.fromCharCodes(escaped.runes.take(maxRunes))}...';
-  return _safeShellTokenPattern.hasMatch(truncated)
+  return safeShellTokenPattern.hasMatch(truncated)
       ? truncated
       : jsonEncode(truncated);
 }
@@ -925,6 +1054,7 @@ String _renderSessionBrief({
   required String storeState,
   required String? person,
   required String personSource,
+  required List<String> ruleIds,
   required Map<String, Object?> createGuidance,
   required List<Map<String, Object?>> agent,
   required List<Map<String, Object?>> personOnly,
@@ -937,7 +1067,7 @@ String _renderSessionBrief({
     'Dandori session briefing',
     'Store: $storeState',
     personLine,
-    'Rules: ${primeRuleIds.join(', ')}',
+    'Rules: ${ruleIds.join(', ')}',
     'Counts: agent=${agent.length} personOnly=${personOnly.length} waiting=${waiting.length}',
   ];
 

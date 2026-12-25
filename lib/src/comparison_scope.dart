@@ -6,12 +6,13 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'configuration.dart';
+import 'core/configuration_types.dart';
 import 'integrity.dart';
 import 'store.dart'
     show storeDirName, storeIndexFileName, storeLockFileName, storePlansDirName;
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
+import 'modules/default/review_config.dart';
 
 const int _maxDiffEditDistance = 4000;
 const String _excludedPlansPrefix = '$storeDirName/$storePlansDirName/';
@@ -478,7 +479,7 @@ Future<({TreeComparisonResult? result, Diagnostic? error})> _compareCodeTrees({
     int rankOfLevel(String levelId) =>
         effectiveLevelRanks[levelId] ?? maxRuleRank;
 
-    for (final rule in raiseRules ?? workflow.raiseRules) {
+    for (final rule in raiseRules ?? raiseRulesOf(workflow)) {
       final ruleRank = rankOfLevel(rule.level);
       switch (rule.kind) {
         case 'changedLines':
@@ -1000,22 +1001,26 @@ Future<({CitationLookup? lookup, Diagnostic? error})> verdictCitations({
 }
 
 /// Verifies that live repository HEAD equals [candidate] exactly without
-/// reviewed-tree fallback.
+/// reviewed-tree fallback. Errors name [field], and a mismatch uses
+/// [mismatchRepair] when given.
 Future<Diagnostic?> verifyExactCheckout({
   required ComparisonSource comparison,
   required String id,
   required String candidate,
+  String field = 'report',
+  String? mismatchRepair,
 }) async {
   try {
     final currentHead = await comparison.head();
     if (currentHead != candidate) {
       return Diagnostic(
         location: id,
-        field: 'report',
+        field: field,
         rule: 'code_review.head_mismatch',
         reason:
             'Repository HEAD "$currentHead" does not match candidate "$candidate".',
         repair:
+            mismatchRepair ??
             'Check out "$candidate" or withdraw and resubmit before accepting.',
       );
     }
@@ -1023,7 +1028,7 @@ Future<Diagnostic?> verifyExactCheckout({
   } on FormatException catch (error) {
     return Diagnostic(
       location: id,
-      field: 'report',
+      field: field,
       rule: 'code_review.git_error',
       reason: error.message,
       repair: 'Ensure repository HEAD is readable and retry.',

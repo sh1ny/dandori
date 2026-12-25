@@ -50,7 +50,7 @@ Read the files at the revision being documented. If help, implementation and an 
 | --- | --- |
 | Installation and build output | `pubspec.yaml`, `mise.toml`, `tool/build_native.dart`. The source route uses `mise run setup` and `mise run build`, producing `build/dandori` or `build/dandori.exe`. Do not describe a package install. `pubspec.yaml` sets `publish_to: none`. |
 | Commands and results | Start at `bin/dandori.dart`. Check host flags and project discovery in `lib/src/cli.dart`, skill installation in `lib/src/setup.dart`, and help and dispatch in `lib/src/engine.dart`. Compare actual output with `lib/src/discovery.dart` and the relevant handler. |
-| Default workflow | Read `lib/workflows/default.yaml`, following each kind's `createFormat` to its layout and transitions. Check review and evidence rules in `lib/src/review.dart`, `lib/src/code_review.dart` and `lib/src/approval.dart`. Read the bound instructions in `lib/workflows/skills/`. |
+| Default workflow | Read `lib/workflows/default.yaml`, following each kind's `createFormat` to its layout and transitions. Check review and evidence rules in `lib/src/modules/default/plan_review_packet.dart`, `lib/src/modules/default/plan_review_verdict.dart`, `lib/src/code_review.dart` and `lib/src/approval.dart`. Read the bound instructions in `lib/workflows/skills/`. |
 | Custom settings | Check `lib/workflows/schema-v1.yaml` for defaults, then `lib/src/yaml_subset.dart`, `lib/src/workflow_loader.dart` and `lib/src/workflow_patches.dart` for what the loader accepts. Check external calls in `lib/src/plugin_transport.dart`. |
 
 ### Verify examples with the real CLI

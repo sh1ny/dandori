@@ -13,11 +13,14 @@ import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'release.dart';
-import 'review.dart';
 import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
+import 'modules/default/cycles.dart';
+import 'modules/default/proposal_policy.dart';
+import 'modules/default/review_config.dart';
+import 'modules/default/verdict_role.dart' show VerdictRole;
 
 const String codeReviewStateKey = 'codeReview';
 
@@ -96,6 +99,9 @@ class CodeReviewReplayState {
   bool hasSubmitted = false;
   bool codeAccepted = false;
 
+  /// Set once a submission entered a step that earlier versions refused.
+  bool leftOldTarget = false;
+
   CodeReviewReplayState copy() {
     final clone = CodeReviewReplayState()
       ..pinnedBase = pinnedBase
@@ -116,7 +122,8 @@ class CodeReviewReplayState {
       ..currentRound = currentRound
       ..batchRound = batchRound
       ..hasSubmitted = hasSubmitted
-      ..codeAccepted = codeAccepted;
+      ..codeAccepted = codeAccepted
+      ..leftOldTarget = leftOldTarget;
     for (final entry in openBlockersByRole.entries) {
       clone.openBlockersByRole[entry.key] = List<Fields>.from(entry.value);
     }
@@ -217,7 +224,7 @@ StepSpec? _codeReviewStepForKind(
     if (byId != null) return byId;
   }
   for (final step in kindSpec.stepsByStatus.values) {
-    if (step.release != null) return step;
+    if (stepReleaseOf(workflow, step.id) != null) return step;
   }
   return null;
 }
@@ -229,9 +236,9 @@ StepSpec? _codeReviewStepForKind(
 }) {
   final policy = state?.pinnedPolicy;
   final reviewStep = _codeReviewStepForKind(workflow, kindSpec, policy);
-  final cycleLegacy = reviewStep?.cycle == null
+  final cycleLegacy = reviewStep == null
       ? null
-      : workflow.reviewCycles[reviewStep!.cycle!]?.legacyRounds;
+      : stepLegacyRoundsOf(workflow, reviewStep.id);
   final int? roundLimit;
   if (policy != null && policy.containsKey('roundLimit')) {
     final raw = policy['roundLimit'];
@@ -241,7 +248,9 @@ StepSpec? _codeReviewStepForKind(
   }
   final String? release = (policy != null && policy['release'] is String)
       ? policy['release'] as String
-      : reviewStep?.release;
+      : reviewStep == null
+      ? null
+      : stepReleaseOf(workflow, reviewStep.id);
   return (roundLimit: roundLimit, release: release);
 }
 
@@ -348,6 +357,7 @@ Diagnostic? _validateCodeReleaseRoute({
 }
 
 StepSpec? _reviewStepForTransition(
+  Workflow workflow,
   KindSpec kindSpec,
   TransitionSpec transition,
 ) {
@@ -360,7 +370,7 @@ StepSpec? _reviewStepForTransition(
   for (final st in destStatuses) {
     final step = kindSpec.stepsByStatus[st];
     if (step == null) continue;
-    if (step.roundLimit != null) return step;
+    if (stepEffectiveRoundLimitOf(workflow, step.id) != null) return step;
     fallback ??= step;
   }
   return fallback;
@@ -449,7 +459,11 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
 
   final workflow = ctx.graph.workflow;
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final reviewStep = _reviewStepForTransition(kindSpec, ctx.transition);
+  final reviewStep = _reviewStepForTransition(
+    workflow,
+    kindSpec,
+    ctx.transition,
+  );
   if (reviewStep == null) {
     return fail(
       'code_review.missing_step',
@@ -569,7 +583,10 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   }
 
   // Validate choices list.
-  final attachedForStep = workflow.reviewersForStep(reviewStep.id);
+  final attachedForStep = [
+    for (final pair in reviewersForStepOf(workflow, reviewStep.id))
+      pair.reviewer,
+  ];
   final attachedById = <String, ReviewerSpec>{
     for (final r in attachedForStep) r.id: r,
   };
@@ -626,7 +643,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       }
       inputChoices.add((id: cid, reason: reason));
     }
-    final selectionMode = reviewStep.selection ?? 'default';
+    final selectionMode = stepSelectionOf(workflow, reviewStep.id) ?? 'default';
     if (selectionMode != 'auto' && inputChoices.isNotEmpty) {
       return fail(
         'code_review.choices_disallowed',
@@ -640,7 +657,8 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   // can be excluded from size raise rules when declared by the format.
   Fields? testLockProof;
   final sizeExcludedPaths = <String>{};
-  if (kindSpec.testLock != null) {
+  final lockPolicy = testLockPolicyOf(workflow, kindSpec);
+  if (lockPolicy != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
         lockState?.manifestPosition == null ||
@@ -668,7 +686,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
       );
     }
     testLockProof = verified.proof;
-    if (kindSpec.testLock!.excludeLockedFromSize) {
+    if (lockPolicy.excludeLockedFromSize) {
       final lockedFiles = (lockState.manifest!['files'] as List).cast<Fields>();
       for (final f in lockedFiles) {
         final p = f['path'];
@@ -683,7 +701,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   final activeRaiseRules =
       (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
       ? _raiseRulesFromPolicy(prev.pinnedPolicy!)
-      : workflow.raiseRules;
+      : raiseRulesOf(workflow);
   final activeLevelRanks =
       (prev != null && prev.hasSubmitted && prev.pinnedPolicy != null)
       ? _levelRanksFromPolicy(prev.pinnedPolicy!)
@@ -769,10 +787,10 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
   Fields buildWorkflowPolicySnapshot({required int? roundLimit}) =>
       <String, Object?>{
         'step': reviewStep.id,
-        'selection': reviewStep.selection ?? 'default',
-        'choices': reviewStep.choices,
+        'selection': stepSelectionOf(workflow, reviewStep.id) ?? 'default',
+        'choices': stepChoicesOf(workflow, reviewStep.id),
         'roundLimit': roundLimit,
-        'release': reviewStep.release,
+        'release': stepReleaseOf(workflow, reviewStep.id),
         'levels': <String, int>{for (final l in workflow.levels) l.id: l.rank},
         'reviewers': [
           for (final r in attachedForStep)
@@ -790,7 +808,7 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
             },
         ],
         'raiseRules': [
-          for (final rr in workflow.raiseRules)
+          for (final rr in activeRaiseRules)
             <String, Object?>{
               'id': rr.id,
               'kind': rr.kind,
@@ -804,12 +822,12 @@ Future<TransitionPrepareResult> prepareCodeReviewSubmitAsync(
         ],
       };
   final Fields policySnapshot = isFirstSubmission
-      ? buildWorkflowPolicySnapshot(roundLimit: reviewStep.roundLimit)
+      ? buildWorkflowPolicySnapshot(
+          roundLimit: stepEffectiveRoundLimitOf(workflow, reviewStep.id),
+        )
       : (prev.pinnedPolicy ??
             buildWorkflowPolicySnapshot(
-              roundLimit: reviewStep.cycle == null
-                  ? null
-                  : workflow.reviewCycles[reviewStep.cycle!]?.legacyRounds,
+              roundLimit: stepLegacyRoundsOf(workflow, reviewStep.id),
             ));
 
   // Select reviewers in pinned policy declaration order, preserving earlier
@@ -1241,9 +1259,11 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
     ..clear()
     ..addAll(reviewers.whereType<Fields>());
 
-  // Offline check: if this transition declares a needsCodeAcceptance gate edge
-  // and the submission reaches the pinned acceptance minimum without prior
-  // owner acceptance, the event must route to that gate edge's destination.
+  // Offline check: a submission that reaches the pinned acceptance minimum
+  // without prior owner acceptance must take an edge from the record's own
+  // status that needsCodeAcceptance leaves open. Earlier versions let the first
+  // gated edge decide, whatever its source or negation. Its target stays valid
+  // while they would accept the record so far.
   final rawProposalState = ctx.state[proposalPolicyStateKey];
   if (rawProposalState is ProposalPolicyReplayState &&
       rawProposalState.pinnedPolicy != null &&
@@ -1251,28 +1271,50 @@ Diagnostic? replayCodeReviewSubmit(ReplayCheckContext ctx) {
       !st.codeAccepted) {
     final minRank = rawProposalState.pinnedPolicy!['acceptanceMinimumRank'];
     if (minRank is int && rank >= minRank) {
-      String? expectedHoldStatus;
+      List<CheckRefSpec> checksOf(EdgeSpec edge) => [
+        for (final gate in edge.gates) ...?ctx.workflow.gates[gate]?.checks,
+      ];
+      bool isOwn(CheckRefSpec check) => check.name == 'needsCodeAcceptance';
+      final oldTarget = ctx.transition.edges
+          .where((e) => e.toStatus != null && checksOf(e).any(isOwn))
+          .firstOrNull
+          ?.toStatus;
+      final events = (ctx.item.fields['history'] as List).cast<Fields>();
+      final from = events[ctx.position - 2]['to'] as String;
+      final to = ctx.event['to'] as String;
+      final open = <String>[];
+      var skipped = false;
       for (final edge in ctx.transition.edges) {
-        final usesGate = edge.gates.any((gid) {
-          final gate = ctx.workflow.gates[gid];
-          return gate != null &&
-              gate.checks.any((c) => c.name == 'needsCodeAcceptance');
-        });
-        if (usesGate && edge.toStatus != null) {
-          expectedHoldStatus = edge.toStatus;
-          break;
+        if (edge.fromStatus != from) continue;
+        final target = edge.restoreBeforeBlock
+            ? ctx.statusBeforeLatestBlock
+            : edge.toStatus;
+        final checks = checksOf(edge);
+        if (checks.any((c) => isOwn(c) && c.negated)) {
+          skipped = true;
+          continue;
         }
+        // The check chose this edge, directly or by closing a negated one.
+        if (target != null &&
+            (skipped || checks.any(isOwn) || target == oldTarget)) {
+          open.add(target);
+        }
+        // The record does not store what other checks said, so a later edge
+        // stays open even if the live gate would never reach it.
+        if (checks.every(isOwn)) break;
       }
-      if (expectedHoldStatus != null && ctx.event['to'] != expectedHoldStatus) {
+      final old = to == oldTarget && !st.leftOldTarget;
+      if (oldTarget != null && !old && !open.contains(to)) {
         return Diagnostic(
           location: ctx.id,
           field: '${ctx.fieldLabel}.to',
           rule: 'code_review.acceptance_required',
           reason:
-              'submit-code at rank $rank reached acceptance minimum $minRank without prior owner acceptance and must route to "$expectedHoldStatus".',
+              'submit-code at rank $rank reached acceptance minimum $minRank without prior owner acceptance and must route to "${open.firstOrNull ?? oldTarget}".',
           repair: 'Hold the raised submission for owner acceptance.',
         );
       }
+      if (oldTarget != null && to != oldTarget) st.leftOldTarget = true;
     }
   }
 
@@ -1308,7 +1350,7 @@ Future<ReadStepResult> runCodeReviewPacketReadStep(ReadStepContext ctx) async {
     return fail(
       'code_review.unavailable',
       '"${ctx.command}" is not available for "${kindSpec.name}" "${ctx.id}" in status "$status".',
-      'Submit the story for code review before requesting a packet.',
+      'Submit the item for code review before requesting a packet.',
     );
   }
 
@@ -1796,7 +1838,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
       return fail(
         'code_review.excluded_actor',
         'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "${ctx.id}".',
-        'Use an independent reviewer who did not implement or submit the story.',
+        'Use an independent reviewer who did not implement or submit the item.',
       );
     }
 
@@ -1900,7 +1942,9 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
     });
   }
 
-  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final verdictRole =
+      transitionVerdictRoleOf(ctx.graph.workflow, ctx.transition) ??
+      VerdictRole.request;
   final kindSpec = ctx.graph.kindOf(ctx.id);
   final entersRelease =
       verdictRole == VerdictRole.request &&
@@ -1939,7 +1983,7 @@ Future<TransitionPrepareResult> prepareCodeReviewVerdictAsync(
 
   final isPass = verdictRole == VerdictRole.pass;
   Fields? passTestLockProof;
-  if (isPass && kindSpec.testLock != null) {
+  if (isPass && testLockPolicyOf(ctx.graph.workflow, kindSpec) != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
         lockState?.manifestPosition == null ||
@@ -2119,7 +2163,7 @@ applyCodeReviewVerdict({
       return fail(
         'code_review.excluded_actor',
         'Reviewer "$role" actor "$person"${agent != null ? ' ($agent)' : ''} is excluded from reviewing "$id".',
-        'Use an independent reviewer who did not implement or submit the story.',
+        'Use an independent reviewer who did not implement or submit the item.',
       );
     }
     if (reportActor == lead) {
@@ -2638,7 +2682,9 @@ Diagnostic? replayCodeReviewVerdict(ReplayCheckContext ctx) {
     });
   }
 
-  final verdictRole = ctx.transition.verdictRole ?? VerdictRole.request;
+  final verdictRole =
+      transitionVerdictRoleOf(ctx.workflow, ctx.transition) ??
+      VerdictRole.request;
   if (verdictRole == VerdictRole.request) {
     final routeErr = _validateCodeReleaseRoute(
       ctx: ctx,
@@ -2996,7 +3042,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
     return fail(
       'code_review.no_pass',
       'Item "${ctx.id}" has no active passing code review to finish.',
-      'Pass code review before finishing the story.',
+      'Pass code review before finishing the item.',
     );
   }
 
@@ -3161,7 +3207,7 @@ Future<TransitionPrepareResult> prepareCodeReviewFinishAsync(
   Fields? passTestLockProof;
   Fields? testedTestLockProof;
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock != null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) != null) {
     final lockState = testLockStateOf(ctx.graph, ctx.id);
     if (lockState?.manifest == null ||
         lockState?.manifestPosition == null ||
@@ -3422,12 +3468,9 @@ Diagnostic? checkNeedsCodeAcceptance(SnapshotCheckContext ctx) {
       repair: 'Proceed directly to code review.',
     );
   }
-  final replay = ctx.graph.replays[ctx.id];
   final codeState = codeReviewStateOf(ctx.graph, ctx.id);
   final alreadyAccepted =
-      (replay?.hasProposalAcceptance ?? false) ||
-      policyState.ownerAccepted ||
-      (codeState?.codeAccepted ?? false);
+      policyState.ownerAccepted || (codeState?.codeAccepted ?? false);
   if (alreadyAccepted) {
     return Diagnostic(
       location: ctx.id,
@@ -3473,6 +3516,7 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
         repair: repair,
       ),
     ],
+    recheck: null,
   );
 
   final comparison = ctx.comparison;
@@ -3506,9 +3550,10 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     );
   }
 
+  final id = ctx.id;
   final headErr = await verifyExactCheckout(
     comparison: comparison,
-    id: ctx.id,
+    id: id,
     candidate: candidate,
   );
   if (headErr != null) {
@@ -3519,6 +3564,7 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
       approvalSubject: null,
       promptSection: null,
       diagnostics: [headErr],
+      recheck: null,
     );
   }
 
@@ -3637,6 +3683,14 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
     approvalSubject: subject,
     promptSection: prompt.toString(),
     diagnostics: const <Diagnostic>[],
+    recheck: () => verifyExactCheckout(
+      comparison: comparison,
+      id: id,
+      candidate: candidate,
+      field: 'candidate',
+      mismatchRepair:
+          'Keep HEAD at the submitted candidate or withdraw and resubmit.',
+    ),
   );
 }
 

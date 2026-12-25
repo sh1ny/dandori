@@ -7,17 +7,21 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'comparison_scope.dart' show diffTextLines, lockBaseline;
-import 'configuration.dart';
+import 'core/configuration_types.dart';
 import 'discovery.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String testLockStateKey = 'testLock';
+
+/// The module that owns the `testLock` format setting, and its key.
+const String testLockModuleId = 'default';
+const String testLockPolicyKey = 'testLock';
 const String testLockManifestCheckName = 'testLockManifest';
 const String testLockGrantCheckName = 'testLockGrant';
 const String testLockUpgradeCheckName = 'testLockUpgrade';
@@ -58,6 +62,31 @@ const Set<String> _manifestFileKeys = {
   'task',
   'introduced',
 };
+
+/// The decoded `testLock` setting of one format, read in place.
+extension type const TestLockPolicy(Map<String, Object?> _setting) {
+  String get directory => _setting['directory'] as String;
+  String get marker => _setting['marker'] as String;
+  int get maxFiles => _setting['maxFiles'] as int;
+  int get maxFileBytes => _setting['maxFileBytes'] as int;
+  int get maxTotalBytes => _setting['maxTotalBytes'] as int;
+  bool get excludeLockedFromSize => _setting['excludeLockedFromSize'] as bool;
+}
+
+/// Definition path of the format that owns a `testLock` setting.
+String testLockFormatPath(String kindId, String? formatId) =>
+    'kinds[id=$kindId].formats[id=$formatId]';
+
+/// Returns the lock policy that the shipped `default` module decoded for
+/// exactly the format version [kindSpec] describes, or null when it has none.
+TestLockPolicy? testLockPolicyOf(Workflow workflow, KindSpec kindSpec) {
+  final raw = workflow.extension(
+    testLockModuleId,
+    testLockPolicyKey,
+    path: testLockFormatPath(kindSpec.name, kindSpec.formatId),
+  );
+  return raw is Map<String, Object?> ? TestLockPolicy(raw) : null;
+}
 
 /// Replay state tracked per item for test-lock manifests and replacement grants.
 class TestLockReplayState {
@@ -157,7 +186,8 @@ List<String> directTaskChildrenOf(GraphSnapshot graph, String id) {
 
 /// Validates sealed test-lock task associations and retired-suite proofs
 /// against actual direct child tasks and cross-unit claims in [graph] on reload.
-void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
+List<Diagnostic> validateTestLockGraph(GraphSnapshot graph) {
+  final diagnostics = <Diagnostic>[];
   final sortedIds = graph.byId.keys.toList()..sort();
   final allClaims = collectTestLockClaims(graph, requireAssignments: false);
   for (final id in sortedIds) {
@@ -231,6 +261,7 @@ void validateTestLockGraph(GraphSnapshot graph, List<Diagnostic> diagnostics) {
       }
     }
   }
+  return diagnostics;
 }
 
 /// Finds the transition on [kindSpec] that seals a test-lock manifest, if any.
@@ -241,6 +272,23 @@ TransitionSpec? findTestLockTransition(KindSpec kindSpec) {
     }
   }
   return null;
+}
+
+/// Whether [transition], which seals a manifest, comes next for the unsealed
+/// unit [id]: its format locks tests, and the unit is in one of the
+/// transition's source statuses or blocked.
+bool isAwaitingTestLock(
+  GraphSnapshot graph,
+  String id,
+  TransitionSpec transition,
+) {
+  final kindSpec = graph.kindOf(id);
+  if (testLockPolicyOf(graph.workflow, kindSpec) == null ||
+      isTestLocked(graph, id)) {
+    return false;
+  }
+  final status = graph.statusOf(id);
+  return transition.from.contains(status) || status == kindSpec.blockedStatus;
 }
 
 /// Validates a configured test-lock directory (e.g. `test` or `test/unit`).
@@ -455,7 +503,7 @@ String computeManifestDigest(Fields manifestWithoutDigest) =>
 /// Snapshot check on the `lock-tests` transition itself: refuses a second lock.
 Diagnostic? checkTestLockManifestSnapshot(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) {
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.unsupported',
@@ -506,7 +554,7 @@ Future<TransitionPrepareResult> prepareTestLockManifestAsync(
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policy = kindSpec.testLock;
+  final policy = testLockPolicyOf(ctx.graph.workflow, kindSpec);
   if (policy == null) {
     return fail(
       'test_lock.unsupported',
@@ -999,7 +1047,7 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
     repair: 'Restore an unmodified sealed test-lock manifest.',
   );
 
-  if (ctx.kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) {
     return bad(
       'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
     );
@@ -1217,13 +1265,21 @@ Diagnostic? replayTestLockManifest(ReplayCheckContext ctx) {
 Diagnostic? checkAncestorTestLocked(SnapshotCheckContext ctx) {
   for (final ancId in ctx.graph.ancestorsOf(ctx.id)) {
     final ancKind = ctx.graph.kindOf(ancId);
-    if (ancKind.testLock == null) continue;
+    if (testLockPolicyOf(ctx.graph.workflow, ancKind) == null) continue;
     if (isTestLocked(ctx.graph, ancId)) continue;
     final lockTransition = findTestLockTransition(ancKind);
     final lockAction = lockTransition?.action;
-    final repairCmd = lockTransition == null
+    final command = lockTransition == null
+        ? null
+        : formatTransitionCommand(
+            graph: ctx.graph,
+            id: ancId,
+            transition: lockTransition,
+            revision: ctx.graph.byId[ancId]!.revision,
+          );
+    final repairCmd = command == null
         ? 'Lock tests on "$ancId" first.'
-        : 'Run "${formatTransitionCommand(graph: ctx.graph, id: ancId, transition: lockTransition, revision: ctx.graph.byId[ancId]!.revision)}" first.';
+        : 'Run "$command" first.';
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.ancestor_unlocked',
@@ -1240,13 +1296,21 @@ Diagnostic? checkAncestorTestLocked(SnapshotCheckContext ctx) {
 /// format declares `testLock`: refuses if tests are not locked yet.
 Diagnostic? checkTestLocked(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) return null;
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) return null;
   if (isTestLocked(ctx.graph, ctx.id)) return null;
   final lockTransition = findTestLockTransition(kindSpec);
   final lockAction = lockTransition?.action;
-  final repairCmd = lockTransition == null
+  final command = lockTransition == null
+      ? null
+      : formatTransitionCommand(
+          graph: ctx.graph,
+          id: ctx.id,
+          transition: lockTransition,
+          revision: ctx.graph.byId[ctx.id]!.revision,
+        );
+  final repairCmd = command == null
       ? 'Lock tests on "${ctx.id}" first.'
-      : 'Run "${formatTransitionCommand(graph: ctx.graph, id: ctx.id, transition: lockTransition, revision: ctx.graph.byId[ctx.id]!.revision)}" first.';
+      : 'Run "$command" first.';
   return Diagnostic(
     location: ctx.id,
     rule: 'test_lock.required',
@@ -1534,7 +1598,7 @@ Diagnostic? replayTestLockProof({
     repair: 'Restore the unmodified test-lock comparison proof.',
   );
 
-  if (ctx.kindSpec.testLock == null) return null;
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) return null;
   final state = _stateFor(ctx.state);
   final manifest = state.manifest;
   if (manifest == null ||
@@ -1776,7 +1840,7 @@ const Set<String> _grantReportKeys = {
 /// Snapshot check for `approve-test`: requires a sealed test-lock manifest.
 Diagnostic? checkTestLockGrantSnapshot(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) {
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.unsupported',
@@ -1835,10 +1899,11 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
             'Fix the replacement grant input and re-run "${ctx.transition.action}".',
       ),
     ],
+    recheck: null,
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policy = kindSpec.testLock;
+  final policy = testLockPolicyOf(ctx.graph.workflow, kindSpec);
   final lockState = testLockStateOf(ctx.graph, ctx.id);
   if (policy == null ||
       lockState?.manifest == null ||
@@ -2217,6 +2282,7 @@ Future<ApprovalPrepareResult> prepareTestLockGrantAsync(
     approvalSubject: subject,
     promptSection: promptBuf.toString(),
     diagnostics: const <Diagnostic>[],
+    recheck: null,
   );
 }
 
@@ -2249,7 +2315,7 @@ Diagnostic? replayTestLockGrant(ReplayCheckContext ctx) {
     repair: 'Restore the unmodified test-replacement grant event.',
   );
 
-  if (ctx.kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) {
     return bad(
       'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
     );
@@ -2508,7 +2574,7 @@ bool _manifestHasTaskAssignments(Fields manifest) {
 /// sealed test-lock manifest that has not already been upgraded.
 Diagnostic? checkTestLockUpgradeSnapshot(SnapshotCheckContext ctx) {
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  if (kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.graph.workflow, kindSpec) == null) {
     return Diagnostic(
       location: ctx.id,
       rule: 'test_lock.unsupported',
@@ -2579,7 +2645,7 @@ Future<TransitionPrepareResult> prepareTestLockUpgradeAsync(
   );
 
   final kindSpec = ctx.graph.kindOf(ctx.id);
-  final policy = kindSpec.testLock;
+  final policy = testLockPolicyOf(ctx.graph.workflow, kindSpec);
   final lockState = testLockStateOf(ctx.graph, ctx.id);
   final manifest = lockState?.manifest;
   if (policy == null ||
@@ -2955,7 +3021,7 @@ Diagnostic? replayTestLockUpgrade(ReplayCheckContext ctx) {
     repair: 'Restore the unmodified sealed lock-upgrade event.',
   );
 
-  if (ctx.kindSpec.testLock == null) {
+  if (testLockPolicyOf(ctx.workflow, ctx.kindSpec) == null) {
     return bad(
       'Format "${ctx.kindSpec.formatId ?? ctx.kindSpec.name}" does not declare a testLock policy.',
     );

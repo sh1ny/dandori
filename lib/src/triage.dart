@@ -1,6 +1,7 @@
 import 'codec.dart';
+import 'integrity.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 class TriageRow {
   const TriageRow({
@@ -457,4 +458,190 @@ TriageEvaluation? evaluateItemTriage(Item item, DocumentCodec codec) {
   }
 
   return null;
+}
+
+const Set<String> validReviewSeverities = {
+  'critical',
+  'major',
+  'moderate',
+  'suggestion',
+};
+const Set<String> blockingReviewSeverities = {'critical', 'major'};
+const Set<String> validReviewClasses = {
+  'behavior',
+  'security',
+  'criterion',
+  'contradiction',
+  'other',
+};
+const Set<String> blockingReviewClasses = {
+  'behavior',
+  'security',
+  'criterion',
+  'contradiction',
+};
+const Set<String> reviewFindingKeys = {
+  'severity',
+  'class',
+  'likelihood',
+  'trigger',
+  'effect',
+  'at',
+};
+const Set<String> reviewCitationKeys = {'side', 'unit', 'line'};
+const Set<String> reviewDecisionKeys = {'id', 'result', 'reason'};
+const Set<String> validReviewDecisionResults = {'open', 'resolved', 'advice'};
+
+/// Escapes ASCII and C1 control characters so untrusted text cannot inject
+/// terminal escapes or structural line breaks into plain output.
+String escapeControlChars(String value) {
+  final buffer = StringBuffer();
+  for (final code in value.codeUnits) {
+    if (code == 0x0A) {
+      buffer.write(r'\n');
+    } else if (code == 0x0D) {
+      buffer.write(r'\r');
+    } else if (code == 0x09) {
+      buffer.write(r'\t');
+    } else if (code < 0x20 || (code >= 0x7F && code <= 0x9F)) {
+      buffer.write(r'\u');
+      buffer.write(code.toRadixString(16).padLeft(4, '0'));
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return buffer.toString();
+}
+
+bool _hasExactKeys(Map<String, Object?> map, Set<String> expected) =>
+    map.length == expected.length && map.keys.every(expected.contains);
+
+/// Shared blocking rule for both plan review and code review:
+/// a finding in a blocking class blocks when in changed scope at `critical` or
+/// `major`, and outside changed scope only at `critical`.
+bool isBlockingReviewFinding({
+  required String severity,
+  required String findingClass,
+  required bool inChangedScope,
+}) =>
+    blockingReviewClasses.contains(findingClass) &&
+    (inChangedScope
+        ? blockingReviewSeverities.contains(severity)
+        : severity == 'critical');
+
+/// Validated core fields of a review finding (shared by plan and code review),
+/// leaving citation `unit` shape validation to the caller.
+typedef ValidatedReviewFindingCore = ({
+  String severity,
+  String findingClass,
+  String likelihood,
+  String trigger,
+  String effect,
+  String side,
+  int line,
+  Object? unit,
+});
+
+/// Validates the shared finding schema (severity, class, likelihood, trigger,
+/// effect, citation side and line) and returns either the validated fields or a
+/// diagnostic from [fail].
+({ValidatedReviewFindingCore? finding, Diagnostic? diagnostic})
+validateReviewFindingCore(
+  Object? entry, {
+  required String label,
+  required Diagnostic Function(String rule, String reason, String repair) fail,
+  String rulePrefix = 'review',
+}) {
+  if (entry is! Map<String, Object?> ||
+      !_hasExactKeys(entry, reviewFindingKeys)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.finding_shape',
+        '$label must be an object with severity, class, likelihood, trigger, effect, and at.',
+        'Provide all six required fields and no extra keys for $label.',
+      ),
+    );
+  }
+  final severity = entry['severity'];
+  if (severity is! String || !validReviewSeverities.contains(severity)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.finding_severity',
+        '$label has invalid severity "$severity".',
+        'Use one of: critical, major, moderate, suggestion.',
+      ),
+    );
+  }
+  final findingClass = entry['class'];
+  if (findingClass is! String || !validReviewClasses.contains(findingClass)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.finding_class',
+        '$label has invalid class "$findingClass".',
+        'Use one of: behavior, security, criterion, contradiction, other.',
+      ),
+    );
+  }
+  for (final key in const ['likelihood', 'trigger', 'effect']) {
+    final text = entry[key];
+    if (text is! String || text.trim().isEmpty) {
+      return (
+        finding: null,
+        diagnostic: fail(
+          '$rulePrefix.finding_$key',
+          '$label requires a nonblank string for "$key".',
+          'Describe a concrete "$key" for $label.',
+        ),
+      );
+    }
+  }
+  final at = entry['at'];
+  if (at is! Map<String, Object?> || !_hasExactKeys(at, reviewCitationKeys)) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.citation_shape',
+        '$label citation "at" must have side, unit, and line.',
+        'Supply exact keys side, unit, and line for "at".',
+      ),
+    );
+  }
+  final side = at['side'];
+  final line = at['line'];
+  if (side is! String || (side != 'old' && side != 'new')) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.citation_side',
+        '$label citation side "$side" must be "old" or "new".',
+        'Cite a valid line on side "new" or "old".',
+      ),
+    );
+  }
+  if (line is! int || line < 1) {
+    return (
+      finding: null,
+      diagnostic: fail(
+        '$rulePrefix.citation_line',
+        '$label citation line "$line" must be a positive integer.',
+        'Use a one-based positive line integer from the review packet.',
+      ),
+    );
+  }
+  return (
+    finding: (
+      severity: severity,
+      findingClass: findingClass,
+      likelihood: entry['likelihood'] as String,
+      trigger: entry['trigger'] as String,
+      effect: entry['effect'] as String,
+      side: side,
+      line: line,
+      unit: at['unit'],
+    ),
+    diagnostic: null,
+  );
 }

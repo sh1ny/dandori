@@ -2,20 +2,22 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'approval.dart';
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
-import 'configuration.dart' show ComparisonSource, WorkflowSource;
+import 'core/configuration_types.dart' show ComparisonSource, WorkflowSource;
+import 'core/modules.dart' show ModuleTarget;
 import 'discovery.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'guarded_commit.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
+import 'prime.dart' show runPrime;
 import 'release.dart';
 import 'store.dart';
 import 'triage.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 /// Storage-level failure mapped to exit code 3 by the engine.
 ///
@@ -143,7 +145,7 @@ String renderWorkflowHelp(
       : ' ${createExtras.join(' ')}';
 
   final replaceAllowsAgent = workflow.allKindSpecs.any(
-    (k) => k.editRules.any((r) => actorRoleAllowsAgent(r.actor)),
+    (k) => k.editRules.any((r) => r.actor.identity.allowsAgent),
   );
   final replaceAgentFlag = replaceAllowsAgent ? ' [--agent <AGENT>]' : '';
 
@@ -189,11 +191,11 @@ String renderWorkflowHelp(
   if (importableKinds.isNotEmpty) {
     final importRoles = <String>{
       for (final kind in importableKinds)
-        if (kind.importActor != null) actorRoleLabel(kind.importActor!),
+        if (kind.importActor != null) kind.importActor!.label,
     };
     final importAllowsAgent = importableKinds.any(
       (kind) =>
-          kind.importActor != null && actorRoleAllowsAgent(kind.importActor!),
+          kind.importActor != null && kind.importActor!.identity.allowsAgent,
     );
     final importOptions = <String>[];
     final seenOpt = <String>{};
@@ -261,9 +263,8 @@ String renderWorkflowHelp(
       final target = first.restoreBeforeBlock
           ? 'previous status'
           : (first.to ?? '');
-      final roles = <String>{for (final t in group) actorRoleLabel(t.actor)}
-          .join(', ');
-      final allowsAgent = group.any((t) => actorRoleAllowsAgent(t.actor));
+      final roles = <String>{for (final t in group) t.actor.label}.join(', ');
+      final allowsAgent = group.any((t) => t.actor.identity.allowsAgent);
       final agentNote = allowsAgent ? '' : ', --agent forbidden';
       final agentFlag = allowsAgent ? ' [--agent <AGENT>]' : '';
       final optionFlags = <String>[];
@@ -327,7 +328,7 @@ class DandoriEngine {
     this.warnings = const [],
     this.publicationStore,
     this.nextId,
-  }) : registry = registry ?? defaultCheckRegistry {
+  }) : registry = resolveRegistryForCodec(codec, registry) {
     _guard = GuardedCommit(
       codec: codec,
       registry: this.registry,
@@ -408,6 +409,21 @@ class DandoriEngine {
 
     try {
       final cmd = parsed.command;
+      if (parsed.flags.contains('session') && cmd != 'prime') {
+        return _errorResult(
+          code: 2,
+          json: parsed.json,
+          diagnostics: const [
+            Diagnostic(
+              location: 'cli',
+              rule: 'cli.usage',
+              reason:
+                  'Option "--session" is only valid for the "prime" command.',
+              repair: 'Remove "--session" or run "dandori prime --session".',
+            ),
+          ],
+        );
+      }
       if (cmd == 'check') {
         return await _runCheck(parsed, dispatchStore);
       }
@@ -419,6 +435,18 @@ class DandoriEngine {
       }
       if (cmd == 'next') {
         return await _runNext(parsed, dispatchStore);
+      }
+      if (cmd == 'prime') {
+        final person = parsed.options['person']?.trim();
+        return await runPrime(
+          codec: codec,
+          registry: registry,
+          store: dispatchStore,
+          person: (person == null || person.isEmpty) ? null : person,
+          personSource: (person == null || person.isEmpty) ? 'ask' : 'flag',
+          json: parsed.json,
+          session: parsed.flags.contains('session'),
+        );
       }
       if (cmd == workflow.createAction) {
         return await _runCreate(parsed, writeSession, now, readText);
@@ -463,6 +491,18 @@ class DandoriEngine {
             repair: 'Use a supported dandori command.',
           ),
         ],
+      );
+    } on ModuleCheckFailure catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [error.diagnostic],
+      );
+    } on ModuleProjectionException catch (error) {
+      return _errorResult(
+        code: 1,
+        json: parsed.json,
+        diagnostics: [error.diagnostic],
       );
     } on StaleRevisionException catch (error) {
       return _errorResult(
@@ -759,6 +799,18 @@ class DandoriEngine {
     if (rawPlan != null) {
       final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
       if (!resolved.isOk) {
+        final directErrors = _diagnosticsForUnresolvedTarget(
+          graph,
+          rawPlan,
+          resolved.failure!,
+        );
+        if (directErrors.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: directErrors,
+          );
+        }
         return _errorResult(
           code: resolved.failure!.code,
           json: args.json,
@@ -898,7 +950,11 @@ class DandoriEngine {
 
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
-      final directErrors = graph.diagnosticsFor(target);
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        target,
+        resolved.failure!,
+      );
       if (directErrors.isNotEmpty) {
         return _errorResult(
           code: 1,
@@ -919,7 +975,7 @@ class DandoriEngine {
       return _errorResult(code: 1, json: args.json, diagnostics: affecting);
     }
 
-    final payload = buildItemPayload(graph, id);
+    final (:payload, :warnings) = buildItemPayload(graph, id);
     final pendingForItem = inspectPendingReleases(graph)
         .where((p) => p.rootId == id)
         .toList();
@@ -929,7 +985,7 @@ class DandoriEngine {
       ];
     }
     if (args.json) {
-      return _okJson(payload);
+      return _okJson(payload, extraWarnings: warnings);
     }
     final plain = StringBuffer(renderItemPlain(payload, graph));
     if (pendingForItem.isNotEmpty) {
@@ -937,7 +993,7 @@ class DandoriEngine {
         'Release pending: missing generated task(s): ${pendingForItem.single.missing.map((m) => m.id).join(', ')}',
       );
     }
-    return (code: 0, out: plain.toString(), err: '');
+    return (code: 0, out: plain.toString(), err: _warningLines(warnings));
   }
 
   Future<Result> _runApprovalRequest(_ParsedArgs args, Store store) async {
@@ -965,6 +1021,18 @@ class DandoriEngine {
     );
     final resolved = resolveGlobalId(graph, args.positionals.single);
     if (!resolved.isOk) {
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        args.positionals.single,
+        resolved.failure!,
+      );
+      if (directErrors.isNotEmpty) {
+        return _errorResult(
+          code: 1,
+          json: args.json,
+          diagnostics: directErrors,
+        );
+      }
       return _errorResult(
         code: resolved.failure!.code,
         json: args.json,
@@ -980,10 +1048,10 @@ class DandoriEngine {
 
     final kindSpec = graph.kindOf(id);
     final status = graph.statusOf(id);
-    final matching = [
+    final matching = graph.runnable(id, [
       for (final t in kindSpec.effectiveTransitions)
         if (t.from.contains(status) && t.approvals.isNotEmpty) t,
-    ];
+    ]);
     if (matching.length != 1) {
       return _errorResult(
         code: 1,
@@ -1001,6 +1069,10 @@ class DandoriEngine {
     }
 
     final transition = matching.single;
+    final nobody = graph.refusalForEveryone(id, transition);
+    if (nobody != null) {
+      return _errorResult(code: 1, json: args.json, diagnostics: [nobody]);
+    }
     final requestedChannel = args.options['approval-channel'];
     final binding = requestedChannel != null
         ? transition.approvalById(requestedChannel)
@@ -1143,6 +1215,18 @@ class DandoriEngine {
     if (rawPlan != null) {
       final resolved = resolveGlobalId(graph, rawPlan, field: 'plan');
       if (!resolved.isOk) {
+        final directErrors = _diagnosticsForUnresolvedTarget(
+          graph,
+          rawPlan,
+          resolved.failure!,
+        );
+        if (directErrors.isNotEmpty) {
+          return _errorResult(
+            code: 1,
+            json: args.json,
+            diagnostics: directErrors,
+          );
+        }
         return _errorResult(
           code: resolved.failure!.code,
           json: args.json,
@@ -1182,14 +1266,23 @@ class DandoriEngine {
     }
     final selected = ready.id;
     if (selected != null) {
-      final payload = buildItemPayload(graph, selected);
+      final (:payload, :warnings) = buildItemPayload(
+        graph,
+        selected,
+        target: ModuleTarget.next,
+      );
       if (args.json) {
-        return _okJson(payload);
+        return _okJson(payload, extraWarnings: warnings);
       }
       return (
         code: 0,
-        out: renderItemPlain(payload, graph, includeDesignBodies: false),
-        err: '',
+        out: renderItemPlain(
+          payload,
+          graph,
+          includeDesignBodies: false,
+          target: ModuleTarget.next,
+        ),
+        err: _warningLines(warnings),
       );
     }
 
@@ -1197,14 +1290,19 @@ class DandoriEngine {
       graph,
       planId: resolvedPlanId,
       person: person,
+      previewSummary: ready.noReadySummary,
     );
     if (args.json) {
-      return _okJson(noReady.payload);
+      return _okJson(noReady.payload, extraWarnings: noReady.warnings);
     }
     return (
       code: 0,
-      out: renderNoReadyPlain(noReady.payload, parents: noReady.parents),
-      err: '',
+      out: renderNoReadyPlain(
+        noReady.payload,
+        parents: noReady.parents,
+        registry: graph.registry,
+      ),
+      err: _warningLines(noReady.warnings),
     );
   }
 
@@ -1587,6 +1685,20 @@ class DandoriEngine {
             extraIds: view.releaseIndex.reservedMissingIds,
           );
           if (!parentRes.isOk) {
+            final directErrors = _diagnosticsForUnresolvedTarget(
+              graph,
+              rawParent,
+              parentRes.failure!,
+            );
+            if (directErrors.isNotEmpty) {
+              return GuardedDone(
+                _errorResult(
+                  code: 1,
+                  json: args.json,
+                  diagnostics: directErrors,
+                ),
+              );
+            }
             return GuardedDone(
               _errorResult(
                 code: parentRes.failure!.code,
@@ -2088,6 +2200,16 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            args.positionals.single,
+            resolved.failure!,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -2239,9 +2361,19 @@ class DandoriEngine {
               replacement,
               codec,
               kindSpec: kindSpec,
+              location: id,
+              sectionValidators: registry.sectionValidators,
             );
             newSections[section] = replacement;
           }
+        } on SectionDiagnosticException catch (error) {
+          return GuardedDone(
+            _errorResult(
+              code: 1,
+              json: args.json,
+              diagnostics: [error.diagnostic],
+            ),
+          );
         } on FormatException catch (error) {
           return GuardedDone(
             _errorResult(
@@ -2409,6 +2541,16 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            args.positionals.single,
+            resolved.failure!,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -2727,6 +2869,16 @@ class DandoriEngine {
           extraIds: view.releaseIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
+          final directErrors = _diagnosticsForUnresolvedTarget(
+            graph,
+            targetInput,
+            resolved.failure!,
+          );
+          if (directErrors.isNotEmpty) {
+            return GuardedDone(
+              _errorResult(code: 1, json: args.json, diagnostics: directErrors),
+            );
+          }
           return GuardedDone(
             _errorResult(
               code: resolved.failure!.code,
@@ -3094,7 +3246,7 @@ class DandoriEngine {
           generatedChildren: generatedChildren,
           needAfterGraph: needAfterGraph,
           onCommitted: (committed) {
-            final parentHint = committed.preview || committed.afterGraph == null
+            final hint = committed.preview || committed.afterGraph == null
                 ? null
                 : _computeClosedParentHint(
                     afterGraph: committed.afterGraph!,
@@ -3111,8 +3263,8 @@ class DandoriEngine {
               preview: committed.preview,
               note: transition.successNote,
               extraData: extraResultData,
-              parentHint: parentHint,
-              extraWarnings: committed.warnings,
+              parentHint: hint?.parent,
+              extraWarnings: [...committed.warnings, ...?hint?.warnings],
             );
           },
         );
@@ -3162,6 +3314,7 @@ class DandoriEngine {
         );
         final promptSections = List<String>.from(initialPromptSections);
         var approvalSubject = initialApprovalSubject;
+        Future<Diagnostic?> Function()? approvalRecheck;
         var promptText = initialPromptText;
         final inputEvidence = _collectCliInputEvidence(
           transition,
@@ -3205,6 +3358,7 @@ class DandoriEngine {
               prepDiagnostics = prepared.diagnostics;
               if (prepared.approvalSubject != null) {
                 approvalSubject = prepared.approvalSubject;
+                approvalRecheck = prepared.recheck;
               }
               if (prepared.promptSection != null &&
                   prepared.promptSection!.isNotEmpty) {
@@ -3453,7 +3607,8 @@ class DandoriEngine {
               rawReply = await handler.invoke({
                 'channel': approvalBinding.id,
                 'reference': approvalRef!,
-                'subject': approvalSubject!,
+                // A copy, so a handler cannot edit the subject checked below.
+                'subject': <String, Object?>{...approvalSubject!},
               }, const {});
             } on PluginCallException catch (error) {
               return GuardedStageContinuation.done(
@@ -3571,50 +3726,17 @@ class DandoriEngine {
             }
           }
 
-          // Recheck bound Git candidate HEAD after interactive confirmation or
-          // external approval so a commit move during the wait cannot be accepted.
-          final activeComparison = comparison;
-          if (activeComparison != null &&
-              approvalSubject != null &&
-              approvalSubject['candidate'] is String) {
-            final boundCandidate = approvalSubject['candidate'] as String;
-            try {
-              final headAfterConfirm = await activeComparison.head();
-              if (headAfterConfirm != boundCandidate) {
-                return GuardedStageContinuation.done(
-                  _errorResult(
-                    code: 1,
-                    json: args.json,
-                    diagnostics: [
-                      Diagnostic(
-                        location: id,
-                        field: 'candidate',
-                        rule: 'code_review.head_mismatch',
-                        reason:
-                            'Repository HEAD "$headAfterConfirm" does not match candidate "$boundCandidate".',
-                        repair: 'Keep HEAD at the submitted candidate or withdraw and resubmit.',
-                      ),
-                    ],
-                  ),
-                );
-              }
-            } on FormatException catch (error) {
-              return GuardedStageContinuation.done(
-                _errorResult(
-                  code: 1,
-                  json: args.json,
-                  diagnostics: [
-                    Diagnostic(
-                      location: id,
-                      field: 'candidate',
-                      rule: 'code_review.git_error',
-                      reason: error.message,
-                      repair: 'Ensure repository HEAD is readable and retry.',
-                    ),
-                  ],
-                ),
-              );
-            }
+          // The preparer may recheck its own subject now that the wait for the
+          // approval is over.
+          final recheckError = await approvalRecheck?.call();
+          if (recheckError != null) {
+            return GuardedStageContinuation.done(
+              _errorResult(
+                code: 1,
+                json: args.json,
+                diagnostics: [recheckError],
+              ),
+            );
           }
         }
 
@@ -3847,7 +3969,7 @@ class DandoriEngine {
               generatedChildren: generatedChildren,
               needAfterGraph: needAfterGraph,
               onCommitted: (committed) {
-                final parentHint = committed.afterGraph == null
+                final hint = committed.afterGraph == null
                     ? null
                     : _computeClosedParentHint(
                         afterGraph: committed.afterGraph!,
@@ -3864,8 +3986,8 @@ class DandoriEngine {
                   preview: false,
                   note: freshTransition.successNote,
                   extraData: finalExtraResultData,
-                  parentHint: parentHint,
-                  extraWarnings: committed.warnings,
+                  parentHint: hint?.parent,
+                  extraWarnings: [...committed.warnings, ...?hint?.warnings],
                 );
               },
             );
@@ -4019,6 +4141,7 @@ class DandoriEngine {
       ]);
     }
 
+    final nobody = graph.refusalForEveryone(id, transition);
     final actorError = checkActorRole(
       role: transition.actor,
       actor: actor,
@@ -4033,10 +4156,34 @@ class DandoriEngine {
           field: 'person',
           rule: 'states.actor',
           reason: 'Unauthorized "${transition.action}": $actorError',
-          repair: 'Run "${transition.action}" as an authorized actor.',
+          repair:
+              nobody?.repair ??
+              'Run "${transition.action}" as an authorized actor.',
         ),
       ]);
     }
+
+    final approver = skipTerminalConfirm
+        ? null
+        : graph.terminalApproverFor(id, transition);
+    if (approver != null && actor.person != approver) {
+      final channel = graph.hintedChannelFor(id, transition);
+      return fail(1, [
+        Diagnostic(
+          location: id,
+          field: 'person',
+          rule: 'approval.rejected',
+          reason:
+              'Only the root owner "$approver" may approve "${transition.action}" at a terminal, not "${actor.person}".',
+          repair:
+              nobody?.repair ??
+              (channel == null
+                  ? 'Ask "$approver" to run "${transition.action}".'
+                  : 'Use the external approval channel "$channel".'),
+        ),
+      ]);
+    }
+    if (nobody != null) return fail(1, [nobody]);
 
     String? structuredInputOption;
     for (final fieldName in transition.requiredFields) {
@@ -4094,15 +4241,20 @@ class DandoriEngine {
         continue;
       }
       if (registered.snapshot != null) {
-        final diag = registered.snapshot!(
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: transition.action,
-            actor: actor,
-            terminal: terminal,
-          ),
-        );
+        Diagnostic? diag;
+        try {
+          diag = registered.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              actor: actor,
+              terminal: terminal,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          diag = failure.diagnostic;
+        }
         if (diag != null) {
           return fail(1, [diag]);
         }
@@ -4441,7 +4593,11 @@ class DandoriEngine {
     final target = args.positionals.single;
     final resolved = resolveGlobalId(graph, target, field: 'id');
     if (!resolved.isOk) {
-      final directErrors = graph.diagnosticsFor(target);
+      final directErrors = _diagnosticsForUnresolvedTarget(
+        graph,
+        target,
+        resolved.failure!,
+      );
       if (directErrors.isNotEmpty) {
         return _errorResult(
           code: 1,
@@ -4483,7 +4639,10 @@ class DandoriEngine {
     if (args.json) {
       return _okJson(result.data!);
     }
-    return (code: 0, out: result.plain!, err: '');
+    final plain =
+        result.plain ??
+        '${const JsonEncoder.withIndent('  ').convert(result.data)}\n';
+    return (code: 0, out: plain, err: '');
   }
 
   ({ParsedBody? body, Diagnostic? error}) _tryParseBody(
@@ -4611,20 +4770,30 @@ class DandoriEngine {
     return null;
   }
 
-  ParentGuidance? _computeClosedParentHint({
+  /// The hint for a parent whose last child just closed, and its warnings.
+  ({ParentGuidance? parent, List<Fields> warnings}) _computeClosedParentHint({
     required GraphSnapshot afterGraph,
     required KindSpec kindSpec,
     required String previousStatus,
     required String newStatus,
     required Item savedItem,
   }) {
+    const none = (parent: null, warnings: <Fields>[]);
     if (kindSpec.isClosed(previousStatus) || !kindSpec.isClosed(newStatus)) {
-      return null;
+      return none;
     }
     final parentId = savedItem.fields['parent'] as String?;
-    if (parentId == null) return null;
-    if (!afterGraph.byId.containsKey(parentId)) return null;
-    return buildWaitingParentGuidanceDetails(afterGraph, parentId);
+    if (parentId == null) return none;
+    if (!afterGraph.byId.containsKey(parentId)) return none;
+    try {
+      final parent = buildWaitingParentGuidanceDetails(afterGraph, parentId);
+      return (parent: parent, warnings: [?parent?.warning?.toJson()]);
+    } on ModuleProjectionException catch (error) {
+      // The write has already committed; do not fail a committed write due to
+      // an optional post-commit parent hint projection error.
+      if (!isUndeclaredRead(error.diagnostic)) return none;
+      return (parent: null, warnings: [error.diagnostic.toJson()]);
+    }
   }
 
   Result _writeSuccessResult({
@@ -4679,7 +4848,7 @@ class DandoriEngine {
     if (parentHint != null) {
       buffer.writeln();
       buffer.writeln('Parent awaiting completion:');
-      buffer.write(renderParentGuidancePlain(parentHint));
+      buffer.write(renderParentGuidancePlain(parentHint, registry: registry));
     }
     return (
       code: 0,
@@ -4688,8 +4857,10 @@ class DandoriEngine {
     );
   }
 
-  String _plainWarnings({List<Fields> extraWarnings = const []}) {
-    final all = [...warnings, ...extraWarnings];
+  String _plainWarnings({List<Fields> extraWarnings = const []}) =>
+      _warningLines([...warnings, ...extraWarnings]);
+
+  String _warningLines(List<Fields> all) {
     if (all.isEmpty) return '';
     final buffer = StringBuffer();
     for (final w in all) {
@@ -4744,7 +4915,7 @@ class DandoriEngine {
       throw const _UsageError('Missing command.');
     }
 
-    const booleanFlags = {'json', 'dry-run'};
+    const booleanFlags = {'json', 'dry-run', 'session'};
     final singleValueOptions = <String>{
       ...engineSingleValueOptions,
       for (final spec in workflow.evidenceFields.values)
@@ -4818,4 +4989,31 @@ class DandoriEngine {
       flags: flags,
     );
   }
+}
+
+List<Diagnostic> _diagnosticsForUnresolvedTarget(
+  GraphSnapshot graph,
+  String target,
+  ResolutionFailure failure,
+) {
+  if (failure.diagnostic.rule != 'discovery.not_found') return const [];
+  final exact = graph.diagnosticsFor(target);
+  if (exact.isNotEmpty) return exact;
+  if (target.isEmpty) return const [];
+  final hasMarker = target.contains('-');
+  final matchingLocations = <String>{
+    for (final d in graph.diagnostics)
+      if (hasMarker
+          ? d.location.startsWith(target)
+          : (d.location.startsWith(target) ||
+                (d.location.contains('-') &&
+                    d.location
+                        .substring(d.location.indexOf('-') + 1)
+                        .startsWith(target))))
+        d.location,
+  };
+  if (matchingLocations.length == 1) {
+    return graph.diagnosticsFor(matchingLocations.single);
+  }
+  return const [];
 }

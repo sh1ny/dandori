@@ -2,12 +2,12 @@
 /// loop budgets, and handler contexts used by both execution and CLI guidance.
 library;
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 /// Exception thrown by a plugin transport or handler call carrying structured
 /// failure metadata (`provider`, `method`, `stage`).
@@ -170,17 +170,22 @@ Future<GateEvalResult> evaluateGate({
     if (core != null) {
       if (core.requiresInteractiveTerminal) continue;
       if (core.snapshot != null) {
-        final diag = core.snapshot!(
-          SnapshotCheckContext(
-            graph: graph,
-            id: id,
-            action: transition.action,
-            actor: actor,
-            terminal: terminal,
-            edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
-            inputEvidence: inputEvidence,
-          ),
-        );
+        final Diagnostic? diag;
+        try {
+          diag = core.snapshot!(
+            SnapshotCheckContext(
+              graph: graph,
+              id: id,
+              action: transition.action,
+              actor: actor,
+              terminal: terminal,
+              edgeDestinationStepId: resolvedToStepId ?? edge.toStep,
+              inputEvidence: inputEvidence,
+            ),
+          );
+        } on ModuleCheckFailure catch (failure) {
+          return (passed: false, reason: null, error: failure.diagnostic);
+        }
         final rawBool = diag == null;
         final effective = check.negated ? !rawBool : rawBool;
         if (!effective) {
@@ -687,7 +692,15 @@ Future<TriggerActionResult> executeTriggerActions({
             );
           }
           try {
-            validateSectionBody(secSpec, body, codec);
+            validateSectionBody(
+              secSpec,
+              body,
+              codec,
+              location: id,
+              sectionValidators: registry.sectionValidators,
+            );
+          } on SectionDiagnosticException catch (error) {
+            return fail(error.diagnostic);
           } on FormatException catch (error) {
             return fail(
               Diagnostic(
@@ -808,39 +821,75 @@ Future<TriggerActionResult> executeTriggerActions({
   );
 }
 
+/// Source of an ordinary non-ready refusal returned by [evaluateTaskReadiness].
+enum TaskReadinessRefusalSource { guard, gate, nonActiveDestination }
+
+/// Result of evaluating whether an item is ready for its activation transition.
+typedef TaskReadinessResult = ({
+  bool ready,
+  Diagnostic? error,
+  Diagnostic? refusal,
+  TaskReadinessRefusalSource? refusalSource,
+});
+
 /// Evaluates whether [id] is ready for its activation transition, surfacing any
-/// handler/tool evaluation error as [error] instead of returning `false`.
-Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
+/// handler/tool evaluation error as [error] instead of returning `false`, and
+/// preserving the ordinary guard or preview refusal for no-ready explanations.
+Future<TaskReadinessResult> evaluateTaskReadiness(
   GraphSnapshot graph,
   String id,
 ) async {
+  const notReady = (
+    ready: false,
+    error: null,
+    refusal: null,
+    refusalSource: null,
+  );
   final kindSpec = graph.kindOf(id);
-  final transition = kindSpec.activationTransition;
-  if (transition == null) return (ready: false, error: null);
+  final transition = graph.activationOf(id);
+  if (transition == null) return notReady;
   final status = graph.statusOf(id);
-  if (!transition.from.contains(status)) return (ready: false, error: null);
+  if (!transition.from.contains(status)) return notReady;
 
   final rootId = graph.rootPlanById[id];
-  if (rootId == null) return (ready: false, error: null);
+  if (rootId == null) return notReady;
   final rootKind = graph.kindOf(rootId);
   if (!rootKind.canHaveChildrenIn.contains(graph.statusOf(rootId))) {
-    return (ready: false, error: null);
+    return notReady;
   }
 
   for (final ancestorId in graph.ancestorsOf(id)) {
     final ancKind = graph.kindOf(ancestorId);
     if (!ancKind.isLive(graph.statusOf(ancestorId))) {
-      return (ready: false, error: null);
+      return notReady;
     }
+  }
+
+  final nobody = graph.refusalForEveryone(id, transition);
+  if (nobody != null) {
+    return (
+      ready: false,
+      error: null,
+      refusal: nobody,
+      refusalSource: TaskReadinessRefusalSource.guard,
+    );
   }
 
   for (final checkName in transition.checks) {
     final reg = graph.registry.lookup(checkName);
     if (reg.snapshot != null) {
-      final diag = reg.snapshot!(
+      final diag = runSnapshotForRead(
+        reg,
         SnapshotCheckContext(graph: graph, id: id, action: transition.action),
       );
-      if (diag != null) return (ready: false, error: null);
+      if (diag != null) {
+        return (
+          ready: false,
+          error: null,
+          refusal: diag,
+          refusalSource: TaskReadinessRefusalSource.guard,
+        );
+      }
     }
   }
 
@@ -856,17 +905,49 @@ Future<({bool ready, Diagnostic? error})> evaluateTaskReadiness(
       preview: true,
     );
     if (selection.error != null) {
-      if (selection.error!.rule == 'workflow.gate_unmet' ||
-          selection.error!.rule == 'workflow.loop_limit') {
-        return (ready: false, error: null);
+      final err = selection.error!;
+      if (err.rule == 'workflow.gate_unmet') {
+        final firstReason = selection.unmetReasons.isNotEmpty
+            ? selection.unmetReasons.first
+            : err.reason;
+        return (
+          ready: false,
+          error: null,
+          refusal: Diagnostic(
+            location: id,
+            rule: err.rule,
+            reason: firstReason,
+            repair: err.repair,
+          ),
+          refusalSource: TaskReadinessRefusalSource.gate,
+        );
       }
-      return (ready: false, error: selection.error);
+      if (err.rule == 'workflow.loop_limit' ||
+          err.rule == 'modules.check_failed') {
+        return (
+          ready: false,
+          error: null,
+          refusal: err,
+          refusalSource: TaskReadinessRefusalSource.gate,
+        );
+      }
+      return (ready: false, error: err, refusal: null, refusalSource: null);
+    }
+    if (selection.targetStatus == kindSpec.activeStatus) {
+      return (ready: true, error: null, refusal: null, refusalSource: null);
     }
     return (
-      ready: selection.targetStatus == kindSpec.activeStatus,
+      ready: false,
       error: null,
+      refusal: Diagnostic(
+        location: id,
+        rule: 'discovery.not_active_destination',
+        reason: 'Open item "$id" is not ready.',
+        repair: 'Inspect "$id" for its next available transition.',
+      ),
+      refusalSource: TaskReadinessRefusalSource.nonActiveDestination,
     );
   }
 
-  return (ready: true, error: null);
+  return (ready: true, error: null, refusal: null, refusalSource: null);
 }

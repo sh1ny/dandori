@@ -4,14 +4,14 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'store_index.dart';
 import 'store_layout.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 const String storeDirName = '.dandori';
 const String storePlansDirName = 'plans';
@@ -1273,6 +1273,18 @@ class _MarkdownSnapshot
     final Stored stored;
     try {
       stored = codec.decode(text, allowDraftEdits: true);
+    } on SectionDiagnosticException catch (error) {
+      final d = error.diagnostic;
+      diagnostics.add(
+        Diagnostic(
+          location: d.location.isEmpty ? expectedStem : d.location,
+          field: d.field,
+          rule: d.rule,
+          reason: d.reason,
+          repair: d.repair,
+        ),
+      );
+      return null;
     } on FormatException catch (error) {
       diagnostics.add(
         Diagnostic(

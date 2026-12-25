@@ -2,8 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'default_workflow_bundle.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 
 final RegExp exactSemverPattern = RegExp(r'^\d+\.\d+\.\d+$');
 final RegExp _safePathSegmentPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
@@ -240,9 +239,13 @@ void _validateSkillFrontMatter(
 }
 
 /// Resolves and validates every skill declared by [workflow] against either
-/// [bundledDefaultSkills] (when declared by `default.yaml`) or [resources].
+/// [bundledSkills] (when declared by `default.yaml`) or [resources].
 ({Workflow workflow, List<String> referencedResourcePaths})
-resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
+resolveWorkflowSkills(
+  Workflow workflow,
+  Map<String, List<int>> resources, {
+  Map<String, List<int>> bundledSkills = const {},
+}) {
   if (workflow.skills.isEmpty) {
     return (workflow: workflow, referencedResourcePaths: const []);
   }
@@ -260,8 +263,8 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     List<int>? bytes;
     var isBundled = false;
     if (skill.sourceLayer == 'default.yaml' &&
-        bundledDefaultSkills.containsKey(path)) {
-      bytes = bundledDefaultSkills[path]!;
+        bundledSkills.containsKey(path)) {
+      bytes = bundledSkills[path]!;
       isBundled = true;
     } else {
       bytes = resources[path];
@@ -275,7 +278,7 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     final normalized = validateSkillBytes(skill, bytes);
     final layer = skill.sourceLayer ?? 'workflow.yaml';
     final dirPrefix = path.substring(0, path.length - 'SKILL.md'.length);
-    final sourceMap = isBundled ? bundledDefaultSkills : resources;
+    final sourceMap = isBundled ? bundledSkills : resources;
     final companionFiles = <String, String>{};
     final companionKeys =
         sourceMap.keys
@@ -381,19 +384,21 @@ resolveWorkflowSkills(Workflow workflow, Map<String, List<int>> resources) {
     kinds: workflow.kinds,
     readCommands: workflow.readCommands,
     readCommandOptions: workflow.readCommandOptions,
+    readCommandActorRoles: workflow.readCommandActorRoles,
+    roles: workflow.roles,
+    createRole: workflow.createRole,
     gates: workflow.gates,
     loops: workflow.loops,
     steps: workflow.steps,
-    reviewCycles: workflow.reviewCycles,
     providers: workflow.providers,
     skills: List<SkillSpec>.unmodifiable(resolved),
-    reviewers: workflow.reviewers,
-    raiseRules: workflow.raiseRules,
     levels: workflow.levels,
     triageTriggers: workflow.triageTriggers,
     designProfiles: workflow.designProfiles,
     ratingScales: workflow.ratingScales,
     policySources: workflow.policySources,
+    extensions: workflow.extensions,
+    scopedExtensions: workflow.scopedExtensions,
     fromYaml: workflow.fromYaml,
   );
   return (

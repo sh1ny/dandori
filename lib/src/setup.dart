@@ -5,12 +5,15 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import 'configuration.dart';
+import 'default_workflow_bundle.dart'
+    show bundledDefaultSkills, bundledSchemaV1Bytes;
 import 'integrity.dart';
 import 'json_splice.dart';
 import 'json_strict.dart';
+import 'modules/default/shipped_modules.dart';
 import 'skills.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'workflow_loader.dart';
 import 'yaml_subset.dart' as yaml_subset;
 
@@ -233,6 +236,21 @@ Future<WorkflowSource> rereadDiskSkillResource(
   return (name: resourcePath, bytes: bytes);
 }
 
+/// Composes an effective workflow for disk hosts (CLI, setup, CI) using the
+/// shipped module catalog with no extra modules, matching [loadWorkflow].
+EffectiveWorkflow composeDiskWorkflow({
+  WorkflowSource? project,
+  String? projectDiskPath,
+  List<WorkflowSource> patches = const [],
+  List<String> patchDiskPaths = const [],
+}) => composeEffectiveWorkflow(
+  project: project,
+  projectDiskPath: projectDiskPath,
+  patches: patches,
+  patchDiskPaths: patchDiskPaths,
+  modules: const [],
+);
+
 /// Composes the effective workflow once, discovers its disk skill resources,
 /// and compiles the configured workflow runner.
 Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
@@ -242,7 +260,7 @@ Future<ConfiguredWorkflowRunner> loadDiskWorkflow({
   ComparisonSource? comparison,
   Map<String, String> plugins = const {},
   String? projectRoot,
-  WorkflowComposer compose = composeEffectiveWorkflow,
+  WorkflowComposer compose = composeDiskWorkflow,
   Future<List<WorkflowSource>> Function(
     List<BoundDiskSkillResource> boundResources,
   )?
@@ -288,7 +306,7 @@ Future<Result> runSetupCommand({
   WorkflowSource? projectSource,
   String? projectDiskPath,
   List<({WorkflowSource source, String fullPath})> patches = const [],
-  WorkflowComposer compose = composeEffectiveWorkflow,
+  WorkflowComposer compose = composeDiskWorkflow,
 }) async {
   final jsonRequested = arguments.contains('--json');
   final dryRun = arguments.contains('--dry-run');
@@ -513,7 +531,11 @@ Future<Result> runSetupCommand({
     workflow = compileWorkflowNodeForSetup(
       effective.document,
       resources: resourceMap,
+      bundledSkills: bundledDefaultSkills,
+      schemaV1Bytes: bundledSchemaV1Bytes,
       policySources: effective.policySources,
+      modules: shippedModuleCatalog,
+      defaultSelection: v1DefaultModuleIds,
     ).workflow;
   } on FormatException catch (error) {
     return _setupError(

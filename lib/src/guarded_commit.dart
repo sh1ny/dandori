@@ -3,9 +3,9 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'checks.dart';
+import 'core/checks.dart';
 import 'codec.dart';
-import 'configuration.dart' show ConfiguredWorkflow, WorkflowSource;
+import 'core/configuration_types.dart' show ConfiguredWorkflow, WorkflowSource;
 import 'discovery.dart';
 import 'engine.dart' show DandoriEngine;
 import 'graph.dart';
@@ -13,7 +13,7 @@ import 'integrity.dart';
 import 'release.dart';
 import 'store.dart';
 import 'types.dart';
-import 'workflow.dart';
+import 'core/workflow.dart';
 import 'workflow_loader.dart' show ConfiguredWorkflowRunner;
 
 typedef SnapshotFingerprintEntry = ({
@@ -309,6 +309,8 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   final String encoded;
   try {
     encoded = codec.encode(candidate);
+  } on SectionDiagnosticException catch (error) {
+    return (revision: null, diagnostics: [error.diagnostic]);
   } on FormatException catch (error) {
     return (
       revision: null,
@@ -338,6 +340,8 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
     final String childEncoded;
     try {
       childEncoded = codec.encode(child);
+    } on SectionDiagnosticException catch (error) {
+      return (revision: null, diagnostics: [error.diagnostic]);
     } on FormatException catch (error) {
       return (
         revision: null,
@@ -547,6 +551,8 @@ class GuardedCommit {
       final String encoded;
       try {
         encoded = codec.encode(child);
+      } on SectionDiagnosticException catch (error) {
+        return [error.diagnostic];
       } on FormatException catch (error) {
         return [
           Diagnostic(
