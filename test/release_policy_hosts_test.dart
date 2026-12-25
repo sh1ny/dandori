@@ -10,6 +10,7 @@ import 'package:dandori/src/core/checks.dart'
         ChildProduction,
         FormatPolicy,
         InternalWorkflowModule,
+        RegisteredCheck,
         buildRegistryForModules;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
 import 'package:dandori/src/integrity.dart'
@@ -412,6 +413,52 @@ void main() {
       await _refusesRelease(b, runner, ordinary: rule);
     });
   }
+
+  test('a replay check cannot change the stored receipt', () async {
+    final kept = <Fields>[];
+    final b = await manuscript(
+      runner: await loadWorkflow(
+        project: source(
+          '${press(actions: '    guards: [{id: audit, name: audit}]\n')}'
+          'modules: [cycles, default, audit]\n',
+        ),
+        modules: [
+          InternalWorkflowModule(
+            id: 'audit',
+            internalChecks: {
+              'audit': RegisteredCheck(
+                replay: (ctx) {
+                  if (ctx.event['release'] case final Fields receipt) {
+                    kept.add(receipt);
+                  }
+                  return null;
+                },
+              ),
+            },
+          ),
+        ],
+      ),
+    );
+    await b.move('issue');
+    String stored() => b.runner.codec.encode(b.s.store.rows.first.item);
+    final before = stored();
+    expect(kept, isNotEmpty);
+    for (final receipt in kept) {
+      final children = receipt['children'] as List;
+      for (final change in [
+        (children.first as Map).clear,
+        children.clear,
+        receipt.clear,
+      ]) {
+        try {
+          change();
+        } on UnsupportedError {
+          // A frozen value refuses the change.
+        }
+      }
+    }
+    expect(stored(), before);
+  });
 
   for (final (label, field, reason, change)
       in <(String, String, String, ChildProduction Function(ChildProduction))>[

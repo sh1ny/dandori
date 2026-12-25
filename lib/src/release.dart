@@ -5,7 +5,8 @@ library;
 import 'dart:convert';
 
 import 'codec.dart';
-import 'core/checks.dart' show ChildProduction, freezeItemForModule;
+import 'core/checks.dart'
+    show ChildProduction, freezeItemForModule, freezeModuleValue;
 import 'graph.dart';
 import 'integrity.dart';
 import 'triage.dart';
@@ -165,7 +166,7 @@ buildGeneratedChildren({
     return (
       children: children,
       // The history stores JSON, and the module may keep its value.
-      receipt: jsonDecode(jsonEncode(receipt)) as Fields,
+      receipt: freezeModuleValue(jsonDecode(jsonEncode(receipt))) as Fields,
       drafted: drafted,
       error: null,
     );
