@@ -9,6 +9,7 @@ import 'package:dandori/src/core/checks.dart'
         InternalWorkflowModule,
         buildRegistryForModules;
 import 'package:dandori/src/graph.dart' show indexChildClaims;
+import 'package:dandori/src/store.dart' show DiagnosticSnapshot;
 
 import 'support/seam_receipts.dart';
 
@@ -173,4 +174,61 @@ void main() {
       expect(b.runner.codec.encode(b.item), before);
     },
   );
+
+  for (final rule in ['release.digest_mismatch', 'release.pending']) {
+    test('prime stops on a $rule error it did not raise itself', () async {
+      final b = await edition(false);
+      final out = await command(b.runner, _Faulty(b.item, rule), b.s, [
+        'prime',
+        '--person',
+        owner,
+      ]);
+      expect(out.code, 1);
+      final error = rows(jsonDecode(out.out) as Fields, 'errors').single;
+      expect([error['location'], error['rule']], [b.id, rule]);
+    });
+  }
+
+  test('plain output names the parent on check and list, and the missing '
+      'children everywhere', () async {
+    final b = await edition(true, shapes['duplicate']);
+    final summary = '$chapterId missing $proofA, $proofB';
+    for (final (args, line) in [
+      (['check'], 'OK (chapter: 1, proof: 0) (release pending: $summary)'),
+      (['list'], 'Release pending: $summary'),
+      (
+        ['show', b.id],
+        'Release pending: missing generated children: $proofA, $proofB',
+      ),
+    ]) {
+      final out = await command(b.runner, b.s.store, b.s, args, json: false);
+      expect(out.code, 0);
+      expect(out.out.trimRight().split('\n').last, line);
+    }
+  });
+
+  test('pending output cannot take a core field', () async {
+    final b = await edition(true);
+    for (final key in ['id', 'extensions', 'counts', 'items']) {
+      final runner =
+          withReceipts(b, key: key).runner as ConfiguredWorkflowRunner;
+      expect(
+        () => runner.registry.validateWorkflow(runner.codec.workflow),
+        configError('modules.reserved_slot'),
+        reason: key,
+      );
+    }
+  });
+}
+
+/// A store that reports [rule] for a record it holds.
+class _Faulty extends Memory implements DiagnosticSnapshot {
+  _Faulty(Item item, this.rule) : super([item]);
+  final String rule;
+  @override
+  bool get storeExists => true;
+  @override
+  String get storeRoot => 'memory';
+  @override
+  List<Diagnostic> get storeDiagnostics => [_own(chapterId, rule)];
 }

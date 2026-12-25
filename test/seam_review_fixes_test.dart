@@ -4691,7 +4691,6 @@ history:
         'context',
         'next',
         'command',
-        'releasePending',
       },
       ModuleTarget.next: {
         'extensions',
@@ -4703,7 +4702,6 @@ history:
         'context',
         'next',
         'command',
-        'releasePending',
       },
       ModuleTarget.waiting: {
         'extensions',
@@ -4795,7 +4793,7 @@ history:
       );
     }
 
-    // releasePending is reserved on show/next but refused as an anchor.
+    // releasePending is an output key, not a core slot, so it is no anchor.
     for (final target in [ModuleTarget.show, ModuleTarget.next]) {
       final badAnchor = WorkflowModule(
         id: 'rp-anchor',
@@ -4832,8 +4830,8 @@ history:
     // Always-present and conditional core keys are refused at load for each
     // target (even with no store).
     final targetReservedChecks = <ModuleTarget, List<String>>{
-      ModuleTarget.show: ['id', 'releasePending'],
-      ModuleTarget.next: ['id', 'releasePending'],
+      ModuleTarget.show: ['id'],
+      ModuleTarget.next: ['id'],
       ModuleTarget.waiting: ['person', 'prerequisite'],
       ModuleTarget.prime: [
         'mode',

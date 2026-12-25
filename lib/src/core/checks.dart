@@ -877,6 +877,55 @@ class CheckRegistry {
         );
       }
     }
+    _checkPendingSlot(workflow);
+  }
+
+  /// Keeps the output key for unfinished parents free on `show`, `list` and
+  /// `check`. The first producer decides, because one module supplies them all.
+  void _checkPendingSlot(Workflow workflow) {
+    for (final (kind, version) in resolvedFormats(workflow)) {
+      final production = formatPolicyFor(workflow, kind, version)?.production;
+      if (production == null) continue;
+      final slot = production.receipts.pendingKey;
+      if (coreItemPayloadKeys.contains(slot) ||
+          slot == 'counts' ||
+          slot == 'items') {
+        throw FormatException(
+          '[modules.reserved_slot] Module "${formatPolicyOwner!.id}" cannot use reserved slot "$slot" for pending output.',
+        );
+      }
+      for (final description in descriptionsFor(ModuleTarget.show)) {
+        if (description.topLevel.contains(slot)) {
+          throw FormatException(
+            _reservedSlotMessage(description.moduleId, slot, ModuleTarget.show),
+          );
+        }
+      }
+      return;
+    }
+  }
+}
+
+String _reservedSlotMessage(
+  String moduleId,
+  String slot,
+  ModuleTarget target,
+) =>
+    '[modules.reserved_slot] Module "$moduleId" cannot claim reserved slot "$slot" for target "${target.name}".';
+
+/// Every kind that a record of [workflow] can resolve to, with its version.
+///
+/// A base and an override count as two, whatever number the base gives itself.
+Iterable<(KindSpec, int)> resolvedFormats(Workflow workflow) sync* {
+  for (final MapEntry(key: name, value: base) in workflow.kinds.entries) {
+    for (final version in {
+      ...base.versions.keys,
+      base.formatNumber ?? workflow.formatVersion,
+      workflow.formatVersion,
+    }) {
+      final kind = workflow.resolveKind(name, version);
+      if (kind != null) yield (kind, version);
+    }
   }
 }
 
@@ -1059,11 +1108,13 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
           if (!ctx.graph.byId.containsKey(childId)) childId,
       ];
       if (missing.isNotEmpty) {
-        return bound!.production.receipts.incomplete(
-          id: ctx.id,
-          kind: kindSpec.name,
-          action: ctx.action,
-          missing: List.unmodifiable(missing),
+        return ItemLocalDiagnostic(
+          bound!.production.receipts.incomplete(
+            id: ctx.id,
+            kind: kindSpec.name,
+            action: ctx.action,
+            missing: List.unmodifiable(missing),
+          ),
         );
       }
       final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
@@ -1265,6 +1316,20 @@ final class _UndeclaredRead extends Diagnostic {
         rule: of.rule,
         reason: of.reason,
         repair: of.repair,
+      );
+}
+
+/// A diagnostic that concerns one item alone, so a briefing about the whole
+/// store can go on. Its rule cannot show that, because a module may use any.
+final class ItemLocalDiagnostic extends Diagnostic {
+  ItemLocalDiagnostic(Diagnostic of)
+    : super(
+        location: of.location,
+        field: of.field,
+        rule: of.rule,
+        reason: of.reason,
+        repair: of.repair,
+        extra: of.extra,
       );
 }
 
@@ -1572,7 +1637,6 @@ const Set<String> coreItemPayloadKeys = {
   'context',
   'next',
   'command',
-  'releasePending',
 };
 
 const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
@@ -1747,7 +1811,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
     for (final slot in topLevelCopy) {
       if (reserved.contains(slot)) {
         throw FormatException(
-          '[modules.reserved_slot] Module "${desc.moduleId}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
+          _reservedSlotMessage(desc.moduleId, slot, desc.target),
         );
       }
       final existingOwner = claimedTop[slot];

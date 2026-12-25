@@ -869,6 +869,8 @@ KindSpec? _storedKind(Workflow workflow, Item item) =>
 typedef IndexedParent = ({
   String rootId,
   String evidenceKey,
+  String pendingKey,
+  String pendingLabel,
   List<({String id, String digest})> entries,
   List<({String id, String digest})> missing,
   List<Diagnostic> errors,
@@ -938,6 +940,8 @@ ChildIndex indexChildClaims(GraphSnapshot graph) {
     byRoot[id] = (
       rootId: id,
       evidenceKey: key,
+      pendingKey: bound.production.receipts.pendingKey,
+      pendingLabel: bound.production.receipts.pendingLabel,
       entries: receipt.entries,
       missing: missing,
       errors: errors,

@@ -2,7 +2,8 @@
 /// how many rated bullets the section may hold and which records they become.
 library;
 
-import '../../core/checks.dart' show ChildProduction, FormatPolicy;
+import '../../core/checks.dart'
+    show ChildProduction, FormatPolicy, resolvedFormats;
 import '../../core/modules.dart';
 import '../../core/workflow.dart';
 import '../../integrity.dart' show Diagnostic;
@@ -255,21 +256,11 @@ Diagnostic? validateFormatPolicySettings(Workflow workflow) {
 }
 
 /// The kinds a record can resolve to, by definition path.
-///
-/// Every version counts, so a base and an override with one format ID are two
-/// formats, whatever number the base gives itself.
 Map<String, List<KindSpec>> _formatsByPath(Workflow workflow) {
   final result = <String, List<KindSpec>>{};
-  for (final MapEntry(key: name, value: base) in workflow.kinds.entries) {
-    for (final version in {
-      ...base.versions.keys,
-      base.formatNumber ?? workflow.formatVersion,
-      workflow.formatVersion,
-    }) {
-      final kind = workflow.resolveKind(name, version);
-      final path = kind == null ? null : _formatPath(kind);
-      if (path != null) (result[path] ??= []).add(kind!);
-    }
+  for (final (kind, _) in resolvedFormats(workflow)) {
+    final path = _formatPath(kind);
+    if (path != null) (result[path] ??= []).add(kind);
   }
   return result;
 }

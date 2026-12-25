@@ -574,14 +574,7 @@ class DandoriEngine {
     if (args.json) {
       return _okJson({
         'counts': graph.kindCounts,
-        if (pending.isNotEmpty)
-          'releasePending': [
-            for (final p in pending)
-              {
-                'root': p.rootId,
-                'missing': [for (final m in p.missing) m.id],
-              },
-          ],
+        ..._pendingRows(pending),
       }, extraWarnings: extraWarnings);
     }
     final summary = [
@@ -590,7 +583,7 @@ class DandoriEngine {
     ].join(', ');
     final pendingSuffix = pending.isEmpty
         ? ''
-        : ' (release pending: ${pending.map((p) => '${p.rootId} missing ${p.missing.map((m) => m.id).join(', ')}').join('; ')})';
+        : ' (${pending.first.pendingLabel.toLowerCase()} pending: ${_pendingList(pending)})';
     final errBuf = StringBuffer(_plainWarnings());
     for (final warning in indexWarnings) {
       errBuf.writeln(
@@ -867,22 +860,12 @@ class DandoriEngine {
 
     final pending = pendingParents(indexChildClaims(graph));
     if (args.json) {
-      return _okJson({
-        'items': items,
-        if (pending.isNotEmpty)
-          'releasePending': [
-            for (final p in pending)
-              {
-                'root': p.rootId,
-                'missing': [for (final m in p.missing) m.id],
-              },
-          ],
-      });
+      return _okJson({'items': items, ..._pendingRows(pending)});
     }
     final listOut = StringBuffer(renderListPlain(items));
     if (pending.isNotEmpty) {
       listOut.writeln(
-        'Release pending: ${pending.map((p) => '${p.rootId} missing ${p.missing.map((m) => m.id).join(', ')}').join('; ')}',
+        '${pending.first.pendingLabel} pending: ${_pendingList(pending)}',
       );
     }
     return (code: 0, out: listOut.toString(), err: _plainWarnings());
@@ -975,21 +958,36 @@ class DandoriEngine {
     }
 
     final (:payload, :warnings) = buildItemPayload(graph, id);
-    final pendingForItem = pendingParents(indexChildClaims(graph))
+    final pending = pendingParents(indexChildClaims(graph))
         .where((p) => p.rootId == id)
-        .toList();
-    if (pendingForItem.isNotEmpty) {
-      payload['releasePending'] = [
-        for (final m in pendingForItem.single.missing) m.id,
-      ];
+        .firstOrNull;
+    final missing = [
+      for (final entry in pending?.missing ?? const []) entry.id,
+    ];
+    if (pending != null) {
+      final slot = pending.pendingKey;
+      // Loading a workflow refuses this. A direct host can skip that check.
+      if (payload.containsKey(slot)) {
+        throw ModuleProjectionException(
+          Diagnostic(
+            location: ModuleTarget.show.name,
+            field: slot,
+            rule: 'modules.undeclared_slot',
+            reason:
+                'A module description already emitted the pending output key "$slot".',
+            repair: 'Rename the top-level slot on the ModuleDescription.',
+          ),
+        );
+      }
+      payload[slot] = missing;
     }
     if (args.json) {
       return _okJson(payload, extraWarnings: warnings);
     }
     final plain = StringBuffer(renderItemPlain(payload, graph));
-    if (pendingForItem.isNotEmpty) {
+    if (pending != null) {
       plain.writeln(
-        'Release pending: missing generated task(s): ${pendingForItem.single.missing.map((m) => m.id).join(', ')}',
+        '${pending.pendingLabel} pending: missing generated children: ${missing.join(', ')}',
       );
     }
     return (code: 0, out: plain.toString(), err: _warningLines(warnings));
@@ -5087,3 +5085,20 @@ List<Diagnostic> _diagnosticsForUnresolvedTarget(
   }
   return const [];
 }
+
+/// The output field for unfinished parents, or nothing when none is.
+Map<String, Object?> _pendingRows(List<IndexedParent> pending) => {
+  if (pending.isNotEmpty)
+    pending.first.pendingKey: [
+      for (final parent in pending)
+        {
+          'root': parent.rootId,
+          'missing': [for (final entry in parent.missing) entry.id],
+        },
+    ],
+};
+
+String _pendingList(List<IndexedParent> pending) => [
+  for (final parent in pending)
+    '${parent.rootId} missing ${parent.missing.map((entry) => entry.id).join(', ')}',
+].join('; ');
