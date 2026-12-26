@@ -210,7 +210,7 @@ formats:
 
 Set both values or neither. `generatedChildKind` names one of the kind's `children`. `generatedChildFormat` is the number of a declared format of that kind. It does not have to be the kind's `createFormat`.
 
-Dandori creates the children when a transition moves the record into a status in `canHaveChildrenIn` from a status outside it. It lists them in a receipt under `release` in the same history event. `check` requires the receipt on those events and refuses it on every other event, unless the transition declares `release` as optional evidence. A move from one status in the list to another creates nothing. Nobody can create a child of such a record by hand.
+Dandori creates the children when a transition moves the record into a status in `canHaveChildrenIn` from a status outside it. It lists them in a receipt under `release` in the same history event. `check` requires the receipt on those events and refuses it on every other event, unless `release` is required or optional evidence there. A move from one status in the list to another creates nothing. Nobody can create a child of such a record by hand.
 
 A check or trigger cannot supply `release` when the transition needs a receipt. Dandori then refuses the transition with `workflow.conflicting_output` and writes nothing. Earlier versions replaced the value. Remove `release` from the output. You can still list it as optional evidence.
 
@@ -243,8 +243,8 @@ A Dart host supplies both values as described for the limits.
 
 Only a format version with the pair has receipts. On any other version, a `release` value is ordinary evidence.
 
-- If the transition does not list `release` as optional evidence, `check` refuses the stored value.
-- If the transition lists it, Dandori keeps the value and does not act on it. It reports no pending children, creates none and does not protect their IDs. The value does not block a write, an import or `migrate-store`. The check `parentChildrenComplete` looks only at the children that exist. An approval of code does not list the children of the value as `generatedChildren`.
+- If the event does not allow `release` as evidence, `check` refuses the stored value.
+- If `release` is required or optional evidence there, Dandori keeps the value and does not act on it. `check` can then succeed although children are missing. Dandori reports no pending children, creates none and does not protect their IDs. The value does not block a write, an import or `migrate-store`. The check `parentChildrenComplete` looks only at the children that exist. An approval of code does not list the children of the value as `generatedChildren`.
 
 Earlier versions treated every listed `release` value with a list of children as a receipt. If a value of yours records children that Dandori generated, restore the pair and the workflow files that generated them before you continue. If it is unrelated, leave it as it is. You do not have to change stored records. An approval that lists `generatedChildren` from an earlier version stays valid.
 
