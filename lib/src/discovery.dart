@@ -6,7 +6,6 @@ import 'core/modules.dart';
 import 'graph.dart';
 import 'graph_eval.dart';
 import 'integrity.dart';
-import 'release.dart' show releasedChildIdsOf;
 import 'skills.dart' show setupInstallHint;
 import 'types.dart';
 import 'core/workflow.dart';
@@ -1193,11 +1192,6 @@ bool _isBlockedForMissingChildren({
           stored.item.fields,
         ) !=
         null) {
-      return false;
-    }
-    final released = releasedChildIdsOf(stored.item);
-    if (released != null &&
-        released.any((cid) => !graph.byId.containsKey(cid))) {
       return false;
     }
   }

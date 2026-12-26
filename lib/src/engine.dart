@@ -13,7 +13,6 @@ import 'guarded_commit.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'prime.dart' show runPrime;
-import 'release.dart';
 import 'store.dart';
 import 'types.dart';
 import 'core/workflow.dart';
@@ -1767,8 +1766,9 @@ class DandoriEngine {
                     field: 'parent',
                     rule: 'graph.generated_children_only',
                     reason:
-                        'Parent "$resolvedParent" (${parentKind.name}) owns generated tasks; manual child creation is forbidden.',
-                    repair: 'Generated tasks are created automatically when the root is released.',
+                        'Parent "$resolvedParent" (${parentKind.name}) generates its own children; manual child creation is forbidden.',
+                    repair:
+                        'Use the workflow transition that generates children for "$resolvedParent" instead of creating them by hand.',
                   ),
                 ],
               ),

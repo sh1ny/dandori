@@ -2,7 +2,8 @@
 library;
 
 import 'package:dandori/src/graph.dart' show analyzeGraph;
-import 'package:dandori/src/release.dart' show reconstructPendingRelease;
+import 'package:dandori/src/guarded_commit.dart'
+    show reconstructPendingChildren;
 
 import 'support/seam_release_binding.dart';
 import 'support/seam_release_codec.dart';
@@ -157,7 +158,7 @@ void main() {
       final parent = b.s.store.rows.first;
       final before = p.calls;
       final g = analyzeGraph([parent], b.runner.codec);
-      final result = reconstructPendingRelease(g, b.id);
+      final result = reconstructPendingChildren(g, b.id);
       expect(result.errors, isEmpty);
       expect(p.calls, greaterThan(before));
       expect(

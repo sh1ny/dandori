@@ -2,7 +2,6 @@ import 'core/checks.dart';
 import 'codec.dart';
 import 'discovery.dart' show waitsOn;
 import 'integrity.dart';
-import 'release.dart';
 import 'types.dart';
 import 'core/workflow.dart';
 
@@ -941,7 +940,7 @@ ChildIndex indexChildClaims(GraphSnapshot graph) {
             field: key,
             rule: '$key.wrong_parent',
             reason:
-                'Release receipt on "$id" expects child "${entry.id}", but "${entry.id}" already exists under parent "$parent".',
+                'Receipt on "$id" expects child "${entry.id}", but "${entry.id}" already exists under parent "$parent".',
             repair:
                 'Resolve the conflicting record "${entry.id}" without overwriting it, then retry.',
           ),
@@ -971,8 +970,9 @@ ChildIndex indexChildClaims(GraphSnapshot graph) {
           field: evidenceKey,
           rule: '$evidenceKey.duplicate_id',
           reason:
-              'Generated child ID "$childId" is claimed by multiple release receipts: ${owners.join(', ')}.',
-          repair: 'Resolve the conflicting release receipts before mutating these roots.',
+              'Generated child ID "$childId" is claimed by multiple receipts: ${owners.join(', ')}.',
+          repair:
+              'Resolve the conflicting receipts before changing these parents.',
         ),
       );
     }

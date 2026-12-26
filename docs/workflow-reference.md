@@ -233,11 +233,32 @@ The receipt also records who created the source record. Repair does not use that
 
 The errors at load are those in [Rated work limits](#rated-work-limits). `modules.invalid_value` also covers a missing half of the pair, a kind that is not an allowed child, a format number that the kind does not declare, a source format without a `ratedBulletList` section and a section that Dandori cannot fill.
 
-The two kinds of workflow that now stop loading also stop for these settings. Before you remove the pair instead of selecting `default`, check that no stored record has a `release` receipt. Without the pair Dandori refuses those receipts and cannot restore a missing child.
+The two kinds of workflow that now stop loading also stop for these settings. Before you remove the pair instead of selecting `default`, run `check` and make sure that it lists no pending children. Then look for stored records with a `release` receipt, and read [Receipts without the pair](#receipts-without-the-pair).
 
 A patch can add both values to a format that omits them. Records that already passed through such a transition then have no receipt, so `check` fails on them.
 
 A Dart host supplies both values as described for the limits.
+
+#### Receipts without the pair
+
+Only a format version with the pair has receipts. On any other version, a `release` value is ordinary evidence.
+
+- If the transition does not list `release` as optional evidence, `check` refuses the stored value.
+- If the transition lists it, Dandori keeps the value and does not act on it. It reports no pending children, creates none and does not protect their IDs. The value does not block a write, an import or `migrate-store`. The check `parentChildrenComplete` looks only at the children that exist. An approval of code does not list the children of the value as `generatedChildren`.
+
+Earlier versions treated every listed `release` value with a list of children as a receipt. If a value of yours records children that Dandori generated, restore the pair and the workflow files that generated them before you continue. If it is unrelated, leave it as it is. You do not have to change stored records. An approval that lists `generatedChildren` from an earlier version stays valid.
+
+#### Pending children in the output
+
+`check`, `list` and `show` report children that a receipt lists but the store does not have, under `releasePending`. The name belongs to `default` only where a format generates records:
+
+- If any format in the workflow has the pair, no other module can declare the top-level field `releasePending` for `show`. Loading fails with `modules.reserved_slot`, without a file or line. A patch that adds the pair has the same effect. Rename the field or declare it under `namespaced`.
+- Without the pair, another module can declare it for `show`. It can always declare it for `next`.
+- `after` cannot name `releasePending`. That fails with `modules.unknown_anchor`.
+
+`prime` leaves a parent with missing children out of its global errors, so that the briefing still covers other work. It does this only for the error that `default` itself returns from `parentChildrenComplete`. If a module or store reports `graph.missing_released_child`, `release.digest_mismatch` or `release.pending` on its own, `prime` now stops with exit code 1. Correct the problem that the error describes.
+
+If the code that reads a receipt throws, the command fails with `record.format` at the parent and writes nothing more. If the command had already finished its writes, it succeeds and prints the error as a warning.
 
 ## Steps and transitions
 
@@ -516,7 +537,31 @@ These internal names moved to `lib/src/modules/default/`, so change the import:
 - To `review_config.dart` from `core/workflow.dart`: `ReviewerSpec`, `ReviewerAttachmentSpec` and `RaiseRuleSpec`.
 - To `verdict_role.dart` from `core/workflow.dart`: `VerdictRole`. `src/workflow.dart` still exports it.
 
-`release.dart` no longer has `deriveGeneratedChildren`. Get the bound production from `registry.childProductionFor(workflow, kind, fields)` and pass it to `buildGeneratedChildren` in the same file. It returns the children and the receipt, or an `error` where the old function threw. `validateCandidateInGraph` now also checks that `extraCreated` can be repaired from the candidate.
+`release.dart` no longer has `deriveGeneratedChildren`. Get the bound production from `registry.childProductionFor(workflow, kind, fields)` and pass it to `buildGeneratedChildren` in `guarded_commit.dart`. It returns the children and the receipt, or an `error` where the old function threw. `validateCandidateInGraph` now also checks that `extraCreated` can be repaired from the candidate.
+
+Code that imports files under `src/` needs these changes for receipts. There are no exports under the old names, and `dandori.dart` exports the same names as before.
+
+| Old name in `release.dart` | Replacement |
+| --- | --- |
+| `findReleaseReceipt`, `releasedChildIdsOf` | `readChildReceipt(registry, workflow, kind, item)` in `core/checks.dart`. It returns `null` if the format generates no records. Otherwise `receipt` is `null` if there is none, and `receipt.ids` has the IDs |
+| `buildGeneratedChildren` | The same name in `guarded_commit.dart` |
+| `reconstructPendingRelease` | `reconstructPendingChildren` in `guarded_commit.dart` |
+| `reconstructMissingChildren` | None. Use the first of the `errors` that `reconstructPendingChildren` returns |
+| `ReleaseIndex`, `IndexedReleaseRoot` | `ChildIndex` and `IndexedParent` in `graph.dart` |
+| `indexReleaseReceipts` | `indexChildClaims` in `graph.dart` |
+| `PendingRelease`, `inspectPendingReleases` | `pendingParents(index)` in `graph.dart`, which returns the `IndexedParent` entries |
+
+- A `ChildProduction` now has two more members. `sourceField` is the field that a failure names when it has none of its own. `receipts` reads the evidence that `seal` wrote. Copy both when you copy a production. To keep the shipped receipts, use `releaseReceipts` from `release.dart`.
+- `readChildReceipt` throws `ChildReceiptFailure` if the reader throws. Do not treat that as a parent without a receipt.
+- `GuardedView` has `childIndex` in place of `releaseIndex`, as argument and as getter.
+- `buildRegistryForModules` no longer refuses `releasePending`. If you call it yourself, call `validateWorkflow(workflow)` on the result to find the collision with `show`.
+
+Some messages have new wording, also for the default workflow. Their codes, fields and locations are the same. Do not match on the text:
+
+- The refusal to create a child by hand, `graph.generated_children_only`.
+- The line about pending children in `show` without `--json`.
+- The errors `release.wrong_parent`, `release.edited_root`, `release.pending`, `release.derivation_failed`, `release.digest_mismatch`, `release.count_mismatch` and `release.source_drift`, and `release.duplicate_id` when two parents claim one ID.
+- The advice of `record.format` when Dandori cannot create the missing children.
 
 `src/workflow.dart` now exports its own `TransitionSpec`, a subclass of the core type that adds the optional `verdictRole`. Constructor calls through that import work as before. A variable that receives transitions from a loaded workflow needs an inferred type, or the type from `core/workflow.dart`.
 

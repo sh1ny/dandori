@@ -59,9 +59,9 @@ void main() {
           );
         }
       }
-      problem(
+      refused(
         await rejectCreate(s, taskBody(), parent: c.id),
-        'generated tasks',
+        'graph.generated_children_only',
       );
       for (final id in [storyId, epicId]) {
         refused(

@@ -2,15 +2,16 @@
 format: 2
 id: "t-284fceca2d23bd952e99a57460bc043e"
 kind: "task"
-status: "open"
+status: "active"
 summary: "Recover missing children and remove core policy imports"
 parent: "s-1ece002e375a2d8a31cf59b441582aae"
 depends: ["t-f1b58eb0f22bcb172c63db7fb82919d7"]
 design: ["p-0195719d0746614dfc56c06e40bff7c4#context","p-0195719d0746614dfc56c06e40bff7c4#decisions","p-0195719d0746614dfc56c06e40bff7c4#modules","p-0195719d0746614dfc56c06e40bff7c4#interactions","p-0195719d0746614dfc56c06e40bff7c4#state","p-0195719d0746614dfc56c06e40bff7c4#limits","p-0195719d0746614dfc56c06e40bff7c4#verification","p-0195719d0746614dfc56c06e40bff7c4#changes","p-0195719d0746614dfc56c06e40bff7c4#locks","p-0195719d0746614dfc56c06e40bff7c4#guard","p-0195719d0746614dfc56c06e40bff7c4#boundary"]
 history:
   - {"action":"create","to":"open","person":"sh1ny","agent":"GPT-6.3 Astra","channel":"cli","at":"2026-12-25T19:44:06Z"}
+  - {"action":"start","to":"active","person":"sh1ny","agent":"Claude Opus 5.6","channel":"cli","at":"2026-12-26T07:09:33Z"}
 complexity: "complex"
-seal: {"metadata":"94aadebc57ce6dc5babf7aa6cd6c8b46d3106be5f6348869394973fc3ab557f1","structure":"671751d5f81ee9ee86616bfdf072ee28c2d7eef0e84680a49ddb5296895e9814","Triage":"c792a3512fd55d8939ca95c3efb3f073f2d65af8abb92492f3a2a4fc8f5042df","Design detail":"871a8d4d6f37b09d43ca0fd352e8215961a958991440a04f827f45fbfbbb628c","Work":"f7603f46774f5f9bf931f5e6db76a4187169a055f07408909c2fba76864cebd9","Acceptance":"f4f804198250378a685bc4949b0da249b58f9d3de941e67b75b8d1c7f0aac209","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
+seal: {"metadata":"0a1093d94167fc36f1235d2358c122f681bcbcde23f360091f14d0632b41144c","structure":"671751d5f81ee9ee86616bfdf072ee28c2d7eef0e84680a49ddb5296895e9814","Triage":"c792a3512fd55d8939ca95c3efb3f073f2d65af8abb92492f3a2a4fc8f5042df","Design detail":"871a8d4d6f37b09d43ca0fd352e8215961a958991440a04f827f45fbfbbb628c","Work":"f7603f46774f5f9bf931f5e6db76a4187169a055f07408909c2fba76864cebd9","Acceptance":"f4f804198250378a685bc4949b0da249b58f9d3de941e67b75b8d1c7f0aac209","Notes":"103c3974fb07c5abae7460edae6f5972b375e0d910e36fe1067a2de5915cac5d"}
 ---
 # Recover missing children and remove core policy imports
 

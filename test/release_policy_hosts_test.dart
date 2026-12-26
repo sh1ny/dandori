@@ -13,10 +13,10 @@ import 'package:dandori/src/core/checks.dart'
         RegisteredCheck,
         buildRegistryForModules;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
+import 'package:dandori/src/guarded_commit.dart'
+    show buildGeneratedChildren, reconstructPendingChildren;
 import 'package:dandori/src/integrity.dart'
     show ActorPair, Diagnostic, assertRecordIntegrity, inspectRecordIntegrity;
-import 'package:dandori/src/release.dart'
-    show buildGeneratedChildren, reconstructPendingRelease;
 import 'package:dandori/src/triage.dart' show evaluateItemTriage;
 import 'package:dandori/src/workflow.dart' show KindSpec, SectionSpec;
 
@@ -362,7 +362,7 @@ void main() {
 
     await b.move('issue');
     b.s.store.rows.removeLast();
-    final repaired = reconstructPendingRelease(
+    final repaired = reconstructPendingChildren(
       analyzeGraph(b.s.store.rows, codec, registry: bound.registry),
       b.id,
     );
@@ -582,7 +582,7 @@ void main() {
               ? yaml
               : yaml.replaceFirst('        ratingField: weight\n', ''),
         ) as ConfiguredWorkflowRunner;
-        final repaired = reconstructPendingRelease(
+        final repaired = reconstructPendingChildren(
           analyzeGraph([parent], runner.codec, registry: runner.registry),
           b.id,
         );
@@ -594,7 +594,9 @@ void main() {
         if (count != 2) {
           expect(
             repaired.errors.first.reason,
-            endsWith('records 2 children, but rated work has $count bullets.'),
+            endsWith(
+              'records 2 children, but the workflow generated $count drafts.',
+            ),
           );
         }
       });
@@ -646,7 +648,7 @@ void main() {
           },
         ),
       );
-      final repaired = reconstructPendingRelease(
+      final repaired = reconstructPendingChildren(
         analyzeGraph(
           [b.s.store.rows.first],
           MarkdownCodec(workflow: bound.codec.workflow),

@@ -10,7 +10,6 @@ import 'discovery.dart';
 import 'engine.dart' show DandoriEngine;
 import 'graph.dart';
 import 'integrity.dart';
-import 'release.dart';
 import 'store.dart';
 import 'types.dart';
 import 'core/workflow.dart';
@@ -403,6 +402,362 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   return (revision: revision, diagnostics: diagnostics);
 }
 
+const Set<String> _coreFields = {
+  'format',
+  'id',
+  'kind',
+  'status',
+  'parent',
+  'history',
+  'locks',
+};
+
+/// Builds the children that [production] drafts from [source] and the evidence
+/// for them, for a new transition and for repair alike.
+///
+/// [childIds] gets the kind and the number of the new records and returns one ID
+/// for each. Any failure comes back as [error], located at the source. [drafted]
+/// is the number of drafts, also after a failure that left it known.
+({List<Item> children, Fields receipt, int? drafted, Diagnostic? error})
+buildGeneratedChildren({
+  required Workflow workflow,
+  required DocumentCodec codec,
+  required KindSpec sourceKind,
+  required ChildProduction production,
+  required Item source,
+  required String sourceId,
+  required ActorPair actor,
+  required ActorPair? sourceAuthor,
+  required String timestamp,
+  required List<String> Function(KindSpec target, int count) childIds,
+}) {
+  var field = production.sourceField;
+  int? current, drafted;
+  var sealing = false;
+  ({List<Item> children, Fields receipt, int? drafted, Diagnostic? error})
+  refuse(Diagnostic error) =>
+      (children: const [], receipt: const {}, drafted: drafted, error: error);
+
+  try {
+    final kind = workflow.resolveKind(
+      production.targetKind,
+      production.targetFormat,
+    );
+    if (kind == null) {
+      throw FormatException(
+        'The format policy generates "${production.targetKind}" records of format ${production.targetFormat}, which the workflow does not declare.',
+      );
+    }
+    final derived = production.derive(
+      freezeItemForModule(source),
+      actor,
+      codec,
+    );
+    // The module may keep its list, so read it once.
+    final drafts = [...derived.drafts];
+    if (derived.error == null || drafts.isNotEmpty) drafted = drafts.length;
+    if (derived.error != null) return refuse(derived.error!);
+    if (drafts.isEmpty) {
+      throw FormatException(
+        'Format "${sourceKind.formatId ?? sourceKind.name}" generated no records. Another section may take the place of the one that lists them.',
+      );
+    }
+    final ids = childIds(kind, drafts.length);
+    if (ids.length != drafts.length) {
+      throw FormatException(
+        'The format generated ${drafts.length} records for ${ids.length} IDs.',
+      );
+    }
+
+    final children = <Item>[];
+    final entries = <({String id, String digest})>[];
+    for (final (i, retained) in drafts.indexed) {
+      current = i + 1;
+      // The module may keep its draft, so the record needs its own copy.
+      final draft = freezeItemForModule(retained);
+      for (final key in draft.fields.keys) {
+        if (_coreFields.contains(key)) {
+          throw FormatException('A generated record cannot set "$key".');
+        }
+      }
+      // Diagnostics and locks follow the field order, so keep `parent` first.
+      final parent = {'parent': sourceId};
+      final child = (
+        fields: <String, Object?>{
+          'format': production.targetFormat,
+          'id': ids[i],
+          'kind': production.targetKind,
+          'status': kind.initialStatus,
+          for (final MapEntry(:key, :value) in draft.fields.entries) ...{
+            if (key == 'depends') ...parent,
+            key: value,
+          },
+          if (!draft.fields.containsKey('depends')) ...parent,
+          'history': <Fields>[
+            {
+              'action': workflow.createAction,
+              'to': kind.initialStatus,
+              'person': actor.person,
+              'agent': actor.agent,
+              'channel': workflow.cliChannel,
+              'at': timestamp,
+            },
+          ],
+        },
+        title: draft.title,
+        sections: draft.sections,
+      );
+      children.add(child);
+      entries.add((id: ids[i], digest: codec.sha256Hex(codec.encode(child))));
+    }
+
+    current = null;
+    sealing = true;
+    field = production.evidenceKey;
+    final receipt = production.seal(
+      sourceAuthor,
+      timestamp,
+      List.unmodifiable(entries),
+    );
+    return (
+      children: children,
+      // The history stores JSON, and the module may keep its value.
+      receipt: freezeModuleValue(jsonDecode(jsonEncode(receipt))) as Fields,
+      drafted: drafted,
+      error: null,
+    );
+  } catch (error) {
+    final known = error is SectionDiagnosticException && !sealing
+        ? error.diagnostic
+        : null;
+    if (known != null && current == null) return refuse(known);
+    final cause = error is FormatException ? error.message : '$error';
+    return refuse(
+      Diagnostic(
+        // A generated record has an ID that is not stored yet.
+        location: sourceId,
+        field: known == null ? field : known.field,
+        rule: known?.rule ?? 'record.format',
+        reason: current == null ? cause : 'Generated record $current: $cause',
+        repair:
+            known?.repair ??
+            'Fix the record or the workflow format, then retry.',
+        extra: known?.extra ?? const {},
+      ),
+    );
+  }
+}
+
+Diagnostic? _buildSourceDriftDiagnostic(
+  GraphSnapshot graph,
+  IndexedParent parent,
+) {
+  final rootId = parent.rootId, key = parent.evidenceKey;
+  final origin = parent.origin!;
+  final pinned =
+      graph.replays[rootId]?.state.values
+          .whereType<PinnedWorkflowSources>()
+          .firstOrNull
+          ?.pinnedWorkflowSources ??
+      const [];
+  if (pinned.isEmpty) return null;
+
+  final loaded = graph.workflow.policySources;
+  if (loaded.isEmpty) return null;
+
+  var identical = pinned.length == loaded.length;
+  if (identical) {
+    for (var i = 0; i < pinned.length; i++) {
+      if (pinned[i].name != loaded[i].name ||
+          pinned[i].sha256 != loaded[i].sha256) {
+        identical = false;
+        break;
+      }
+    }
+  }
+  if (identical) return null;
+
+  final pinnedByName = {for (final s in pinned) s.name: s.sha256};
+  final loadedByName = {for (final s in loaded) s.name: s.sha256};
+  final changes = <String>[];
+  for (final s in loaded) {
+    final prev = pinnedByName[s.name];
+    if (prev == null) {
+      changes.add('added ${s.name} (${s.sha256})');
+    } else if (prev != s.sha256) {
+      changes.add('changed ${s.name} ($prev -> ${s.sha256})');
+    }
+  }
+  for (final s in pinned) {
+    if (!loadedByName.containsKey(s.name)) {
+      changes.add('missing ${s.name} (${s.sha256})');
+    }
+  }
+  if (changes.isEmpty) {
+    changes.add('reordered layers');
+  }
+
+  final pinnedList = pinned.map((s) => '${s.name}=${s.sha256}').join(', ');
+  final loadedList = loaded.map((s) => '${s.name}=${s.sha256}').join(', ');
+  final eventAt = origin.eventAt;
+  final actorDesc = _describeActor(origin.actor);
+
+  return Diagnostic(
+    location: rootId,
+    field: key,
+    rule: '$key.source_drift',
+    reason:
+        'Loaded workflow sources differ from recorded sources for "$rootId" '
+        '(children generated at $eventAt by $actorDesc): ${changes.join('; ')}. '
+        'Recorded sources: [$pinnedList]. Loaded sources: [$loadedList].',
+    repair:
+        'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($eventAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+  );
+}
+
+String _describeActor(ActorPair actor) => actor.agent == null
+    ? actor.person
+    : '${actor.person} (agent: ${actor.agent})';
+
+/// Builds the missing children of [rootId] again from its receipt.
+///
+/// Every child must match the digest in the receipt, also one that is already
+/// present. Otherwise nothing is returned. A present child is not compared with
+/// what is stored, because it may have changed since.
+({List<Item> missingChildren, List<Diagnostic> errors})
+reconstructPendingChildren(
+  GraphSnapshot graph,
+  String rootId, {
+  ChildIndex? index,
+}) {
+  final idx = index ?? indexChildClaims(graph);
+  final entry = idx.byRoot[rootId];
+  if (entry == null) {
+    return (missingChildren: const <Item>[], errors: const <Diagnostic>[]);
+  }
+  if (entry.errors.isNotEmpty) {
+    return (missingChildren: const <Item>[], errors: entry.errors);
+  }
+  if (entry.missing.isEmpty) {
+    return (missingChildren: const <Item>[], errors: const <Diagnostic>[]);
+  }
+
+  final stored = graph.byId[rootId]!;
+  final kindSpec = graph.kindOf(rootId);
+  final origin = entry.origin!;
+  final key = entry.evidenceKey;
+  final at = origin.at;
+  final actorDesc = _describeActor(origin.actor);
+
+  final production = graph.registry.childProductionFor(
+    graph.workflow,
+    kindSpec,
+    stored.item.fields,
+  );
+  if (production == null) {
+    final drift = _buildSourceDriftDiagnostic(graph, entry);
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: key,
+          rule: '$key.derivation_failed',
+          reason:
+              'Kind "${kindSpec.name}" on "$rootId" (children generated at $at by $actorDesc) has no generated child specification in the loaded workflow.',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
+
+  final childIds = [for (final c in entry.entries) c.id];
+  final expectedDigests = {for (final c in entry.entries) c.id: c.digest};
+  final derived = buildGeneratedChildren(
+    workflow: graph.workflow,
+    codec: graph.codec,
+    sourceKind: kindSpec,
+    production: production,
+    source: stored.item,
+    sourceId: rootId,
+    actor: origin.actor,
+    sourceAuthor: graph.replays[rootId]?.createAuthor,
+    timestamp: at,
+    childIds: (_, _) => childIds,
+  );
+  if (derived.error != null) {
+    final drift = _buildSourceDriftDiagnostic(graph, entry);
+    final drafted = derived.drafted;
+    final wrongCount = drafted != null && drafted != childIds.length;
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: key,
+          rule: wrongCount ? '$key.count_mismatch' : '$key.derivation_failed',
+          reason: wrongCount
+              ? 'Receipt on "$rootId" (children generated at $at by $actorDesc) records ${childIds.length} children, but the workflow generated $drafted drafts.'
+              : 'Failed to derive generated children for "$rootId" (children generated at $at by $actorDesc): ${derived.error!.reason}',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
+
+  final toCreate = <Item>[];
+  for (final child in derived.children) {
+    final cid = child.fields['id'] as String;
+    final String actualDigest;
+    try {
+      actualDigest = graph.codec.sha256Hex(graph.codec.encode(child));
+    } catch (error) {
+      final drift = _buildSourceDriftDiagnostic(graph, entry);
+      return (
+        missingChildren: const <Item>[],
+        errors: [
+          Diagnostic(
+            location: rootId,
+            field: key,
+            rule: '$key.derivation_failed',
+            reason:
+                'Failed to encode derived child "$cid" for "$rootId" (children generated at $at by $actorDesc): $error',
+            repair:
+                'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+          ),
+          if (drift != null) drift,
+        ],
+      );
+    }
+    if (actualDigest != expectedDigests[cid]) {
+      final drift = _buildSourceDriftDiagnostic(graph, entry);
+      return (
+        missingChildren: const <Item>[],
+        errors: [
+          Diagnostic(
+            location: rootId,
+            field: key,
+            rule: '$key.digest_mismatch',
+            reason:
+                'Reconstructed generated child "$cid" for "$rootId" (children generated at $at by $actorDesc) has digest "$actualDigest", expected "${expectedDigests[cid]}".',
+            repair:
+                'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+          ),
+          if (drift != null) drift,
+        ],
+      );
+    }
+    if (!graph.byId.containsKey(cid)) {
+      toCreate.add(child);
+    }
+  }
+  return (missingChildren: toCreate, errors: const <Diagnostic>[]);
+}
+
 /// Repairs [parent] as if the process had stopped right after writing it.
 /// Returns an error unless that gives exactly [children], with the text in
 /// [encoded] and the digests in the receipt.
@@ -424,7 +779,7 @@ Diagnostic? _checkRepairable({
     final graph = analyzeGraph([parent], codec, registry: registry);
     final index = indexChildClaims(graph);
     if (index.failures.firstOrNull case final failure?) return failure;
-    final repaired = reconstructPendingRelease(graph, id, index: index);
+    final repaired = reconstructPendingChildren(graph, id, index: index);
     if (repaired.errors.isNotEmpty) {
       cause = repaired.errors.first.reason;
     } else {
@@ -654,7 +1009,7 @@ class GuardedCommit {
             location: child.fields['id']?.toString() ?? '<generated-child>',
             rule: 'record.format',
             reason: error.message,
-            repair: 'Restore the unmodified release inputs and retry.',
+            repair: 'Restore the unmodified inputs used to generate the children and retry.',
           ),
         ];
       }
@@ -720,17 +1075,17 @@ class GuardedCommit {
           Diagnostic(
             location: rootId,
             field: 'seal',
-            rule: 'release.edited_root',
+            rule: '${parent.evidenceKey}.edited_root',
             reason:
-                'Pending release root "$rootId" has unimported edits ($changedList) and cannot be repaired or imported until restored.',
+                'Parent "$rootId" has pending children and unimported edits ($changedList) and cannot be repaired or imported until restored.',
             repair:
-                'Save edits separately, restore the sealed version of "$rootId", let a live command repair the release, then reapply and import permitted edits.',
+                'Save edits separately, restore the sealed version of "$rootId", let a live command create the missing children, then reapply and import permitted edits.',
           ),
         ];
         continue;
       }
 
-      final rec = reconstructPendingRelease(graph, rootId, index: index);
+      final rec = reconstructPendingChildren(graph, rootId, index: index);
       if (rec.errors.isNotEmpty) {
         blockedRoots[rootId] = rec.errors;
         continue;
@@ -1037,10 +1392,10 @@ class GuardedCommit {
           for (final p in pending)
             Diagnostic(
               location: p.rootId,
-              rule: 'release.pending',
+              rule: '${p.evidenceKey}.pending',
               reason:
-                  'Root "${p.rootId}" has pending release children (${p.missing.map((m) => m.id).join(', ')}) and cannot be migrated before repair.',
-              repair: 'Run an ordinary guarded command to repair the pending release, then retry "dandori migrate-store".',
+                  'Parent "${p.rootId}" has pending children (${p.missing.map((m) => m.id).join(', ')}) and cannot be migrated before repair.',
+              repair: 'Run an ordinary guarded command to create the missing children, then retry "dandori migrate-store".',
             ),
         ],
       );

@@ -7,7 +7,6 @@ import '../codec.dart';
 import 'configuration_types.dart';
 import '../graph.dart';
 import '../integrity.dart';
-import '../release.dart';
 import '../types.dart';
 import 'workflow.dart';
 import 'modules.dart';
@@ -1452,6 +1451,67 @@ class ModuleCheckFailure implements Exception {
 /// may exist, so no caller may treat this as a parent without one.
 class ChildReceiptFailure extends ModuleCheckFailure {
   ChildReceiptFailure(Diagnostic of) : super(UnreadableReceiptDiagnostic(of));
+}
+
+/// How the format of [item] generates children, and what its evidence promises,
+/// or null when the format generates none. [kind] is the kind that [item]
+/// resolves to.
+///
+/// Throws a [ChildReceiptFailure] when the reader throws. The receipt is null
+/// only when the reader found none.
+({ChildProduction production, ChildReceipt? receipt})? readChildReceipt(
+  CheckRegistry registry,
+  Workflow workflow,
+  KindSpec kind,
+  Item item,
+) {
+  final production = registry.childProductionFor(workflow, kind, item.fields);
+  if (production == null) return null;
+  final id = item.fields['id'] as String;
+  final key = production.evidenceKey;
+  final history = item.fields['history'];
+  try {
+    final receipt = production.receipts.read(
+      id,
+      List.unmodifiable([
+        if (history is List)
+          for (final event in history)
+            if (event is Map<String, Object?> && event.containsKey(key))
+              (
+                value: freezeModuleValue(event[key]),
+                person: freezeModuleValue(event['person']),
+                agent: freezeModuleValue(event['agent']),
+                at: freezeModuleValue(event['at']),
+              ),
+      ]),
+    );
+    if (receipt == null) return (production: production, receipt: null);
+    final ids = receipt.ids;
+    return (
+      production: production,
+      // The module may keep its lists.
+      receipt: (
+        ids: ids == null ? null : List.unmodifiable(ids),
+        entries: List.unmodifiable(receipt.entries),
+        diagnostics: List.unmodifiable(receipt.diagnostics),
+        origin: receipt.origin,
+      ),
+    );
+  } catch (error) {
+    throw ChildReceiptFailure(
+      Diagnostic(
+        location: id,
+        field: key,
+        rule: 'record.format',
+        reason:
+            'The format policy could not read "$key" in the history of "$id": $error',
+        repair: moduleCallbackRepair(
+          error,
+          'Fix the module that supplies the format policy, then retry.',
+        ),
+      ),
+    );
+  }
 }
 
 /// Runs [check]'s snapshot callback on a read-only or post-write guidance path,

@@ -35,15 +35,7 @@ const _neutral = {
 const _release = 'src/release.dart';
 const _triage = 'src/triage.dart';
 typedef _Pair = (String, String);
-final _allowed = <_Pair>{
-  ('src/core/checks.dart', _release),
-  ('src/discovery.dart', _release),
-  ('src/engine.dart', _release),
-  ('src/graph.dart', _release),
-  ('src/guarded_commit.dart', _release),
-  ('src/codec.dart', _triage),
-  (_release, _triage),
-};
+final _allowed = <_Pair>{('src/codec.dart', _triage)};
 
 Iterable<String> _targets(String from, String content) sync* {
   final parsed = parseString(
@@ -97,16 +89,15 @@ Iterable<String> _targets(String from, String content) sync* {
 }
 
 // Exercise the same entry points and exceptions without deriving fixture
-// imports from the allowlist. Both deferred targets lead to further files.
+// imports from the allowlist. The deferred target leads to further files.
 Map<String, String> _fixture() => {
   for (final root in _roots) root: '',
-  'src/engine.dart': "import 'release.dart'; import 'guarded_commit.dart';",
-  'src/core/checks.dart': "import '../release.dart';",
-  'src/graph.dart': "export 'package:dandori/src/release.dart';",
-  'src/discovery.dart': "import 'release.dart';",
-  'src/guarded_commit.dart': "import 'release.dart';",
+  'src/engine.dart': "import 'guarded_commit.dart';",
+  'src/core/checks.dart': "import '../types.dart';",
+  'src/graph.dart': "export 'package:dandori/src/types.dart';",
+  'src/discovery.dart': "import 'types.dart';",
+  'src/guarded_commit.dart': "import 'types.dart';",
   'src/codec.dart': "import 'triage.dart';",
-  _release: "import 'triage.dart';",
   _triage: "import 'engine.dart'; export 'types.dart' if (dart.library.io) 'skills.dart';",
   'src/types.dart':
       "import 'dart:convert'; import 'package:elsewhere/src/review.dart';",
@@ -115,7 +106,7 @@ Map<String, String> _fixture() => {
 };
 
 void main() {
-  test('core uses exactly the seven remaining direct exceptions', () {
+  test('core uses only the codec to triage exception', () {
     final audit = _audit((path) => File('lib/$path').readAsStringSync());
     expect(audit.forbidden, isEmpty);
     expect(audit.stale, isEmpty);
@@ -136,11 +127,11 @@ void main() {
   );
   test('moving an edge reveals both the unused grant and the new caller', () {
     final graph = _fixture()
-      ..['src/discovery.dart'] = ''
-      ..['src/workflow_patches.dart'] = "import 'release.dart';";
+      ..['src/codec.dart'] = ''
+      ..['src/workflow_patches.dart'] = "import 'triage.dart';";
     final audit = _audit((path) => graph[path]!);
-    expect(audit.stale, {('src/discovery.dart', _release)});
-    expect(audit.forbidden, {('src/workflow_patches.dart', _release)});
+    expect(audit.stale, {('src/codec.dart', _triage)});
+    expect(audit.forbidden, {('src/workflow_patches.dart', _triage)});
   });
   test(
     'follow deferred code, conditional exports, imports and parts by full path',

@@ -13,10 +13,12 @@ import 'package:dandori/src/core/checks.dart'
         FormatPolicy,
         InternalWorkflowModule,
         ReplayCheckContext,
+        SnapshotCheckContext,
         buildRegistryForModules;
 import 'package:dandori/src/core/workflow.dart' show KindSpec;
 import 'package:dandori/src/graph.dart' show analyzeGraph;
-import 'package:dandori/src/guarded_commit.dart' show guardedCommands;
+import 'package:dandori/src/guarded_commit.dart'
+    show guardedCommands, reconstructPendingChildren;
 import 'package:dandori/src/integrity.dart' show assertRecordIntegrity;
 import 'package:dandori/src/modules/default/shipped_modules.dart'
     show shippedCyclesModule, shippedDefaultModule;
@@ -552,6 +554,95 @@ void main() {
       expect(data(out), isNot(contains('parent')), reason: 'read $n');
       expect(_warned(out), [chapterId], reason: 'read $n');
     }
+  });
+
+  group('after a write, with two other parents to read,', () {
+    late Book b;
+    late int count;
+    Future<Result> deliver(_Reads reads) {
+      final s = Session()..now = b.s.now;
+      s.store.rows.addAll(b.s.store.rows);
+      return Book(
+        _watched(b.runner, reads),
+        session: s,
+      ).run(_on(b, 'deliver', proofB));
+    }
+
+    setUp(() async {
+      b = Book(
+        (await _press(gated: true)).runner,
+        session: (await edition(true)).s,
+      );
+      await b.run(_on(b, 'deliver', proofA));
+      await _step(b, _create, text: _manuscript, nextId: (_) => _draftId);
+      final all = _Reads();
+      expect(data(await deliver(all)), contains('parent'));
+      count = all.count;
+    });
+
+    test('the hint for a healthy parent stays', () async {
+      // The last read of the draft is in the graph after the write.
+      final draft = _Reads(only: _draftId);
+      final good = data(await deliver(draft));
+      final reads = _Reads(failAt: draft.count, only: _draftId);
+      final out = await deliver(reads);
+      expect(reads.failed, {_draftId});
+      expect(_warned(out), [_draftId]);
+      expect(data(out), good);
+    });
+
+    test('each unreadable parent has its own warning', () async {
+      // That graph reads both parents, and then the hint reads one.
+      final reads = _Reads(failAt: count - 2, permanent: true);
+      final out = await deliver(reads);
+      expect(reads.failed, {chapterId, _draftId});
+      expect(_warned(out), unorderedEquals(reads.failed));
+    });
+  });
+
+  test('an ordinary replay error is an unmet guard', () async {
+    final b = await edition(true);
+    b.s.store.rows[0] = saved(change(b.item, fields: {'status': 'paused'}));
+    final graph = graphOf(b);
+    final unmet = graph.registry.lookup('structuralValid').snapshot!(
+      SnapshotCheckContext(graph: graph, id: b.id, action: 'x'),
+    );
+    expect((unmet?.rule, unmet?.location), ('record.format', b.id));
+  });
+
+  test('the drift hint has the time of the event', () async {
+    final c = await released();
+    const sealed = '2020-02-20T20:20:20Z';
+    final item = altered(c.s.item(c.id), (r) => r['at'] = sealed);
+    final other = await loadWorkflow(
+      patches: [
+        layer(
+          '  - {op: set, path: "kinds[id=change].formats[id=change-v1].acceptanceMinimum", value: medium}',
+        ),
+      ],
+    );
+    final graph = analyzeGraph([saved(item)], other.codec);
+    final errors = reconstructPendingChildren(graph, c.id).errors;
+    expect(errors.map((e) => e.rule), [
+      'release.digest_mismatch',
+      'release.source_drift',
+    ]);
+    final event = c.events.last['at'] as String;
+    for (final (error, at, not) in [
+      (errors.first, sealed, event),
+      (errors.last, event, sealed),
+    ]) {
+      for (final text in [error.reason, error.repair]) {
+        expect(text, allOf(contains(at), isNot(contains(not))));
+      }
+    }
+  });
+
+  test('an edited pending parent has the code of its receipt key', () async {
+    final b = await probeKeys();
+    editChecks(b);
+    final error = (await inspectClaims(b)).blockedDiagnosticsFor(b.id)!.single;
+    expect((error.rule, error.field), ('note.edited_root', 'seal'));
   });
 
   group('an approved change', () {
