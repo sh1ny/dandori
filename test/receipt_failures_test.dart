@@ -16,7 +16,7 @@ import 'package:dandori/src/core/checks.dart'
         SnapshotCheckContext,
         buildRegistryForModules;
 import 'package:dandori/src/core/workflow.dart' show KindSpec;
-import 'package:dandori/src/graph.dart' show analyzeGraph;
+import 'package:dandori/src/graph.dart' show analyzeGraph, indexChildClaims;
 import 'package:dandori/src/guarded_commit.dart'
     show guardedCommands, reconstructPendingChildren;
 import 'package:dandori/src/integrity.dart' show assertRecordIntegrity;
@@ -56,11 +56,12 @@ class _Reads {
 }
 
 /// [of] with the same producer, but every read of a receipt goes through
-/// [reads] first.
+/// [reads] first. [evidence] renames the key that holds the receipt.
 ConfiguredWorkflowRunner _watched(
   ConfiguredWorkflow of,
   _Reads reads, {
   bool shipped = false,
+  String? evidence,
 }) {
   final runner = of as ConfiguredWorkflowRunner;
   final w = runner.codec.workflow;
@@ -73,7 +74,7 @@ ConfiguredWorkflowRunner _watched(
       production: (
         targetKind: p.targetKind,
         targetFormat: p.targetFormat,
-        evidenceKey: p.evidenceKey,
+        evidenceKey: evidence ?? p.evidenceKey,
         sourceField: p.sourceField,
         requiresEvidence: p.requiresEvidence,
         derive: p.derive,
@@ -643,6 +644,69 @@ void main() {
     editChecks(b);
     final error = (await inspectClaims(b)).blockedDiagnosticsFor(b.id)!.single;
     expect((error.rule, error.field), ('note.edited_root', 'seal'));
+  });
+
+  test('recovery errors have the code of the receipt key', () async {
+    final b = await probeKeys();
+    final claims = indexChildClaims(graphOf(b));
+    final bare = Book(await compileBook(yaml: chapterWorkflow(false)));
+    bare.s.store.rows.addAll(b.s.store.rows);
+    final c = await released();
+    final moved = altered(
+      c.s.item(c.id),
+      (r) => r['at'] = '2020-02-20T20:20:20Z',
+    );
+    final event = history(moved).last;
+    event['note'] = event.remove('release');
+    final other = _watched(
+      await loadWorkflow(
+        patches: [
+          layer(
+            '  - {op: set, path: "kinds[id=change].formats[id=change-v1].acceptanceMinimum", value: medium}',
+          ),
+        ],
+      ),
+      _Reads(),
+      shipped: true,
+      evidence: 'note',
+    );
+    final graph = analyzeGraph(
+      [saved(moved)],
+      other.codec,
+      registry: other.registry,
+    );
+    late Result migrate;
+    await inStore((root) async {
+      final codec = b.runner.codec;
+      root.put('$plans/${b.id}/plan.md', codec.encode(b.item));
+      migrate = await b.runner.run(
+        ['migrate-store', '--person', owner, '--json'],
+        store: MarkdownStore(root.root.path, codec: codec),
+        now: () => b.s.now,
+        terminal: b.s,
+        readText: (_) async => const [],
+      );
+    });
+    expect(
+      [
+        for (final e in [
+          ...reconstructPendingChildren(
+            graphOf(bare),
+            b.id,
+            index: claims,
+          ).errors,
+          ...reconstructPendingChildren(graph, c.id).errors,
+        ])
+          (e.rule, e.location, e.field),
+        ..._errors(migrate),
+      ],
+      [
+        ('note.derivation_failed', b.id, 'note'),
+        ('note.digest_mismatch', c.id, 'note'),
+        ('note.source_drift', c.id, 'note'),
+        ('note.pending', b.id, null),
+      ],
+    );
   });
 
   group('an approved change', () {
