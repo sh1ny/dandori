@@ -1276,13 +1276,15 @@ class _MarkdownSnapshot
     } on SectionDiagnosticException catch (error) {
       final d = error.diagnostic;
       diagnostics.add(
-        Diagnostic(
-          location: d.location.isEmpty ? expectedStem : d.location,
-          field: d.field,
-          rule: d.rule,
-          reason: d.reason,
-          repair: d.repair,
-        ),
+        d is UnreadableReceiptDiagnostic
+            ? d
+            : Diagnostic(
+                location: d.location.isEmpty ? expectedStem : d.location,
+                field: d.field,
+                rule: d.rule,
+                reason: d.reason,
+                repair: d.repair,
+              ),
       );
       return null;
     } on FormatException catch (error) {

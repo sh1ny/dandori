@@ -7,7 +7,6 @@ import '../codec.dart';
 import 'configuration_types.dart';
 import '../graph.dart';
 import '../integrity.dart';
-import '../release.dart';
 import '../types.dart';
 import 'workflow.dart';
 import 'modules.dart';
@@ -436,6 +435,9 @@ typedef ChildProduction = ({
   String targetKind,
   int targetFormat,
   String evidenceKey,
+
+  /// The field that a failure names when it has no field of its own.
+  String sourceField,
   bool Function(String from, String to) requiresEvidence,
   ({Diagnostic? error, List<Item> drafts}) Function(
     Item source,
@@ -449,6 +451,63 @@ typedef ChildProduction = ({
     List<({String id, String digest})> entries,
   )
   seal,
+  ChildReceipts receipts,
+});
+
+/// How a [ChildProduction] reads back the evidence that its seal wrote.
+///
+/// Every collection a function receives is immutable.
+typedef ChildReceipts = ({
+  /// Returns null only when [events] hold no receipt, because the parent may
+  /// then generate its children. [events] are in history order.
+  ChildReceipt? Function(String id, List<ChildEvidence> events) read,
+
+  /// Checks a parent before the graph is walked. [ids] is null when the
+  /// receipt lists no children.
+  List<Diagnostic> Function({
+    required String id,
+    required String kind,
+    required String? status,
+    required Set<String> childStatuses,
+    required List<String> children,
+    required List<String>? ids,
+  })
+  validateParent,
+
+  /// Reports the [missing] children of a parent that cannot run [action].
+  Diagnostic Function({
+    required String id,
+    required String kind,
+    required String action,
+    required List<String> missing,
+  })
+  incomplete,
+
+  /// The top-level output field for unfinished parents, and its plain label.
+  String pendingKey,
+  String pendingLabel,
+});
+
+/// The value under the evidence key of one event, with who wrote it and when.
+typedef ChildEvidence = ({
+  Object? value,
+  Object? person,
+  Object? agent,
+  Object? at,
+});
+
+/// The children that a parent's evidence promises.
+typedef ChildReceipt = ({
+  /// Every readable ID in order, duplicates included, or null without a list.
+  List<String>? ids,
+
+  /// The valid entries in order, one for each ID, up to the first bad entry.
+  List<({String id, String digest})> entries,
+  List<Diagnostic> diagnostics,
+
+  /// Who generated the children, the receipt's time and the event's time. Null
+  /// when the reader stopped before the end of the list.
+  ({ActorPair actor, String at, Object? eventAt})? origin,
 });
 
 /// Internal [WorkflowModule] subclass used by shipped modules to register
@@ -817,6 +876,55 @@ class CheckRegistry {
         );
       }
     }
+    _checkPendingSlot(workflow);
+  }
+
+  /// Keeps the output key for unfinished parents free on `show`, `list` and
+  /// `check`. The first producer decides, because one module supplies them all.
+  void _checkPendingSlot(Workflow workflow) {
+    for (final (kind, version) in resolvedFormats(workflow)) {
+      final production = formatPolicyFor(workflow, kind, version)?.production;
+      if (production == null) continue;
+      final slot = production.receipts.pendingKey;
+      if (coreItemPayloadKeys.contains(slot) ||
+          slot == 'counts' ||
+          slot == 'items') {
+        throw FormatException(
+          '[modules.reserved_slot] Module "${formatPolicyOwner!.id}" cannot use reserved slot "$slot" for pending output.',
+        );
+      }
+      for (final description in descriptionsFor(ModuleTarget.show)) {
+        if (description.topLevel.contains(slot)) {
+          throw FormatException(
+            _reservedSlotMessage(description.moduleId, slot, ModuleTarget.show),
+          );
+        }
+      }
+      return;
+    }
+  }
+}
+
+String _reservedSlotMessage(
+  String moduleId,
+  String slot,
+  ModuleTarget target,
+) =>
+    '[modules.reserved_slot] Module "$moduleId" cannot claim reserved slot "$slot" for target "${target.name}".';
+
+/// Every kind that a record of [workflow] can resolve to, with its version.
+///
+/// A base and an override count as two, whatever number the base gives itself.
+Iterable<(KindSpec, int)> resolvedFormats(Workflow workflow) sync* {
+  for (final MapEntry(key: name, value: base) in workflow.kinds.entries) {
+    for (final version in {
+      ...base.versions.keys,
+      base.formatNumber ?? workflow.formatVersion,
+      workflow.formatVersion,
+    }) {
+      final kind = workflow.resolveKind(name, version);
+      if (kind != null) yield (kind, version);
+    }
   }
 }
 
@@ -841,6 +949,8 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
         planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
         registry: ctx.graph.registry,
       );
+      final unread = unreadableReceipts(replay.diagnostics).firstOrNull;
+      if (unread != null) throw ChildReceiptFailure(unread);
       return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
     },
   ),
@@ -988,26 +1098,25 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
     snapshot: (ctx) {
       final kindSpec = ctx.graph.kindOf(ctx.id);
       if (kindSpec.allowedChildren.isEmpty) return null;
-      final stored = ctx.graph.byId[ctx.id];
-      if (stored != null) {
-        final releasedIds = releasedChildIdsOf(stored.item);
-        if (releasedIds != null) {
-          final missing = [
-            for (final cid in releasedIds)
-              if (!ctx.graph.byId.containsKey(cid)) cid,
-          ];
-          if (missing.isNotEmpty) {
-            return Diagnostic(
-              location: ctx.id,
-              field: 'status',
-              rule: 'graph.missing_released_child',
-              reason:
-                  '"${kindSpec.name}" "${ctx.id}" is missing released child task(s): ${missing.join(', ')}.',
-              repair:
-                  'Recover the missing released children before running "${ctx.action}" on "${ctx.id}".',
-            );
-          }
-        }
+      final bound = readChildReceipt(
+        ctx.graph.registry,
+        ctx.graph.workflow,
+        kindSpec,
+        ctx.graph.byId[ctx.id]!.item,
+      );
+      final missing = [
+        for (final childId in bound?.receipt?.ids ?? const <String>[])
+          if (!ctx.graph.byId.containsKey(childId)) childId,
+      ];
+      if (missing.isNotEmpty) {
+        return ItemLocalDiagnostic(
+          bound!.production.receipts.incomplete(
+            id: ctx.id,
+            kind: kindSpec.name,
+            action: ctx.action,
+            missing: List.unmodifiable(missing),
+          ),
+        );
       }
       final children = ctx.graph.childrenByParent[ctx.id] ?? const <String>[];
       if (children.isEmpty) {
@@ -1211,6 +1320,36 @@ final class _UndeclaredRead extends Diagnostic {
       );
 }
 
+/// A diagnostic that concerns one item alone, so a briefing about the whole
+/// store can go on. Its rule cannot show that, because a module may use any.
+final class ItemLocalDiagnostic extends Diagnostic {
+  ItemLocalDiagnostic(Diagnostic of)
+    : super(
+        location: of.location,
+        field: of.field,
+        rule: of.rule,
+        reason: of.reason,
+        repair: of.repair,
+        extra: of.extra,
+      );
+}
+
+/// Reports a parent whose evidence the module could not read. Every copy of the
+/// graph keeps this type, so a later read that works cannot hide the failure.
+final class UnreadableReceiptDiagnostic extends Diagnostic {
+  UnreadableReceiptDiagnostic(Diagnostic of)
+    : super(
+        location: of.location,
+        field: of.field,
+        rule: of.rule,
+        reason: of.reason,
+        repair: of.repair,
+      );
+}
+
+List<Diagnostic> unreadableReceipts(Iterable<Diagnostic> found) =>
+    found.whereType<UnreadableReceiptDiagnostic>().toList();
+
 class _ImmutableWorkflowView implements ModuleWorkflowView {
   const _ImmutableWorkflowView(this._workflow, this._inputs);
 
@@ -1308,10 +1447,77 @@ class ModuleCheckFailure implements Exception {
   final Diagnostic diagnostic;
 }
 
+/// Thrown when the module's reader of a parent's evidence throws. The receipt
+/// may exist, so no caller may treat this as a parent without one.
+class ChildReceiptFailure extends ModuleCheckFailure {
+  ChildReceiptFailure(Diagnostic of) : super(UnreadableReceiptDiagnostic(of));
+}
+
+/// How the format of [item] generates children, and what its evidence promises,
+/// or null when the format generates none. [kind] is the kind that [item]
+/// resolves to.
+///
+/// Throws a [ChildReceiptFailure] when the reader throws. The receipt is null
+/// only when the reader found none.
+({ChildProduction production, ChildReceipt? receipt})? readChildReceipt(
+  CheckRegistry registry,
+  Workflow workflow,
+  KindSpec kind,
+  Item item,
+) {
+  final production = registry.childProductionFor(workflow, kind, item.fields);
+  if (production == null) return null;
+  final id = item.fields['id'] as String;
+  final key = production.evidenceKey;
+  final history = item.fields['history'];
+  try {
+    final receipt = production.receipts.read(
+      id,
+      List.unmodifiable([
+        if (history is List)
+          for (final event in history)
+            if (event is Map<String, Object?> && event.containsKey(key))
+              (
+                value: freezeModuleValue(event[key]),
+                person: freezeModuleValue(event['person']),
+                agent: freezeModuleValue(event['agent']),
+                at: freezeModuleValue(event['at']),
+              ),
+      ]),
+    );
+    if (receipt == null) return (production: production, receipt: null);
+    final ids = receipt.ids;
+    return (
+      production: production,
+      // The module may keep its lists.
+      receipt: (
+        ids: ids == null ? null : List.unmodifiable(ids),
+        entries: List.unmodifiable(receipt.entries),
+        diagnostics: List.unmodifiable(receipt.diagnostics),
+        origin: receipt.origin,
+      ),
+    );
+  } catch (error) {
+    throw ChildReceiptFailure(
+      Diagnostic(
+        location: id,
+        field: key,
+        rule: 'record.format',
+        reason:
+            'The format policy could not read "$key" in the history of "$id": $error',
+        repair: moduleCallbackRepair(
+          error,
+          'Fix the module that supplies the format policy, then retry.',
+        ),
+      ),
+    );
+  }
+}
+
 /// Runs [check]'s snapshot callback on a read-only or post-write guidance path,
 /// converting a [ModuleCheckFailure] into its [Diagnostic] so reads and
 /// post-write guidance treat the item as not ready and display the diagnostic
-/// without failing the command.
+/// without failing the command. A [ChildReceiptFailure] still fails it.
 Diagnostic? runSnapshotForRead(
   RegisteredCheck check,
   SnapshotCheckContext ctx,
@@ -1320,6 +1526,8 @@ Diagnostic? runSnapshotForRead(
   if (fn == null) return null;
   try {
     return fn(ctx);
+  } on ChildReceiptFailure {
+    rethrow;
   } on ModuleCheckFailure catch (failure) {
     return failure.diagnostic;
   }
@@ -1509,7 +1717,6 @@ const Set<String> coreItemPayloadKeys = {
   'context',
   'next',
   'command',
-  'releasePending',
 };
 
 const Map<ModuleTarget, Set<String>> _reservedSlotsByTarget = {
@@ -1684,7 +1891,7 @@ CheckRegistry buildRegistryForModules(List<WorkflowModule> selected) {
     for (final slot in topLevelCopy) {
       if (reserved.contains(slot)) {
         throw FormatException(
-          '[modules.reserved_slot] Module "${desc.moduleId}" cannot claim reserved slot "$slot" for target "${desc.target.name}".',
+          _reservedSlotMessage(desc.moduleId, slot, desc.target),
         );
       }
       final existingOwner = claimedTop[slot];

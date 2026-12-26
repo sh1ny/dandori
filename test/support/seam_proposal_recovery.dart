@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:dandori/src/core/workflow.dart' show KindSpec;
 import 'package:dandori/src/graph.dart';
-import 'package:dandori/src/release.dart' show reconstructPendingRelease;
+import 'package:dandori/src/guarded_commit.dart'
+    show reconstructPendingChildren;
 
 import 'guard.dart';
 
@@ -81,7 +82,7 @@ String _hash(WorkflowSource p) => digest(utf8.decode(p.bytes));
 Item _wrong(Item item) =>
     altered(item, (r) => rows(r, 'children').last['digest'] = '0' * 64);
 List<Diagnostic> _errors(GraphSnapshot graph, String id, List<String> rules) {
-  final result = reconstructPendingRelease(graph, id);
+  final result = reconstructPendingChildren(graph, id);
   expect(result.missingChildren, isEmpty);
   expect(result.errors.map((e) => e.rule), rules);
   for (final e in result.errors) {
@@ -228,7 +229,7 @@ void recoveryCases() {
         },
       );
       if (failure == 'success') {
-        final result = reconstructPendingRelease(view, c.id);
+        final result = reconstructPendingChildren(view, c.id);
         expect(result.errors, isEmpty);
         expect(
           encodeMarkdown(result.missingChildren.single),

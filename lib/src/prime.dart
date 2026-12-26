@@ -61,12 +61,6 @@ const String primeSessionFallbackLine =
 /// Hard UTF-8 byte cap for `dandori prime --session` stdout.
 const int primeSessionMaxBytes = 8192;
 
-const Set<String> _isolatedReleaseRules = {
-  'release.digest_mismatch',
-  'release.pending',
-  'graph.missing_released_child',
-};
-
 /// Runs `dandori prime` from a single workflow configuration and at most one
 /// read-only `Store.locked` snapshot.
 Future<Result> runPrime({
@@ -131,8 +125,7 @@ Future<Result> runPrime({
     final globalErrors = <Diagnostic>[];
     for (final diag in graph.diagnostics) {
       final isIsolated =
-          graph.byId.containsKey(diag.location) &&
-          _isolatedReleaseRules.contains(diag.rule);
+          diag is ItemLocalDiagnostic && graph.byId.containsKey(diag.location);
       if (!isIsolated) {
         globalErrors.add(diag);
       }

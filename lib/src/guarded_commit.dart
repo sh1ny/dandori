@@ -10,7 +10,6 @@ import 'discovery.dart';
 import 'engine.dart' show DandoriEngine;
 import 'graph.dart';
 import 'integrity.dart';
-import 'release.dart';
 import 'store.dart';
 import 'types.dart';
 import 'core/workflow.dart';
@@ -99,7 +98,7 @@ class GuardedView {
   const GuardedView({
     required this.graph,
     required this.records,
-    required this.releaseIndex,
+    required this.childIndex,
     required this.blockedRoots,
     required this.isolatedEditedPendingRoots,
     required this.warnings,
@@ -107,14 +106,14 @@ class GuardedView {
 
   final GraphSnapshot graph;
   final List<Stored> records;
-  final ReleaseIndex releaseIndex;
+  final ChildIndex childIndex;
   final Map<String, List<Diagnostic>> blockedRoots;
   final Set<String> isolatedEditedPendingRoots;
   final List<Fields> warnings;
 
   Set<String> get reservedIds => {
     ...graph.byId.keys,
-    ...releaseIndex.reservedMissingIds,
+    ...childIndex.reservedMissingIds,
   };
 
   /// Returns the repair diagnostics blocking mutations of [id] (as a blocked
@@ -135,7 +134,7 @@ class GuardedView {
       }
     }
 
-    final owners = releaseIndex.ownersByChildId[id];
+    final owners = childIndex.ownersByChildId[id];
     if (owners != null && owners.isNotEmpty) {
       final diagnostics = <Diagnostic>[];
       for (final owner in owners.toList()..sort()) {
@@ -403,6 +402,362 @@ Future<Diagnostic?> verifyConfigurationUnchanged({
   return (revision: revision, diagnostics: diagnostics);
 }
 
+const Set<String> _coreFields = {
+  'format',
+  'id',
+  'kind',
+  'status',
+  'parent',
+  'history',
+  'locks',
+};
+
+/// Builds the children that [production] drafts from [source] and the evidence
+/// for them, for a new transition and for repair alike.
+///
+/// [childIds] gets the kind and the number of the new records and returns one ID
+/// for each. Any failure comes back as [error], located at the source. [drafted]
+/// is the number of drafts, also after a failure that left it known.
+({List<Item> children, Fields receipt, int? drafted, Diagnostic? error})
+buildGeneratedChildren({
+  required Workflow workflow,
+  required DocumentCodec codec,
+  required KindSpec sourceKind,
+  required ChildProduction production,
+  required Item source,
+  required String sourceId,
+  required ActorPair actor,
+  required ActorPair? sourceAuthor,
+  required String timestamp,
+  required List<String> Function(KindSpec target, int count) childIds,
+}) {
+  var field = production.sourceField;
+  int? current, drafted;
+  var sealing = false;
+  ({List<Item> children, Fields receipt, int? drafted, Diagnostic? error})
+  refuse(Diagnostic error) =>
+      (children: const [], receipt: const {}, drafted: drafted, error: error);
+
+  try {
+    final kind = workflow.resolveKind(
+      production.targetKind,
+      production.targetFormat,
+    );
+    if (kind == null) {
+      throw FormatException(
+        'The format policy generates "${production.targetKind}" records of format ${production.targetFormat}, which the workflow does not declare.',
+      );
+    }
+    final derived = production.derive(
+      freezeItemForModule(source),
+      actor,
+      codec,
+    );
+    // The module may keep its list, so read it once.
+    final drafts = [...derived.drafts];
+    if (derived.error == null || drafts.isNotEmpty) drafted = drafts.length;
+    if (derived.error != null) return refuse(derived.error!);
+    if (drafts.isEmpty) {
+      throw FormatException(
+        'Format "${sourceKind.formatId ?? sourceKind.name}" generated no records. Another section may take the place of the one that lists them.',
+      );
+    }
+    final ids = childIds(kind, drafts.length);
+    if (ids.length != drafts.length) {
+      throw FormatException(
+        'The format generated ${drafts.length} records for ${ids.length} IDs.',
+      );
+    }
+
+    final children = <Item>[];
+    final entries = <({String id, String digest})>[];
+    for (final (i, retained) in drafts.indexed) {
+      current = i + 1;
+      // The module may keep its draft, so the record needs its own copy.
+      final draft = freezeItemForModule(retained);
+      for (final key in draft.fields.keys) {
+        if (_coreFields.contains(key)) {
+          throw FormatException('A generated record cannot set "$key".');
+        }
+      }
+      // Diagnostics and locks follow the field order, so keep `parent` first.
+      final parent = {'parent': sourceId};
+      final child = (
+        fields: <String, Object?>{
+          'format': production.targetFormat,
+          'id': ids[i],
+          'kind': production.targetKind,
+          'status': kind.initialStatus,
+          for (final MapEntry(:key, :value) in draft.fields.entries) ...{
+            if (key == 'depends') ...parent,
+            key: value,
+          },
+          if (!draft.fields.containsKey('depends')) ...parent,
+          'history': <Fields>[
+            {
+              'action': workflow.createAction,
+              'to': kind.initialStatus,
+              'person': actor.person,
+              'agent': actor.agent,
+              'channel': workflow.cliChannel,
+              'at': timestamp,
+            },
+          ],
+        },
+        title: draft.title,
+        sections: draft.sections,
+      );
+      children.add(child);
+      entries.add((id: ids[i], digest: codec.sha256Hex(codec.encode(child))));
+    }
+
+    current = null;
+    sealing = true;
+    field = production.evidenceKey;
+    final receipt = production.seal(
+      sourceAuthor,
+      timestamp,
+      List.unmodifiable(entries),
+    );
+    return (
+      children: children,
+      // The history stores JSON, and the module may keep its value.
+      receipt: freezeModuleValue(jsonDecode(jsonEncode(receipt))) as Fields,
+      drafted: drafted,
+      error: null,
+    );
+  } catch (error) {
+    final known = error is SectionDiagnosticException && !sealing
+        ? error.diagnostic
+        : null;
+    if (known != null && current == null) return refuse(known);
+    final cause = error is FormatException ? error.message : '$error';
+    return refuse(
+      Diagnostic(
+        // A generated record has an ID that is not stored yet.
+        location: sourceId,
+        field: known == null ? field : known.field,
+        rule: known?.rule ?? 'record.format',
+        reason: current == null ? cause : 'Generated record $current: $cause',
+        repair:
+            known?.repair ??
+            'Fix the record or the workflow format, then retry.',
+        extra: known?.extra ?? const {},
+      ),
+    );
+  }
+}
+
+Diagnostic? _buildSourceDriftDiagnostic(
+  GraphSnapshot graph,
+  IndexedParent parent,
+) {
+  final rootId = parent.rootId, key = parent.evidenceKey;
+  final origin = parent.origin!;
+  final pinned =
+      graph.replays[rootId]?.state.values
+          .whereType<PinnedWorkflowSources>()
+          .firstOrNull
+          ?.pinnedWorkflowSources ??
+      const [];
+  if (pinned.isEmpty) return null;
+
+  final loaded = graph.workflow.policySources;
+  if (loaded.isEmpty) return null;
+
+  var identical = pinned.length == loaded.length;
+  if (identical) {
+    for (var i = 0; i < pinned.length; i++) {
+      if (pinned[i].name != loaded[i].name ||
+          pinned[i].sha256 != loaded[i].sha256) {
+        identical = false;
+        break;
+      }
+    }
+  }
+  if (identical) return null;
+
+  final pinnedByName = {for (final s in pinned) s.name: s.sha256};
+  final loadedByName = {for (final s in loaded) s.name: s.sha256};
+  final changes = <String>[];
+  for (final s in loaded) {
+    final prev = pinnedByName[s.name];
+    if (prev == null) {
+      changes.add('added ${s.name} (${s.sha256})');
+    } else if (prev != s.sha256) {
+      changes.add('changed ${s.name} ($prev -> ${s.sha256})');
+    }
+  }
+  for (final s in pinned) {
+    if (!loadedByName.containsKey(s.name)) {
+      changes.add('missing ${s.name} (${s.sha256})');
+    }
+  }
+  if (changes.isEmpty) {
+    changes.add('reordered layers');
+  }
+
+  final pinnedList = pinned.map((s) => '${s.name}=${s.sha256}').join(', ');
+  final loadedList = loaded.map((s) => '${s.name}=${s.sha256}').join(', ');
+  final eventAt = origin.eventAt;
+  final actorDesc = _describeActor(origin.actor);
+
+  return Diagnostic(
+    location: rootId,
+    field: key,
+    rule: '$key.source_drift',
+    reason:
+        'Loaded workflow sources differ from recorded sources for "$rootId" '
+        '(children generated at $eventAt by $actorDesc): ${changes.join('; ')}. '
+        'Recorded sources: [$pinnedList]. Loaded sources: [$loadedList].',
+    repair:
+        'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($eventAt by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+  );
+}
+
+String _describeActor(ActorPair actor) => actor.agent == null
+    ? actor.person
+    : '${actor.person} (agent: ${actor.agent})';
+
+/// Builds the missing children of [rootId] again from its receipt.
+///
+/// Every child must match the digest in the receipt, also one that is already
+/// present. Otherwise nothing is returned. A present child is not compared with
+/// what is stored, because it may have changed since.
+({List<Item> missingChildren, List<Diagnostic> errors})
+reconstructPendingChildren(
+  GraphSnapshot graph,
+  String rootId, {
+  ChildIndex? index,
+}) {
+  final idx = index ?? indexChildClaims(graph);
+  final entry = idx.byRoot[rootId];
+  if (entry == null) {
+    return (missingChildren: const <Item>[], errors: const <Diagnostic>[]);
+  }
+  if (entry.errors.isNotEmpty) {
+    return (missingChildren: const <Item>[], errors: entry.errors);
+  }
+  if (entry.missing.isEmpty) {
+    return (missingChildren: const <Item>[], errors: const <Diagnostic>[]);
+  }
+
+  final stored = graph.byId[rootId]!;
+  final kindSpec = graph.kindOf(rootId);
+  final origin = entry.origin!;
+  final key = entry.evidenceKey;
+  final at = origin.at;
+  final actorDesc = _describeActor(origin.actor);
+
+  final production = graph.registry.childProductionFor(
+    graph.workflow,
+    kindSpec,
+    stored.item.fields,
+  );
+  if (production == null) {
+    final drift = _buildSourceDriftDiagnostic(graph, entry);
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: key,
+          rule: '$key.derivation_failed',
+          reason:
+              'Kind "${kindSpec.name}" on "$rootId" (children generated at $at by $actorDesc) has no generated child specification in the loaded workflow.',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
+
+  final childIds = [for (final c in entry.entries) c.id];
+  final expectedDigests = {for (final c in entry.entries) c.id: c.digest};
+  final derived = buildGeneratedChildren(
+    workflow: graph.workflow,
+    codec: graph.codec,
+    sourceKind: kindSpec,
+    production: production,
+    source: stored.item,
+    sourceId: rootId,
+    actor: origin.actor,
+    sourceAuthor: graph.replays[rootId]?.createAuthor,
+    timestamp: at,
+    childIds: (_, _) => childIds,
+  );
+  if (derived.error != null) {
+    final drift = _buildSourceDriftDiagnostic(graph, entry);
+    final drafted = derived.drafted;
+    final wrongCount = drafted != null && drafted != childIds.length;
+    return (
+      missingChildren: const <Item>[],
+      errors: [
+        Diagnostic(
+          location: rootId,
+          field: key,
+          rule: wrongCount ? '$key.count_mismatch' : '$key.derivation_failed',
+          reason: wrongCount
+              ? 'Receipt on "$rootId" (children generated at $at by $actorDesc) records ${childIds.length} children, but the workflow generated $drafted drafts.'
+              : 'Failed to derive generated children for "$rootId" (children generated at $at by $actorDesc): ${derived.error!.reason}',
+          repair:
+              'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+        ),
+        if (drift != null) drift,
+      ],
+    );
+  }
+
+  final toCreate = <Item>[];
+  for (final child in derived.children) {
+    final cid = child.fields['id'] as String;
+    final String actualDigest;
+    try {
+      actualDigest = graph.codec.sha256Hex(graph.codec.encode(child));
+    } catch (error) {
+      final drift = _buildSourceDriftDiagnostic(graph, entry);
+      return (
+        missingChildren: const <Item>[],
+        errors: [
+          Diagnostic(
+            location: rootId,
+            field: key,
+            rule: '$key.derivation_failed',
+            reason:
+                'Failed to encode derived child "$cid" for "$rootId" (children generated at $at by $actorDesc): $error',
+            repair:
+                'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+          ),
+          if (drift != null) drift,
+        ],
+      );
+    }
+    if (actualDigest != expectedDigests[cid]) {
+      final drift = _buildSourceDriftDiagnostic(graph, entry);
+      return (
+        missingChildren: const <Item>[],
+        errors: [
+          Diagnostic(
+            location: rootId,
+            field: key,
+            rule: '$key.digest_mismatch',
+            reason:
+                'Reconstructed generated child "$cid" for "$rootId" (children generated at $at by $actorDesc) has digest "$actualDigest", expected "${expectedDigests[cid]}".',
+            repair:
+                'Restore the workflow files, patches, and compatible Dandori build used to generate the children ($at by $actorDesc) and retry a live command, or restore the original children from a trusted checkout.',
+          ),
+          if (drift != null) drift,
+        ],
+      );
+    }
+    if (!graph.byId.containsKey(cid)) {
+      toCreate.add(child);
+    }
+  }
+  return (missingChildren: toCreate, errors: const <Diagnostic>[]);
+}
+
 /// Repairs [parent] as if the process had stopped right after writing it.
 /// Returns an error unless that gives exactly [children], with the text in
 /// [encoded] and the digests in the receipt.
@@ -422,8 +777,9 @@ Diagnostic? _checkRepairable({
         .childProductionFor(codec.workflow, kind, fields)
         ?.evidenceKey;
     final graph = analyzeGraph([parent], codec, registry: registry);
-    final index = indexReleaseReceipts(graph);
-    final repaired = reconstructPendingRelease(graph, id, index: index);
+    final index = indexChildClaims(graph);
+    if (index.failures.firstOrNull case final failure?) return failure;
+    final repaired = reconstructPendingChildren(graph, id, index: index);
     if (repaired.errors.isNotEmpty) {
       cause = repaired.errors.first.reason;
     } else {
@@ -506,7 +862,9 @@ class GuardedCommitSession {
 }
 
 typedef _RepairPlan = ({
-  ReleaseIndex releaseIndex,
+  /// Errors that stop the command, as opposed to [blockedRoots].
+  List<Diagnostic> errors,
+  ChildIndex childIndex,
   Set<String> isolatedEditedPendingRoots,
   List<({String rootId, List<Item> children})> eligible,
   Map<String, List<Diagnostic>> blockedRoots,
@@ -573,31 +931,50 @@ class GuardedCommit {
 
   Set<String> _isolatedEditedPendingRoots(
     GraphSnapshot graph,
-    ReleaseIndex index,
+    ChildIndex index,
   ) => {
-    for (final entry in index.byRoot.values)
-      if ((entry.missing.isNotEmpty || entry.errors.isNotEmpty) &&
-          (graph.byId[entry.rootId]?.changed.isNotEmpty ?? false))
-        entry.rootId,
+    for (final parent in pendingParents(index))
+      if (graph.byId[parent.rootId]?.changed.isNotEmpty ?? false) parent.rootId,
   };
 
   List<Diagnostic> _checkInitialGraph(
     GraphSnapshot graph,
     GuardedMode mode,
     Set<String> isolatedEditedPendingRoots,
+    ChildIndex index,
   ) {
-    if (mode == GuardedMode.importRecord) {
-      return [
-        for (final d in graph.diagnostics)
-          if (d.rule == 'store.not_found') d,
-      ];
-    }
-    return [
+    final errors = [
       for (final d in graph.diagnostics)
-        if (!(d.rule == 'seal.unimported_edits' &&
-            isolatedEditedPendingRoots.contains(d.location)))
+        if (mode == GuardedMode.importRecord
+            ? d.rule == 'store.not_found'
+            : !(d.rule == 'seal.unimported_edits' &&
+                  isolatedEditedPendingRoots.contains(d.location)))
           d,
     ];
+    // A parent that could not be read may own any ID, so no command may write.
+    return [
+      ...errors,
+      for (final f in index.failures)
+        if (!errors.contains(f)) f,
+    ];
+  }
+
+  /// Why nothing may be written to [snapshot], or [changed] when its [records]
+  /// differ from [before]. The store leaves out a record whose receipt could
+  /// not be read, so equal records do not rule that failure out.
+  List<Diagnostic> _snapshotChanged(
+    List<SnapshotFingerprintEntry> before,
+    Snapshot snapshot,
+    List<Stored> records,
+    Diagnostic changed,
+  ) {
+    final failures = snapshot is DiagnosticSnapshot
+        ? unreadableReceipts(snapshot.storeDiagnostics)
+        : const <Diagnostic>[];
+    if (failures.isNotEmpty) return failures;
+    return snapshotsEqual(before, snapshotFingerprint(records))
+        ? const []
+        : [changed];
   }
 
   Diagnostic? _prepareWriteInLock(Snapshot writeSnapshot, String location) {
@@ -632,7 +1009,7 @@ class GuardedCommit {
             location: child.fields['id']?.toString() ?? '<generated-child>',
             rule: 'record.format',
             reason: error.message,
-            repair: 'Restore the unmodified release inputs and retry.',
+            repair: 'Restore the unmodified inputs used to generate the children and retry.',
           ),
         ];
       }
@@ -657,14 +1034,25 @@ class GuardedCommit {
     ];
   }
 
+  /// Checks [graph] and plans the repairs it needs. A plan with errors has no
+  /// repairs, and the command must stop.
   _RepairPlan _planRepairs(
     GraphSnapshot graph,
-    List<Stored> existingRecords, {
-    ReleaseIndex? releaseIndex,
+    List<Stored> existingRecords,
+    GuardedMode mode, {
     String? importTarget,
   }) {
-    final index = releaseIndex ?? indexReleaseReceipts(graph);
+    final index = indexChildClaims(graph);
     final isolatedEdited = _isolatedEditedPendingRoots(graph, index);
+    _RepairPlan stop(List<Diagnostic> errors) => (
+      errors: errors,
+      childIndex: index,
+      isolatedEditedPendingRoots: isolatedEdited,
+      eligible: const [],
+      blockedRoots: const {},
+    );
+    final errors = _checkInitialGraph(graph, mode, isolatedEdited, index);
+    if (errors.isNotEmpty) return stop(errors);
     String? allowedImportTargetId;
     if (importTarget != null) {
       final resolved = resolveGlobalId(
@@ -679,28 +1067,25 @@ class GuardedCommit {
     final blockedRoots = <String, List<Diagnostic>>{};
     final candidates = <({String rootId, List<Item> children})>[];
 
-    for (final rootId in graph.orderedIds) {
-      final entry = index.byRoot[rootId];
-      if (entry == null) continue;
-      if (entry.missing.isEmpty && entry.errors.isEmpty) continue;
-
+    for (final parent in pendingParents(index)) {
+      final rootId = parent.rootId;
       if (isolatedEdited.contains(rootId)) {
         final changedList = graph.byId[rootId]!.changed.join(', ');
         blockedRoots[rootId] = [
           Diagnostic(
             location: rootId,
             field: 'seal',
-            rule: 'release.edited_root',
+            rule: '${parent.evidenceKey}.edited_root',
             reason:
-                'Pending release root "$rootId" has unimported edits ($changedList) and cannot be repaired or imported until restored.',
+                'Parent "$rootId" has pending children and unimported edits ($changedList) and cannot be repaired or imported until restored.',
             repair:
-                'Save edits separately, restore the sealed version of "$rootId", let a live command repair the release, then reapply and import permitted edits.',
+                'Save edits separately, restore the sealed version of "$rootId", let a live command create the missing children, then reapply and import permitted edits.',
           ),
         ];
         continue;
       }
 
-      final rec = reconstructPendingRelease(graph, rootId, index: index);
+      final rec = reconstructPendingChildren(graph, rootId, index: index);
       if (rec.errors.isNotEmpty) {
         blockedRoots[rootId] = rec.errors;
         continue;
@@ -719,6 +1104,8 @@ class GuardedCommit {
         isolatedEditedPendingRoots: isolatedEdited,
         allowedImportTargetId: allowedImportTargetId,
       );
+      final failures = unreadableReceipts(combinedDiagnostics);
+      if (failures.isNotEmpty) return stop(failures);
       if (combinedDiagnostics.isEmpty) {
         eligible.addAll(candidates);
       } else {
@@ -729,6 +1116,8 @@ class GuardedCommit {
             isolatedEditedPendingRoots: isolatedEdited,
             allowedImportTargetId: allowedImportTargetId,
           );
+          final failures = unreadableReceipts(perRootDiagnostics);
+          if (failures.isNotEmpty) return stop(failures);
           if (perRootDiagnostics.isEmpty) {
             eligible.add(c);
           } else {
@@ -739,7 +1128,8 @@ class GuardedCommit {
     }
 
     return (
-      releaseIndex: index,
+      errors: const [],
+      childIndex: index,
       isolatedEditedPendingRoots: isolatedEdited,
       eligible: eligible,
       blockedRoots: blockedRoots,
@@ -766,7 +1156,7 @@ class GuardedCommit {
   ) => GuardedView(
     graph: graph,
     records: records,
-    releaseIndex: plan.releaseIndex,
+    childIndex: plan.childIndex,
     blockedRoots: plan.blockedRoots,
     isolatedEditedPendingRoots: plan.isolatedEditedPendingRoots,
     warnings: _warningsFromBlockedRoots(plan.blockedRoots),
@@ -991,19 +1381,21 @@ class GuardedCommit {
       return errorResult(code: 1, json: json, diagnostics: graph.diagnostics);
     }
 
-    final pending = inspectPendingReleases(graph);
-    if (pending.isNotEmpty) {
+    final index = indexChildClaims(graph);
+    final pending = pendingParents(index);
+    if (pending.isNotEmpty || index.failures.isNotEmpty) {
       return errorResult(
         code: 1,
         json: json,
         diagnostics: [
+          ...index.failures,
           for (final p in pending)
             Diagnostic(
               location: p.rootId,
-              rule: 'release.pending',
+              rule: '${p.evidenceKey}.pending',
               reason:
-                  'Root "${p.rootId}" has pending release children (${p.missing.map((m) => m.id).join(', ')}) and cannot be migrated before repair.',
-              repair: 'Run an ordinary guarded command to repair the pending release, then retry "dandori migrate-store".',
+                  'Parent "${p.rootId}" has pending children (${p.missing.map((m) => m.id).join(', ')}) and cannot be migrated before repair.',
+              repair: 'Run an ordinary guarded command to create the missing children, then retry "dandori migrate-store".',
             ),
         ],
       );
@@ -1257,6 +1649,7 @@ class GuardedCommit {
     required bool json,
     required bool checkConfig,
     List<String> priorRepairedIds = const <String>[],
+    GraphSnapshot? repairedGraph,
   }) async {
     final ownershipErrors = _checkIndexOwnership(writeSnapshot);
     if (ownershipErrors.isNotEmpty) {
@@ -1272,11 +1665,10 @@ class GuardedCommit {
       isolatedEditedPendingRoots: isolatedEditedPendingRoots,
     );
     if (validation.diagnostics.isNotEmpty) {
-      if (priorRepairedIds.isNotEmpty) {
-        final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
+      if (repairedGraph != null) {
         final indexErrs = _refreshIndexAfterCommit(
           writeSnapshot: writeSnapshot,
-          graph: repairGraph,
+          graph: repairedGraph,
           committedIds: priorRepairedIds,
         );
         if (indexErrs.isNotEmpty) {
@@ -1331,11 +1723,10 @@ class GuardedCommit {
         ]),
       ];
       if (preflightErrors.isNotEmpty) {
-        if (priorRepairedIds.isNotEmpty) {
-          final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
+        if (repairedGraph != null) {
           final indexErrs = _refreshIndexAfterCommit(
             writeSnapshot: writeSnapshot,
-            graph: repairGraph,
+            graph: repairedGraph,
             committedIds: priorRepairedIds,
           );
           if (indexErrs.isNotEmpty) {
@@ -1417,7 +1808,13 @@ class GuardedCommit {
         preview: false,
         stored: stored,
         afterGraph: publish.needAfterGraph ? afterGraph : null,
-        warnings: viewWarnings,
+        warnings: [
+          ...viewWarnings,
+          // The write has already committed, so these no longer refuse it.
+          if (afterGraph != null)
+            for (final f in unreadableReceipts(afterGraph.diagnostics))
+              f.toJson(),
+        ],
       ),
     );
   }
@@ -1486,40 +1883,28 @@ class GuardedCommit {
         return errorResult(code: 1, json: json, diagnostics: [prepErr]);
       }
       final freshRecords = writeSnapshot.list().toList();
-      if (!snapshotsEqual(
+      final changed = _snapshotChanged(
         beforeFingerprint,
-        snapshotFingerprint(freshRecords),
-      )) {
-        return errorResult(
-          code: 1,
-          json: json,
-          diagnostics: [
-            Diagnostic(
-              location: stage.location,
-              rule: 'store.snapshot_changed',
-              reason:
-                  'Store snapshot changed while "${stage.commandLabel}" was running; commit aborted without retry.',
-              repair: 'Re-run "${stage.commandLabel}".',
-            ),
-          ],
-        );
+        writeSnapshot,
+        freshRecords,
+        Diagnostic(
+          location: stage.location,
+          rule: 'store.snapshot_changed',
+          reason:
+              'Store snapshot changed while "${stage.commandLabel}" was running; commit aborted without retry.',
+          repair: 'Re-run "${stage.commandLabel}".',
+        ),
+      );
+      if (changed.isNotEmpty) {
+        return errorResult(code: 1, json: json, diagnostics: changed);
       }
       final freshGraph = _analyze(
         writeSnapshot,
         requireStoreExists: requireStoreExists,
       );
-      final freshPlan = _planRepairs(freshGraph, freshRecords);
-      final freshInitialErrors = _checkInitialGraph(
-        freshGraph,
-        mode,
-        freshPlan.isolatedEditedPendingRoots,
-      );
-      if (freshInitialErrors.isNotEmpty) {
-        return errorResult(
-          code: 1,
-          json: json,
-          diagnostics: freshInitialErrors,
-        );
+      final freshPlan = _planRepairs(freshGraph, freshRecords, mode);
+      if (freshPlan.errors.isNotEmpty) {
+        return errorResult(code: 1, json: json, diagnostics: freshPlan.errors);
       }
       final freshView = _buildView(freshGraph, freshRecords, freshPlan);
       final finalDecision = await continuation.onFreshGraph!(freshView);
@@ -1576,17 +1961,16 @@ class GuardedCommit {
         }
         var graph = _analyze(snapshot, requireStoreExists: requireStoreExists);
         var records = snapshot.list().toList();
-        var releaseIndex = indexReleaseReceipts(graph);
-        var isolatedEdited = _isolatedEditedPendingRoots(graph, releaseIndex);
-        final initialErrors = _checkInitialGraph(graph, mode, isolatedEdited);
-        if (initialErrors.isNotEmpty) {
+        var plan = _planRepairs(
+          graph,
+          records,
+          mode,
+          importTarget: importTarget,
+        );
+        if (plan.errors.isNotEmpty) {
           return (
             needsRepair: false,
-            result: errorResult(
-              code: 1,
-              json: json,
-              diagnostics: initialErrors,
-            ),
+            result: errorResult(code: 1, json: json, diagnostics: plan.errors),
             stage: null as GuardedStage?,
             publish: null as GuardedPublish?,
             initialView: null as GuardedView?,
@@ -1594,12 +1978,6 @@ class GuardedCommit {
           );
         }
 
-        var plan = _planRepairs(
-          graph,
-          records,
-          releaseIndex: releaseIndex,
-          importTarget: importTarget,
-        );
         var repairedIds = const <String>[];
         if (!dryRun && !repairAttempted && plan.eligible.isNotEmpty) {
           if (!singleStore) {
@@ -1657,14 +2035,8 @@ class GuardedCommit {
           repairedIds = recovered.repairedIds;
           graph = recovered.graph;
           records = recovered.records;
-          releaseIndex = indexReleaseReceipts(graph);
-          isolatedEdited = _isolatedEditedPendingRoots(graph, releaseIndex);
-          final postRepairErrors = _checkInitialGraph(
-            graph,
-            mode,
-            isolatedEdited,
-          );
-          if (postRepairErrors.isNotEmpty) {
+          plan = _planRepairs(graph, records, mode, importTarget: importTarget);
+          if (plan.errors.isNotEmpty) {
             if (repairedIds.isNotEmpty) {
               final indexErrs = _refreshIndexAfterCommit(
                 writeSnapshot: snapshot,
@@ -1677,7 +2049,7 @@ class GuardedCommit {
                   result: errorResult(
                     code: 3,
                     json: json,
-                    diagnostics: [...postRepairErrors, ...indexErrs],
+                    diagnostics: [...plan.errors, ...indexErrs],
                   ),
                   stage: null as GuardedStage?,
                   publish: null as GuardedPublish?,
@@ -1691,7 +2063,7 @@ class GuardedCommit {
               result: errorResult(
                 code: 1,
                 json: json,
-                diagnostics: postRepairErrors,
+                diagnostics: plan.errors,
               ),
               stage: null as GuardedStage?,
               publish: null as GuardedPublish?,
@@ -1699,12 +2071,6 @@ class GuardedCommit {
               fingerprint: null as List<SnapshotFingerprintEntry>?,
             );
           }
-          plan = _planRepairs(
-            graph,
-            records,
-            releaseIndex: releaseIndex,
-            importTarget: importTarget,
-          );
         }
 
         final view = _buildView(graph, records, plan);
@@ -1823,6 +2189,7 @@ class GuardedCommit {
                 json: json,
                 checkConfig: true,
                 priorRepairedIds: repairedIds,
+                repairedGraph: repairedIds.isEmpty ? null : graph,
               );
               return (
                 needsRepair: false,
@@ -1892,21 +2259,15 @@ class GuardedCommit {
             requireStoreExists: requireStoreExists,
           );
           final records = writeSnapshot.list().toList();
-          final releaseIndex = indexReleaseReceipts(graph);
-          final isolatedEdited = _isolatedEditedPendingRoots(
-            graph,
-            releaseIndex,
-          );
-          final initialErrors = _checkInitialGraph(graph, mode, isolatedEdited);
-          if (initialErrors.isNotEmpty) {
-            return errorResult(code: 1, json: json, diagnostics: initialErrors);
-          }
           final plan = _planRepairs(
             graph,
             records,
-            releaseIndex: releaseIndex,
+            mode,
             importTarget: importTarget,
           );
+          if (plan.errors.isNotEmpty) {
+            return errorResult(code: 1, json: json, diagnostics: plan.errors);
+          }
           final recovered = await _recoverEligibleInLock(
             writeSnapshot,
             graph,
@@ -1941,8 +2302,14 @@ class GuardedCommit {
               graph: recovered.graph,
               committedIds: recovered.repairedIds,
             );
-            if (indexErrs.isNotEmpty) {
-              return errorResult(code: 3, json: json, diagnostics: indexErrs);
+            // The next pass reads again and could miss this failure.
+            final failures = unreadableReceipts(recovered.graph.diagnostics);
+            if (failures.isNotEmpty || indexErrs.isNotEmpty) {
+              return errorResult(
+                code: indexErrs.isEmpty ? 1 : 3,
+                json: json,
+                diagnostics: [...failures, ...indexErrs],
+              );
             }
           }
           return null;
@@ -1986,19 +2353,19 @@ class GuardedCommit {
           return errorResult(code: 1, json: json, diagnostics: [prepErr]);
         }
         final freshRecords = writeSnapshot.list().toList();
-        if (!snapshotsEqual(beforeFp, snapshotFingerprint(freshRecords))) {
-          return errorResult(
-            code: 1,
-            json: json,
-            diagnostics: [
-              Diagnostic(
-                location: publish.id,
-                rule: 'store.snapshot_changed',
-                reason: 'Store snapshot changed before commit; commit aborted without retry.',
-                repair: 'Re-run the command.',
-              ),
-            ],
-          );
+        final changed = _snapshotChanged(
+          beforeFp,
+          writeSnapshot,
+          freshRecords,
+          Diagnostic(
+            location: publish.id,
+            rule: 'store.snapshot_changed',
+            reason: 'Store snapshot changed before commit; commit aborted without retry.',
+            repair: 'Re-run the command.',
+          ),
+        );
+        if (changed.isNotEmpty) {
+          return errorResult(code: 1, json: json, diagnostics: changed);
         }
         return await _publishInLock(
           writeSnapshot: writeSnapshot,

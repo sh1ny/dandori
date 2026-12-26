@@ -13,7 +13,6 @@ import 'guarded_commit.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
 import 'prime.dart' show runPrime;
-import 'release.dart';
 import 'store.dart';
 import 'types.dart';
 import 'core/workflow.dart';
@@ -570,18 +569,19 @@ class DandoriEngine {
 
     final indexWarnings = checked.index.warnings;
     final extraWarnings = [for (final w in indexWarnings) w.toJson()];
-    final pending = inspectPendingReleases(graph);
+    final index = indexChildClaims(graph);
+    if (index.failures.isNotEmpty) {
+      return _errorResult(
+        code: 1,
+        json: args.json,
+        diagnostics: index.failures,
+      );
+    }
+    final pending = pendingParents(index);
     if (args.json) {
       return _okJson({
         'counts': graph.kindCounts,
-        if (pending.isNotEmpty)
-          'releasePending': [
-            for (final p in pending)
-              {
-                'root': p.rootId,
-                'missing': [for (final m in p.missing) m.id],
-              },
-          ],
+        ..._pendingRows(pending),
       }, extraWarnings: extraWarnings);
     }
     final summary = [
@@ -590,7 +590,7 @@ class DandoriEngine {
     ].join(', ');
     final pendingSuffix = pending.isEmpty
         ? ''
-        : ' (release pending: ${pending.map((p) => '${p.rootId} missing ${p.missing.map((m) => m.id).join(', ')}').join('; ')})';
+        : ' (${pending.first.pendingLabel.toLowerCase()} pending: ${_pendingList(pending)})';
     final errBuf = StringBuffer(_plainWarnings());
     for (final warning in indexWarnings) {
       errBuf.writeln(
@@ -844,7 +844,9 @@ class DandoriEngine {
       includeDiagnostics: !graph.isValid,
     );
 
-    if (!graph.isValid) {
+    final index = graph.isValid ? indexChildClaims(graph) : null;
+    final errors = index == null ? graph.diagnostics : index.failures;
+    if (index == null || errors.isNotEmpty) {
       if (args.json) {
         return (
           code: 1,
@@ -852,37 +854,27 @@ class DandoriEngine {
               '${jsonEncode({
                 'ok': false,
                 'data': {'items': items},
-                'errors': [for (final d in graph.diagnostics) d.toJson()],
+                'errors': [for (final d in errors) d.toJson()],
                 if (warnings.isNotEmpty) 'warnings': warnings,
               })}\n',
           err: '',
         );
       }
       final errBuf = StringBuffer(_plainWarnings());
-      for (final d in graph.diagnostics) {
+      for (final d in errors) {
         errBuf.writeln(d.toPlainLine());
       }
       return (code: 1, out: renderListPlain(items), err: errBuf.toString());
     }
 
-    final pending = inspectPendingReleases(graph);
+    final pending = pendingParents(index);
     if (args.json) {
-      return _okJson({
-        'items': items,
-        if (pending.isNotEmpty)
-          'releasePending': [
-            for (final p in pending)
-              {
-                'root': p.rootId,
-                'missing': [for (final m in p.missing) m.id],
-              },
-          ],
-      });
+      return _okJson({'items': items, ..._pendingRows(pending)});
     }
     final listOut = StringBuffer(renderListPlain(items));
     if (pending.isNotEmpty) {
       listOut.writeln(
-        'Release pending: ${pending.map((p) => '${p.rootId} missing ${p.missing.map((m) => m.id).join(', ')}').join('; ')}',
+        '${pending.first.pendingLabel} pending: ${_pendingList(pending)}',
       );
     }
     return (code: 0, out: listOut.toString(), err: _plainWarnings());
@@ -975,21 +967,41 @@ class DandoriEngine {
     }
 
     final (:payload, :warnings) = buildItemPayload(graph, id);
-    final pendingForItem = inspectPendingReleases(graph)
+    final index = indexChildClaims(graph);
+    final failures = graph.affecting(id, index.failures);
+    if (failures.isNotEmpty) {
+      return _errorResult(code: 1, json: args.json, diagnostics: failures);
+    }
+    final pending = pendingParents(index)
         .where((p) => p.rootId == id)
-        .toList();
-    if (pendingForItem.isNotEmpty) {
-      payload['releasePending'] = [
-        for (final m in pendingForItem.single.missing) m.id,
-      ];
+        .firstOrNull;
+    final missing = [
+      for (final entry in pending?.missing ?? const []) entry.id,
+    ];
+    if (pending != null) {
+      final slot = pending.pendingKey;
+      // Loading a workflow refuses this. A direct host can skip that check.
+      if (payload.containsKey(slot)) {
+        throw ModuleProjectionException(
+          Diagnostic(
+            location: ModuleTarget.show.name,
+            field: slot,
+            rule: 'modules.undeclared_slot',
+            reason:
+                'A module description already emitted the pending output key "$slot".',
+            repair: 'Rename the top-level slot on the ModuleDescription.',
+          ),
+        );
+      }
+      payload[slot] = missing;
     }
     if (args.json) {
       return _okJson(payload, extraWarnings: warnings);
     }
     final plain = StringBuffer(renderItemPlain(payload, graph));
-    if (pendingForItem.isNotEmpty) {
+    if (pending != null) {
       plain.writeln(
-        'Release pending: missing generated task(s): ${pendingForItem.single.missing.map((m) => m.id).join(', ')}',
+        '${pending.pendingLabel} pending: missing generated children: ${missing.join(', ')}',
       );
     }
     return (code: 0, out: plain.toString(), err: _warningLines(warnings));
@@ -1681,7 +1693,7 @@ class DandoriEngine {
             graph,
             rawParent!,
             field: 'parent',
-            extraIds: view.releaseIndex.reservedMissingIds,
+            extraIds: view.childIndex.reservedMissingIds,
           );
           if (!parentRes.isOk) {
             final directErrors = _diagnosticsForUnresolvedTarget(
@@ -1754,8 +1766,9 @@ class DandoriEngine {
                     field: 'parent',
                     rule: 'graph.generated_children_only',
                     reason:
-                        'Parent "$resolvedParent" (${parentKind.name}) owns generated tasks; manual child creation is forbidden.',
-                    repair: 'Generated tasks are created automatically when the root is released.',
+                        'Parent "$resolvedParent" (${parentKind.name}) generates its own children; manual child creation is forbidden.',
+                    repair:
+                        'Use the workflow transition that generates children for "$resolvedParent" instead of creating them by hand.',
                   ),
                 ],
               ),
@@ -1810,7 +1823,7 @@ class DandoriEngine {
             graph,
             rawDep,
             field: 'depends',
-            extraIds: view.releaseIndex.reservedMissingIds,
+            extraIds: view.childIndex.reservedMissingIds,
           );
           if (!depRes.isOk) {
             return GuardedDone(
@@ -2201,7 +2214,7 @@ class DandoriEngine {
         final resolved = resolveGlobalId(
           graph,
           args.positionals.single,
-          extraIds: view.releaseIndex.reservedMissingIds,
+          extraIds: view.childIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
           final directErrors = _diagnosticsForUnresolvedTarget(
@@ -2544,7 +2557,7 @@ class DandoriEngine {
         final resolved = resolveGlobalId(
           graph,
           args.positionals.single,
-          extraIds: view.releaseIndex.reservedMissingIds,
+          extraIds: view.childIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
           final directErrors = _diagnosticsForUnresolvedTarget(
@@ -2872,7 +2885,7 @@ class DandoriEngine {
         final resolved = resolveGlobalId(
           graph,
           targetInput,
-          extraIds: view.releaseIndex.reservedMissingIds,
+          extraIds: view.childIndex.reservedMissingIds,
         );
         if (!resolved.isOk) {
           final directErrors = _diagnosticsForUnresolvedTarget(
@@ -3217,7 +3230,7 @@ class DandoriEngine {
             (transition.restoreBeforeBlock
                 ? replay.statusBeforeLatestBlock!
                 : transition.to!);
-        final prepared = _prepareReleaseIfNeeded(
+        final prepared = _prepareGeneratedChildren(
           graph: graph,
           id: id,
           kindSpec: kindSpec,
@@ -3225,7 +3238,7 @@ class DandoriEngine {
           actor: actor,
           timestamp: timestamp,
           eventFields: extraEventFields,
-          reservedIds: view.releaseIndex.reservedMissingIds,
+          reservedIds: view.childIndex.reservedMissingIds,
         );
         if (prepared.error != null) {
           return GuardedDone(
@@ -3780,7 +3793,7 @@ class DandoriEngine {
                     ? replay.statusBeforeLatestBlock!
                     : transition.to!);
             final previewEventFields = Map<String, Object?>.from(eventFields);
-            final prepared = _prepareReleaseIfNeeded(
+            final prepared = _prepareGeneratedChildren(
               graph: initialView.graph,
               id: id,
               kindSpec: kindSpec,
@@ -3788,7 +3801,7 @@ class DandoriEngine {
               actor: actor,
               timestamp: previewTimestamp,
               eventFields: previewEventFields,
-              reservedIds: initialView.releaseIndex.reservedMissingIds,
+              reservedIds: initialView.childIndex.reservedMissingIds,
             );
             if (prepared.error != null) {
               return GuardedDone(
@@ -3956,7 +3969,7 @@ class DandoriEngine {
             final mutableEventFields = Map<String, Object?>.from(
               finalEventFields,
             );
-            final prepared = _prepareReleaseIfNeeded(
+            final prepared = _prepareGeneratedChildren(
               graph: graph,
               id: id,
               kindSpec: freshKindSpec,
@@ -3964,7 +3977,7 @@ class DandoriEngine {
               actor: actor,
               timestamp: timestamp,
               eventFields: mutableEventFields,
-              reservedIds: freshView.releaseIndex.reservedMissingIds,
+              reservedIds: freshView.childIndex.reservedMissingIds,
             );
             if (prepared.error != null) {
               return GuardedDone(
@@ -4482,7 +4495,7 @@ class DandoriEngine {
   /// A generating format returns its key on every move, so that a value another
   /// check or trigger supplies reaches the event and replay judges it.
   ({List<Item> children, String? evidenceKey, Diagnostic? error})
-  _prepareReleaseIfNeeded({
+  _prepareGeneratedChildren({
     required GraphSnapshot graph,
     required String id,
     required KindSpec kindSpec,
@@ -4493,14 +4506,16 @@ class DandoriEngine {
     Set<String> reservedIds = const {},
   }) {
     final stored = graph.byId[id]!;
-    final production = registry.childProductionFor(
-      workflow,
-      kindSpec,
-      stored.item.fields,
-    );
+    final ({ChildProduction production, ChildReceipt? receipt})? bound;
+    try {
+      bound = readChildReceipt(registry, workflow, kindSpec, stored.item);
+    } on ChildReceiptFailure catch (failure) {
+      return (children: const [], evidenceKey: null, error: failure.diagnostic);
+    }
+    final production = bound?.production;
     if (production == null ||
         !production.requiresEvidence(graph.statusOf(id), targetStatus) ||
-        findReleaseReceipt(stored.item) != null) {
+        bound?.receipt != null) {
       return (
         children: const [],
         evidenceKey: production?.evidenceKey,
@@ -4858,9 +4873,15 @@ class DandoriEngine {
     final parentId = savedItem.fields['parent'] as String?;
     if (parentId == null) return none;
     if (!afterGraph.byId.containsKey(parentId)) return none;
+    // The commit already warns about a parent it could not read.
+    final unread = unreadableReceipts(afterGraph.diagnostics);
+    if (unread.any((d) => d.location == parentId)) return none;
     try {
       final parent = buildWaitingParentGuidanceDetails(afterGraph, parentId);
       return (parent: parent, warnings: [?parent?.warning?.toJson()]);
+    } on ChildReceiptFailure catch (failure) {
+      // The write has already committed here too.
+      return (parent: null, warnings: [failure.diagnostic.toJson()]);
     } on ModuleProjectionException catch (error) {
       // The write has already committed; do not fail a committed write due to
       // an optional post-commit parent hint projection error.
@@ -5090,3 +5111,20 @@ List<Diagnostic> _diagnosticsForUnresolvedTarget(
   }
   return const [];
 }
+
+/// The output field for unfinished parents, or nothing when none is.
+Map<String, Object?> _pendingRows(List<IndexedParent> pending) => {
+  if (pending.isNotEmpty)
+    pending.first.pendingKey: [
+      for (final parent in pending)
+        {
+          'root': parent.rootId,
+          'missing': [for (final entry in parent.missing) entry.id],
+        },
+    ],
+};
+
+String _pendingList(List<IndexedParent> pending) => [
+  for (final parent in pending)
+    '${parent.rootId} missing ${parent.missing.map((entry) => entry.id).join(', ')}',
+].join('; ');

@@ -12,7 +12,6 @@ import 'comparison_scope.dart';
 import 'graph.dart';
 import 'integrity.dart';
 import 'json_strict.dart';
-import 'release.dart';
 import 'test_lock.dart';
 import 'triage.dart';
 import 'types.dart';
@@ -3580,7 +3579,14 @@ Future<ApprovalPrepareResult> prepareCodeReviewAcceptanceAsync(
   final proposalRank = proposalState?.maxRank;
   final level = _levelIdForRank(ctx.graph.workflow, rank, state.pinnedPolicy);
   final submissionDigest = _canonicalJsonDigest(submission);
-  final generatedChildren = releasedChildIdsOf(stored.item);
+  final receipt = readChildReceipt(
+    ctx.graph.registry,
+    ctx.graph.workflow,
+    ctx.graph.kindOf(id),
+    stored.item,
+  )?.receipt;
+  // An approval provider receives this list too, so it needs its own.
+  final generatedChildren = receipt?.ids?.toList();
   final rawLocks = stored.item.fields['locks'];
   final locks = rawLocks is Map<String, Object?> ? rawLocks : null;
   final changedLines = submission['changedLines'];
@@ -3787,7 +3793,18 @@ Diagnostic? replayCodeReviewAcceptance(ReplayCheckContext ctx) {
       );
     }
   }
-  final expectedChildren = releasedChildIdsOf(ctx.item);
+  final List<String>? ids;
+  try {
+    ids = readChildReceipt(
+      ctx.registry ?? resolveRegistryForCodec(ctx.codec, null),
+      ctx.workflow,
+      ctx.kindSpec,
+      ctx.item,
+    )?.receipt?.ids;
+  } on ChildReceiptFailure catch (failure) {
+    return failure.diagnostic;
+  }
+  final expectedChildren = ids;
   if (expectedChildren != null) {
     final recorded = report['generatedChildren'];
     if (recorded is! List ||
