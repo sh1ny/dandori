@@ -649,6 +649,10 @@ void main() {
   test('recovery errors have the code of the receipt key', () async {
     final b = await probeKeys();
     final claims = indexChildClaims(graphOf(b));
+    final unrated = Book(b.runner);
+    unrated.s.store.rows.add(
+      saved(change(b.item, text: {'Scenes': '- Not rated.'})),
+    );
     final bare = Book(await compileBook(yaml: chapterWorkflow(false)));
     bare.s.store.rows.addAll(b.s.store.rows);
     final c = await released();
@@ -695,12 +699,14 @@ void main() {
             b.id,
             index: claims,
           ).errors,
+          ...reconstructPendingChildren(graphOf(unrated), b.id).errors,
           ...reconstructPendingChildren(graph, c.id).errors,
         ])
           (e.rule, e.location, e.field),
         ..._errors(migrate),
       ],
       [
+        ('note.derivation_failed', b.id, 'note'),
         ('note.derivation_failed', b.id, 'note'),
         ('note.digest_mismatch', c.id, 'note'),
         ('note.source_drift', c.id, 'note'),
