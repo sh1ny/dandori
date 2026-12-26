@@ -232,6 +232,32 @@ List<(Object?, Object?, Object?)> _errors(Result result) {
   return [for (final e in errors) (e['rule'], e['location'], e['field'])];
 }
 
+/// The parents of a successful [result] that it warns about.
+List<Object?> _warned(Result result) {
+  final all = (jsonDecode(result.out) as Fields)['warnings'] ?? const [];
+  return [
+    for (final w in (all as List).cast<Fields>())
+      if (w['rule'] == 'record.format' && w['field'] == 'release')
+        w['location'],
+  ];
+}
+
+Set<(Object?, Object?, Object?)> _unread(Iterable<String> parents) => {
+  for (final id in parents) ('record.format', id, 'release'),
+};
+
+/// Lets another writer in before the second lock.
+class _Between implements Store {
+  _Between(this.inner, this.other);
+  final Store inner;
+  final Future<void> Function() other;
+  @override
+  Future<T> locked<T>(Future<T> Function(Snapshot) use) async {
+    await other();
+    return inner.locked(use);
+  }
+}
+
 void main() {
   final commands =
       <String, ({List<String> Function(Book) args, String? only, int writes})>{
@@ -311,18 +337,17 @@ void main() {
               if (writes > 0 && published == writes) {
                 // The command had done its work.
                 expect(result.code, 0, reason: reason);
+                expect(
+                  _warned(result),
+                  unorderedEquals(reads.failed),
+                  reason: reason,
+                );
                 continue;
               }
               expect(result.code, 1, reason: reason);
-              final errors = _errors(result);
-              expect(errors, isNotEmpty, reason: reason);
-              expect(errors.toSet(), hasLength(errors.length), reason: reason);
               expect(
-                {
-                  for (final id in reads.failed)
-                    ('record.format', id, 'release'),
-                },
-                containsAll(errors),
+                _errors(result),
+                unorderedEquals(_unread(reads.failed)),
                 reason: reason,
               );
             }
@@ -331,6 +356,47 @@ void main() {
       );
     }
   }
+
+  test('list reports every parent it cannot read', () async {
+    final b = await _press();
+    // The graph is built, then the index reads both parents again.
+    final reads = _Reads(failAt: 3, permanent: true);
+    final out = await Book(
+      _watched(b.runner, reads),
+      session: b.s,
+    ).run(['list'], code: 1);
+    expect(reads.failed, {chapterId, _draftId});
+    expect(_errors(out), unorderedEquals(_unread(reads.failed)));
+  });
+
+  test('list reports each failed read of an invalid graph', () async {
+    final b = await _press(edited: [_editedId]);
+    Future<Result> run(_Reads reads) =>
+        Book(_watched(b.runner, reads), session: b.s).run(['list'], code: 1);
+    final all = _Reads();
+    final known = _errors(await run(all));
+    expect(known, isNotEmpty);
+    for (var n = 1; n <= all.count; n++) {
+      final reads = _Reads(failAt: n);
+      final out = await run(reads);
+      expect(
+        _errors(out),
+        unorderedEquals({...known, ..._unread(reads.failed)}),
+        reason: 'read $n',
+      );
+    }
+  });
+
+  test('show answers while only an unrelated parent cannot be read', () async {
+    final b = await _press();
+    Future<String> show(_Reads reads) async => (await Book(
+      _watched(b.runner, reads),
+      session: b.s,
+    ).run(['show', _draftId])).out;
+    final reads = _Reads(failAt: 1, permanent: true, only: chapterId);
+    expect(await show(reads), await show(_Reads()));
+    expect(reads.failed, {chapterId});
+  });
 
   test('an import beside another edit reports each failed read', () async {
     final b = await _press(edited: [_editedId, _otherId]);
@@ -397,7 +463,10 @@ void main() {
     expect(good.code, 0, reason: good.out);
     for (var n = 1; n <= count; n++) {
       final (result, _) = await run(_Reads(failAt: n, only: chapterId));
-      if (result.code == 0) continue;
+      if (result.code == 0) {
+        expect(_warned(result), [chapterId], reason: 'read $n');
+        continue;
+      }
       expect(_errors(result), [
         ('record.format', chapterId, 'release'),
       ], reason: 'read $n');
@@ -432,13 +501,13 @@ void main() {
     }
 
     expect(data(await deliver(all)), contains('parent'));
-    final out = await deliver(_Reads(failAt: all.count));
-    expect(data(out)['status'], 'delivered');
-    expect(data(out), isNot(contains('parent')));
-    final warnings = rows(jsonDecode(out.out) as Fields, 'warnings');
-    expect(warnings.map((w) => (w['rule'], w['location'])), [
-      ('record.format', chapterId),
-    ]);
+    // The graph after the write reads it, and then the hint does.
+    for (final n in [all.count - 1, all.count]) {
+      final out = await deliver(_Reads(failAt: n));
+      expect(data(out)['status'], 'delivered');
+      expect(data(out), isNot(contains('parent')), reason: 'read $n');
+      expect(_warned(out), [chapterId], reason: 'read $n');
+    }
   });
 
   group('an approved change', () {
@@ -519,6 +588,79 @@ void main() {
       expect(replay(wrong, registry: empty), isNull);
     });
 
+    for (final args in [
+      ['show'],
+      ['prime', '--person', owner],
+    ]) {
+      test('stops ${args.first} when a guard cannot read it', () async {
+        final guarded = await loadWorkflow(
+          comparison: c.git,
+          patches: [
+            layer(
+              '  - {op: append, path: "transitions[id=change-v1-pass-code].guards", value: {id: revalidate, name: structuralValid}}',
+            ),
+          ],
+        );
+        Future<Result> run(_Reads reads) => command(
+          _watched(guarded, reads, shipped: true),
+          c.s.store,
+          c.s,
+          [...args, if (args.first == 'show') c.id],
+        );
+        final all = _Reads(only: c.id);
+        final good = await run(all);
+        expect(good.code, 0, reason: good.out);
+        for (var n = 1; n <= all.count; n++) {
+          final out = await run(_Reads(failAt: n, only: c.id));
+          expect(out.code, 1, reason: 'read $n: ${out.out}');
+          expect(_errors(out), _unread([c.id]), reason: 'read $n');
+        }
+      });
+    }
+
+    test('is read when another writer adds it before the write', () async {
+      final codec = c.s.runner.codec;
+      final parent = c.s.item(c.id);
+      final planned = await c.s.create(proposal());
+      final edited = codec
+          .encode(c.s.item(planned))
+          .replaceFirst('## Why\n\n', '## Why\n\nSharper goal. ');
+      for (final failing in [false, true]) {
+        await inStore((root) async {
+          root.put('$plans/$planned/plan.md', edited);
+          final reads = _Reads(failAt: failing ? 1 : null, only: c.id);
+          final runner = _watched(c.s.runner, reads, shipped: true);
+          Store open(ConfiguredWorkflow by) =>
+              MarkdownStore(root.root.path, codec: by.codec);
+          late Map<String, List<int>> before;
+          final out =
+              await guardedCommands(
+                runner,
+                publicationStore: _Between(open(runner), () async {
+                  await open(c.s.runner).locked((s) => s.create(parent));
+                  before = root.files();
+                }),
+              ).run(
+                [
+                  'import',
+                  planned,
+                  ...['--person', owner, '--reason', 'Fix', '--json'],
+                ],
+                store: open(runner),
+                now: () => c.s.now,
+                terminal: c.s,
+                readText: (_) async => const [],
+              );
+          expect(out.code, 1, reason: out.out);
+          expect(reads.failed, {if (failing) c.id});
+          expect(_errors(out).map((e) => e.$1), [
+            failing ? 'record.format' : 'store.snapshot_changed',
+          ], reason: out.out);
+          expect(root.files(), before);
+        });
+      }
+    });
+
     test('is reported when loading the store cannot read it', () async {
       final planned = await c.s.create(proposal());
       final codec = c.s.runner.codec;
@@ -572,6 +714,7 @@ void main() {
           if (wrote) {
             // The import had finished.
             expect(result.code, 0, reason: 'read $n: ${result.out}');
+            expect(_warned(result), [c.id], reason: 'read $n');
             continue;
           }
           expect(result.code, 1, reason: 'read $n: ${result.out}');

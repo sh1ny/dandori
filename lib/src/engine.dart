@@ -845,9 +845,9 @@ class DandoriEngine {
       includeDiagnostics: !graph.isValid,
     );
 
-    final index = indexChildClaims(graph);
-    final errors = graph.isValid ? index.failures : graph.diagnostics;
-    if (errors.isNotEmpty) {
+    final index = graph.isValid ? indexChildClaims(graph) : null;
+    final errors = index == null ? graph.diagnostics : index.failures;
+    if (index == null || errors.isNotEmpty) {
       if (args.json) {
         return (
           code: 1,
@@ -4873,6 +4873,9 @@ class DandoriEngine {
     final parentId = savedItem.fields['parent'] as String?;
     if (parentId == null) return none;
     if (!afterGraph.byId.containsKey(parentId)) return none;
+    // The commit already warns about a parent it could not read.
+    final unread = unreadableReceipts(afterGraph.diagnostics);
+    if (unread.any((d) => d.location == parentId)) return none;
     try {
       final parent = buildWaitingParentGuidanceDetails(afterGraph, parentId);
       return (parent: parent, warnings: [?parent?.warning?.toJson()]);

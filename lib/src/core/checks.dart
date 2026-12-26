@@ -950,6 +950,8 @@ final CheckRegistry coreCheckRegistry = CheckRegistry({
         planOwner: ctx.graph.effectiveOwnerOf(ctx.id),
         registry: ctx.graph.registry,
       );
+      final unread = unreadableReceipts(replay.diagnostics).firstOrNull;
+      if (unread != null) throw ChildReceiptFailure(unread);
       return replay.diagnostics.isEmpty ? null : replay.diagnostics.first;
     },
   ),

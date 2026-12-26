@@ -604,14 +604,22 @@ class GuardedCommit {
     ];
   }
 
-  /// Why [snapshot] differs from the one before. The store leaves out a record
-  /// whose receipt could not be read, so that failure takes the place of
-  /// [changed].
-  List<Diagnostic> _snapshotChanged(Snapshot snapshot, Diagnostic changed) {
+  /// Why nothing may be written to [snapshot], or [changed] when its [records]
+  /// differ from [before]. The store leaves out a record whose receipt could
+  /// not be read, so equal records do not rule that failure out.
+  List<Diagnostic> _snapshotChanged(
+    List<SnapshotFingerprintEntry> before,
+    Snapshot snapshot,
+    List<Stored> records,
+    Diagnostic changed,
+  ) {
     final failures = snapshot is DiagnosticSnapshot
         ? unreadableReceipts(snapshot.storeDiagnostics)
         : const <Diagnostic>[];
-    return failures.isEmpty ? [changed] : failures;
+    if (failures.isNotEmpty) return failures;
+    return snapshotsEqual(before, snapshotFingerprint(records))
+        ? const []
+        : [changed];
   }
 
   Diagnostic? _prepareWriteInLock(Snapshot writeSnapshot, String location) {
@@ -1286,6 +1294,7 @@ class GuardedCommit {
     required bool json,
     required bool checkConfig,
     List<String> priorRepairedIds = const <String>[],
+    GraphSnapshot? repairedGraph,
   }) async {
     final ownershipErrors = _checkIndexOwnership(writeSnapshot);
     if (ownershipErrors.isNotEmpty) {
@@ -1301,11 +1310,10 @@ class GuardedCommit {
       isolatedEditedPendingRoots: isolatedEditedPendingRoots,
     );
     if (validation.diagnostics.isNotEmpty) {
-      if (priorRepairedIds.isNotEmpty) {
-        final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
+      if (repairedGraph != null) {
         final indexErrs = _refreshIndexAfterCommit(
           writeSnapshot: writeSnapshot,
-          graph: repairGraph,
+          graph: repairedGraph,
           committedIds: priorRepairedIds,
         );
         if (indexErrs.isNotEmpty) {
@@ -1360,11 +1368,10 @@ class GuardedCommit {
         ]),
       ];
       if (preflightErrors.isNotEmpty) {
-        if (priorRepairedIds.isNotEmpty) {
-          final repairGraph = _analyze(writeSnapshot, requireStoreExists: true);
+        if (repairedGraph != null) {
           final indexErrs = _refreshIndexAfterCommit(
             writeSnapshot: writeSnapshot,
-            graph: repairGraph,
+            graph: repairedGraph,
             committedIds: priorRepairedIds,
           );
           if (indexErrs.isNotEmpty) {
@@ -1446,7 +1453,13 @@ class GuardedCommit {
         preview: false,
         stored: stored,
         afterGraph: publish.needAfterGraph ? afterGraph : null,
-        warnings: viewWarnings,
+        warnings: [
+          ...viewWarnings,
+          // The write has already committed, so these no longer refuse it.
+          if (afterGraph != null)
+            for (final f in unreadableReceipts(afterGraph.diagnostics))
+              f.toJson(),
+        ],
       ),
     );
   }
@@ -1515,24 +1528,20 @@ class GuardedCommit {
         return errorResult(code: 1, json: json, diagnostics: [prepErr]);
       }
       final freshRecords = writeSnapshot.list().toList();
-      if (!snapshotsEqual(
+      final changed = _snapshotChanged(
         beforeFingerprint,
-        snapshotFingerprint(freshRecords),
-      )) {
-        return errorResult(
-          code: 1,
-          json: json,
-          diagnostics: _snapshotChanged(
-            writeSnapshot,
-            Diagnostic(
-              location: stage.location,
-              rule: 'store.snapshot_changed',
-              reason:
-                  'Store snapshot changed while "${stage.commandLabel}" was running; commit aborted without retry.',
-              repair: 'Re-run "${stage.commandLabel}".',
-            ),
-          ),
-        );
+        writeSnapshot,
+        freshRecords,
+        Diagnostic(
+          location: stage.location,
+          rule: 'store.snapshot_changed',
+          reason:
+              'Store snapshot changed while "${stage.commandLabel}" was running; commit aborted without retry.',
+          repair: 'Re-run "${stage.commandLabel}".',
+        ),
+      );
+      if (changed.isNotEmpty) {
+        return errorResult(code: 1, json: json, diagnostics: changed);
       }
       final freshGraph = _analyze(
         writeSnapshot,
@@ -1825,6 +1834,7 @@ class GuardedCommit {
                 json: json,
                 checkConfig: true,
                 priorRepairedIds: repairedIds,
+                repairedGraph: repairedIds.isEmpty ? null : graph,
               );
               return (
                 needsRepair: false,
@@ -1988,20 +1998,19 @@ class GuardedCommit {
           return errorResult(code: 1, json: json, diagnostics: [prepErr]);
         }
         final freshRecords = writeSnapshot.list().toList();
-        if (!snapshotsEqual(beforeFp, snapshotFingerprint(freshRecords))) {
-          return errorResult(
-            code: 1,
-            json: json,
-            diagnostics: _snapshotChanged(
-              writeSnapshot,
-              Diagnostic(
-                location: publish.id,
-                rule: 'store.snapshot_changed',
-                reason: 'Store snapshot changed before commit; commit aborted without retry.',
-                repair: 'Re-run the command.',
-              ),
-            ),
-          );
+        final changed = _snapshotChanged(
+          beforeFp,
+          writeSnapshot,
+          freshRecords,
+          Diagnostic(
+            location: publish.id,
+            rule: 'store.snapshot_changed',
+            reason: 'Store snapshot changed before commit; commit aborted without retry.',
+            repair: 'Re-run the command.',
+          ),
+        );
+        if (changed.isNotEmpty) {
+          return errorResult(code: 1, json: json, diagnostics: changed);
         }
         return await _publishInLock(
           writeSnapshot: writeSnapshot,
