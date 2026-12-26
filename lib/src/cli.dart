@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../dandori.dart';
-import 'checks.dart' show defaultCheckRegistry;
+import 'checks.dart' show ChildReceiptFailure, defaultCheckRegistry;
 import 'configuration.dart' show WorkflowComposer;
 import 'engine.dart'
     show engineValueOptions, isHelpRequested, renderWorkflowHelp;
@@ -1201,16 +1201,24 @@ Future<Result> _runPrimeHost({
     }
 
     final runner = configured is ConfiguredWorkflowRunner ? configured : null;
-    return runPrime(
-      codec: configured.codec,
-      registry: runner?.registry ?? defaultCheckRegistry,
-      store: store,
-      person: resolvedPerson,
-      personSource: personSource,
-      warnings: warnings,
-      json: primeArgs.json,
-      session: primeArgs.session,
-    );
+    try {
+      return await runPrime(
+        codec: configured.codec,
+        registry: runner?.registry ?? defaultCheckRegistry,
+        store: store,
+        person: resolvedPerson,
+        personSource: personSource,
+        warnings: warnings,
+        json: primeArgs.json,
+        session: primeArgs.session,
+      );
+    } on ChildReceiptFailure catch (error) {
+      return _cliError(
+        code: 1,
+        json: primeArgs.json,
+        diagnostic: error.diagnostic,
+      );
+    }
   }
 
   final isExactHook = primeArgs.session && explicitRoot == null;

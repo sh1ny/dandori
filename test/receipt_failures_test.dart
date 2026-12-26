@@ -1,6 +1,10 @@
 @Timeout(Duration(minutes: 5))
 library;
 
+import 'dart:collection' show MapView;
+import 'dart:io' show Directory;
+
+import 'package:dandori/src/cli.dart' show runCli;
 import 'package:dandori/src/code_review.dart' show replayCodeReviewAcceptance;
 import 'package:dandori/src/codec.dart' show CoreMarkdownCodec;
 import 'package:dandori/src/core/checks.dart'
@@ -16,6 +20,7 @@ import 'package:dandori/src/guarded_commit.dart' show guardedCommands;
 import 'package:dandori/src/integrity.dart' show assertRecordIntegrity;
 import 'package:dandori/src/modules/default/shipped_modules.dart'
     show shippedCyclesModule, shippedDefaultModule;
+import 'package:dandori/src/prime.dart' show primeSessionFallbackLine;
 import 'package:dandori/src/store.dart' show MarkdownStore;
 
 import 'support/readable_store.dart' show inStore, plans;
@@ -245,6 +250,45 @@ List<Object?> _warned(Result result) {
 Set<(Object?, Object?, Object?)> _unread(Iterable<String> parents) => {
   for (final id in parents) ('record.format', id, 'release'),
 };
+
+class _WatchedReceiptMap extends MapView<String, Object?> {
+  _WatchedReceiptMap(super.map, this.id, this.reads);
+  final String id;
+  final _Reads reads;
+
+  @override
+  Iterable<MapEntry<String, Object?>> get entries {
+    reads.add(id);
+    return super.entries;
+  }
+}
+
+Store _watchedStore(List<Stored> rows, String id, _Reads reads) {
+  final store = Session().store;
+  for (final row in rows) {
+    if (idOf(row.item) != id) {
+      store.rows.add(row);
+      continue;
+    }
+    final wrapped = [
+      for (final event in history(row.item))
+        if (event['release'] case final Map<String, Object?> release)
+          {...event, 'release': _WatchedReceiptMap(release, id, reads)}
+        else
+          event,
+    ];
+    store.rows.add((
+      revision: row.revision,
+      changed: row.changed,
+      item: (
+        title: row.item.title,
+        fields: {...row.item.fields, 'history': wrapped},
+        sections: row.item.sections,
+      ),
+    ));
+  }
+  return store;
+}
 
 /// Lets another writer in before the second lock.
 class _Between implements Store {
@@ -617,6 +661,93 @@ void main() {
         }
       });
     }
+
+    group('native prime through runCli', () {
+      late Directory scratch;
+      setUp(() async {
+        scratch = await Directory.systemTemp.createTemp(
+          'dandori-prime-cli-receipt-',
+        );
+      });
+      tearDown(() async {
+        if (scratch.existsSync()) {
+          await scratch.delete(recursive: true);
+        }
+      });
+
+      Future<Result> runNativePrime(List<String> args, _Reads reads) async {
+        final out = StringBuffer();
+        final err = StringBuffer();
+        final code = await runCli(
+          args,
+          workingDirectory: scratch,
+          compose:
+              ({
+                WorkflowSource? project,
+                String? projectDiskPath,
+                List<WorkflowSource> patches = const [],
+                List<String> patchDiskPaths = const [],
+              }) => composeEffectiveWorkflow(
+                project: project,
+                projectDiskPath: projectDiskPath,
+                patches: [
+                  layer(
+                    '  - {op: append, path: "transitions[id=change-v1-pass-code].guards", value: {id: revalidate, name: structuralValid}}',
+                  ),
+                  ...patches,
+                ],
+                patchDiskPaths: patchDiskPaths,
+              ),
+          openStore: (_) => _watchedStore(c.s.store.rows, c.id, reads),
+          resolveConfigDir: () => scratch.path,
+          outSink: out,
+          errSink: err,
+        );
+        return (code: code, out: out.toString(), err: err.toString());
+      }
+
+      test('reports each failed read and keeps the session fallback', () async {
+        final all = _Reads(only: c.id);
+        final good = await runNativePrime([
+          'prime',
+          '--person',
+          owner,
+          '--json',
+        ], all);
+        expect(good.code, 0, reason: good.out);
+        expect(all.count, greaterThan(1));
+
+        for (var n = 1; n <= all.count; n++) {
+          final out = await runNativePrime([
+            'prime',
+            '--person',
+            owner,
+            '--json',
+          ], _Reads(failAt: n, only: c.id));
+          expect(out.code, 1, reason: 'read $n: ${out.out}');
+          expect(_errors(out), _unread([c.id]), reason: 'read $n');
+        }
+
+        final plain = await runNativePrime([
+          'prime',
+          '--person',
+          owner,
+        ], _Reads(failAt: all.count, only: c.id));
+        expect(plain.code, 1, reason: '${plain.out}${plain.err}');
+        expect(plain.err, contains(c.id));
+        expect(plain.err, isNot(contains('cli.internal_error')));
+
+        final sessionReads = _Reads(failAt: all.count, only: c.id);
+        final session = await runNativePrime([
+          'prime',
+          '--session',
+        ], sessionReads);
+        expect(sessionReads.failed, {c.id});
+        expect(session.code, 0, reason: '${session.out}${session.err}');
+        expect(session.out, '$primeSessionFallbackLine\n');
+        expect(session.err, isEmpty);
+      });
+    });
 
     test('is read when another writer adds it before the write', () async {
       final codec = c.s.runner.codec;
